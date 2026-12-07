@@ -1,5 +1,191 @@
 # MELHORIAS-ABR.md — Histórico do ABR
 
+## v0.9.1 — 2026-12-07
+
+Melhorar a conversa — o que o Sergio pediu depois de testar o
+`conversar` no telefone ("não responde"): "eai como vai"
+respondia "vou dormir.", "dormir pq?" respondia "sim, senhor,
+o vento sopra na praia." (perdia o fio) e "2+2" respondia "oi
+oi, senhor, tudo bem?" (não sabia conta). Três frentes:
+gírias e abreviações expandidas + corpus maior, memória da
+conversa como contexto da geração, e conta simples calculada
+por regra no motor cognitivo. A verificação encontrou e
+corrigiu mais dois problemas no caminho (o sinal final com
+contexto e o conceito identificado por substring).
+
+### O que foi feito
+
+- **Gírias e abreviações** (`language/giria.c`,
+  `language/giria.h`): `giria_expandir` expande 31
+  abreviações que o Sergio usa — eai → "e aí", pq → "por
+  que", ta/tá → "está", vc → "você", blz → "beleza",
+  tbm/tmb → "também", q → "que", c → "você", kd → "cadê",
+  to/tô → "estou", vlw, obg, td, hj, mto/mt, oq, cm, dps,
+  agr, n, s/ss, nn, pfv/pf, flw, né — só palavra inteira
+  (com fronteira de palavra) e sem diferenciar
+  maiúsculas/minúsculas ("ta" dentro de "tato" não expande);
+  idempotente. A expansão acontece no `cog_ask` (antes de
+  interpretar a pergunta — `perguntar`, `pensar` e
+  `conversar` entendem a gíria) e no `montar_prompt` (o
+  prompt casa com o corpus).
+- **Corpus maior** (`data/conversa.txt`, `data/conversa-treino.txt`):
+  de 376 linhas / 188 trocas para **582 linhas / 291 trocas**
+  (+100 trocas, mais 3 variantes de "tchau"): gírias em forma
+  expandida e crua, saudações ("e aí como vai?", "beleza?",
+  "tudo certo?"), dia a dia ("o que você está fazendo?",
+  "cadê você?", "você está aí?"), a hora honesta ("que horas
+  são?" → "não sei a hora, Senhor.", 7 ocorrências — sem
+  inventar hora), seguimentos ("vou dormir." → "boa noite,
+  Senhor, durma bem.", "dormir por que?" → "porque você está
+  com sono, Senhor.") e o fallback de conta por extenso
+  ("quanto é dois mais dois?" → "não sei fazer conta com
+  números por extenso, Senhor. Escreve com dígitos, por
+  favor."). O treino é regenerado com o mesmo `sed`
+  (`s/^Senhor: //`, `s/^ABR: //`).
+- **Memória da conversa como contexto**
+  (`cognition/conversa.c`): `ultimo_contexto` pega a última
+  palavra de conteúdo da resposta anterior do ABR (episódio
+  "abr disse: ..." da memória episódica) e o
+  `montar_prompt_contexto` junta "contexto + fala" antes de
+  codificar. Só 1 palavra e só para pergunta (a fala termina
+  com "?"): 2 palavras deslocavam a fala curta na janela K=4
+  e quebravam padrões fortes ("tchau." virava ", senhor.");
+  saudação, despedida e afirmação respondem sozinhas. Sem
+  "senhor", sem enchimento e sem dígito solto (não carregam
+  tópico). O sinal final ("?" ou ".") é decidido pela fala
+  (`preparar_fala`), antes de juntar o contexto.
+- **Conta simples por regra** (`cognition/calculo.c`,
+  `cognition/calculo.h`): `cog_calcular` detecta aritmética
+  na pergunta e CALCULA — "2+2" → "2 + 2 = 4, Senhor.",
+  "quanto é 3 + 5?" → "3 + 5 = 8, Senhor.", "5 vezes 4" →
+  "5 vezes 4 = 20, Senhor.", "10 / 3" → "10 / 3 = 3,33,
+  Senhor.". Operadores `+ - * / x ×` e "mais", "menos",
+  "vezes", "dividido por", "sobre"; precedência (* e / antes
+  de + e -); decimais com vírgula (até 2 casas); divisão por
+  zero responde sem inventar número; data não é conta. Se não
+  reconhece, cai no comportamento normal. Testada no
+  `cog_ask` ANTES de procurar conceito (resposta com
+  confiança 1.0 e o pensamento "conta calculada: ...");
+  `CogAnswer.conta` / `ChatReply.conta` marcam a resposta e
+  o ambiente mental aceita direto, sem hipótese para testar
+  ("simulação: nenhuma hipótese para testar (conta calculada
+  pela regra).", estado calmo).
+- **Correções encontradas na verificação**:
+  `identify_concept` (`cognition/thinking.c`) casava
+  enchimento por substring — "dormir por que?" virava fato
+  do Gato ("que dorme no sofá") — agora a busca pula
+  enchimento (`COG_SUBSTRING_SKIP`); o "o que" sozinho saiu
+  dos prefixos de pergunta (sem o verbo, "o que você faz?"
+  é pergunta de ação, não de definição); o "não sei" de
+  O_QUE/QUEM não dispara quando o alvo é "você" ("o que é
+  você?" → "eu sou um cérebro artificial, Senhor."); a
+  checagem de palavra conhecida ignora só-enchimento ("e o
+  morango?" → "não sei", em vez de gerar qualquer coisa);
+  e o teste da rejeição mental trocou o gatilho "a" por
+  "azul" (a rede treinada só com "a terra é uma estrela
+  azul.").
+
+### Arquivos
+
+- Novos: `language/giria.h`, `language/giria.c`,
+  `cognition/calculo.h`, `cognition/calculo.c`.
+- Mudados: `cognition/conversa.h`, `cognition/conversa.c`
+  (contexto, "?" por pergunta, `conta`, stopwords,
+  `preparar_fala`); `cognition/thinking.h`,
+  `cognition/thinking.c` (expansão + conta no `cog_ask`,
+  `COG_SUBSTRING_SKIP`, sem "o que" sozinho);
+  `mental/simulation.c` (aceite direto da conta em
+  `ment_ask`/`ment_reply`); `data/conversa.txt`,
+  `data/conversa-treino.txt` (582 linhas); `main.c`
+  (versão 0.9.1); `Makefile` (giria.c, calculo.c);
+  `tests/teste_unidade.c` (`teste_giria`, `teste_calculo`,
+  conta e seguimento em `teste_conversa`, conta em
+  `teste_mental`); `MODELO.md` (§17.1/§17.2/§17.4/§17.5
+  atualizados, nova §19); `README.md` (0.9.1, 582 linhas,
+  500 épocas).
+- Gerados (não publicados): `conversa.bin` e
+  `conversa.bin.ckpt` (treinados com o corpus novo, 500
+  épocas).
+
+### Verificação (feita por mim)
+
+- Build do zero (`make clean && make`, `-std=c11 -Wall -Wextra`):
+  **0 erros, 0 warnings**.
+- `./abr --version`: `ABR 0.9.1`.
+- `make test`: **1028 ok, 0 falharam** (915 -> 1028, +113:
+  `teste_giria` 36, `teste_calculo` 36, conversa +31,
+  mental +10).
+- Treino do modelo de conversa: `./abr treinar
+  data/conversa-treino.txt 500 conversa.bin` — 1.898.000
+  tokens, vocabulário 369 palavras, perda final 0.72,
+  ~30 s. Com 100 épocas (perda 0.81) o modelo subtreina e
+  com 300 épocas "tchau" ainda sai errado — 500 épocas é
+  o ponto usado para o corpus maior.
+- `./abr conversar` roteirizado (os casos exatos que
+  falharam no telefone, mais sondas):
+  "oi" -> "oi, senhor."; "eai como vai" -> "vou bem,
+  senhor." (era "vou dormir."); "vou dormir" -> "boa
+  noite, senhor."; "dormir pq?" -> "porque você está com
+  sono, senhor." (era "sim, senhor, o vento sopra na
+  praia."); "2+2" -> "2 + 2 = 4, Senhor." (regra,
+  confiança 1.00); "quanto é 3 + 5?" -> "3 + 5 = 8,
+  Senhor."; "blz?" -> "olá, senhor."; "que horas são?" ->
+  "não sei a hora, senhor."; "quanto é dois mais dois?"
+  -> "não sei fazer conta com números por extenso,
+  senhor."; "5 vezes 4" -> "5 vezes 4 = 20, Senhor.";
+  "o que você está fazendo?" -> "estou conversando com
+  você."; "tchau" -> "tchau." (primeira e última fala).
+- Correções durante a verificação: o sinal final era
+  decidido pelo texto combinado com o contexto ("Sofá casa
+  e aí como vai" ganhava "." e a rede gerava "?") — agora
+  é decidido pela fala; 6 repetições idênticas de "tchau."
+  vazaram "até logo" para todas as respostas — revertidas
+  para 3 variantes; as 8 linhas de conta por extenso
+  ensinavam número errado (K=4 perde o primeiro operando:
+  "dois mais dois" virou "três mais dois são cinco") —
+  trocadas pelo fallback honesto; 2 palavras de contexto
+  quebravam "tchau." — reduzido para 1 palavra, só para
+  pergunta.
+- Sem referências a x86/SSE/AVX/Vulkan/CUDA/GPU no código
+  novo; só stdlib + libm; nenhum caminho `/tmp/` novo.
+
+### Limites da v0.9.1
+
+- A conta é só aritmética simples com regra, não
+  compreensão: sem parênteses, sem potências, sem
+  porcentagem, sem conta por extenso; dois operadores
+  seguidos ("2 + -3") não são reconhecidos.
+- O contexto é 1 palavra, só para pergunta, e só entra na
+  janela K=4 quando a fala é curta; seguimento longo usa o
+  padrão do corpus. Pode misturar temas como antes.
+- Gíria fora do corpus continua desconhecida: a expansão
+  cobre a tabela (§19.1 do MODELO.md); palavra nova que
+  não está na tabela nem no vocabulário é ignorada na
+  geração, e a fala sem palavra conhecida vira "não sei".
+- O corpus maior precisa de mais épocas: 100 épocas
+  subtreinam e 300 épocas ainda deixam "tchau" errado;
+  500 épocas é o ponto usado (perda 0.72). Com 100 épocas,
+  "tchau" vira ", senhor." e "que horas são?" deriva.
+- A resposta gerada continua gulosa e pode derivar no meio
+  da frase; a resposta é cortada na primeira frase completa
+  ("não sei fazer conta..." perde a segunda frase,
+  "Escreve com dígitos, por favor."). "tchau" responde só
+  "tchau." (curto, mas certo como despedida).
+- Pendente (não é desta versão): "quem é o Sergio?" e
+  "quem te criou?" ainda caem no "não sei" — o Sergio não
+  é um conceito da base; "o que você acha?" e outras
+  perguntas de opinião geram do corpus, sem opinião de
+  verdade.
+
+### O que ficou para a v0.9.2
+
+Interface de chat (o Sergio pediu): página de chat servida
+localmente no telefone (`abr servir`, servidor HTTP pequeno
+em C11 em localhost, caixa de chat + respostas +
+pensamentos), como o chat web do luna-lite. Depois, na
+v0.9.3: treino autônomo — aprender das conversas com ele e
+de arquivos .txt novos numa pasta (ele escolheu "os dois").
+
 ## v0.9.0 — 2026-12-07
 
 Ambiente mental (etapa 11 do plano): simular e testar

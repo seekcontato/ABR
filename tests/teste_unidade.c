@@ -1,5 +1,5 @@
 /* ABR — Artificial Brain Runtime
- * tests/teste_unidade.c — Suíte de testes da v0.9.0 (sem framework externo)
+ * tests/teste_unidade.c — Suíte de testes da v0.9.1 (sem framework externo)
  *
  * Cada CHECA é uma checagem contada. Roda com `make test`.
  */
@@ -13,6 +13,7 @@
 #include "language/tokenizer.h"
 #include "language/vocabulary.h"
 #include "language/generation.h"
+#include "language/giria.h"
 #include "network/autoregressive.h"
 #include "training/continuous.h"
 #include "knowledge/concept.h"
@@ -20,6 +21,7 @@
 #include "cognition/thinking.h"
 #include "cognition/reasoning.h"
 #include "cognition/conversa.h"
+#include "cognition/calculo.h"
 #include "mental/simulation.h"
 
 static int checks_ok = 0;
@@ -1833,6 +1835,125 @@ static void teste_geracao(void)
     vocab_free(&v);
 }
 
+/* ---------------- Gírias e abreviações (v0.9.1) ---------------- */
+
+static void teste_giria(void)
+{
+    char saida[512];
+
+    /* As gírias do Sergio, expandidas para o português completo. */
+    CHECA(giria_expandir("eai como vai", saida, sizeof(saida)) == 0);
+    CHECA(strcmp(saida, "e aí como vai") == 0);
+    CHECA(giria_expandir("pq vc tá bem?", saida, sizeof(saida)) == 0);
+    CHECA(strcmp(saida, "por que você está bem?") == 0);
+    CHECA(giria_expandir("blz, td bem?", saida, sizeof(saida)) == 0);
+    CHECA(strcmp(saida, "beleza, tudo bem?") == 0);
+    CHECA(giria_expandir("kd o café?", saida, sizeof(saida)) == 0);
+    CHECA(strcmp(saida, "cadê o café?") == 0);
+    CHECA(giria_expandir("vc", saida, sizeof(saida)) == 0);
+    CHECA(strcmp(saida, "você") == 0);
+    CHECA(giria_expandir("o que é vc?", saida, sizeof(saida)) == 0);
+    CHECA(strcmp(saida, "o que é você?") == 0);
+    CHECA(giria_expandir("tbm, e vc?", saida, sizeof(saida)) == 0);
+    CHECA(strcmp(saida, "também, e você?") == 0);
+    CHECA(giria_expandir("q horas são?", saida, sizeof(saida)) == 0);
+    CHECA(strcmp(saida, "que horas são?") == 0);
+    CHECA(giria_expandir("hj to cansado", saida, sizeof(saida)) == 0);
+    CHECA(strcmp(saida, "hoje estou cansado") == 0);
+
+    /* Idempotente: expandir o já expandido não muda nada. */
+    CHECA(giria_expandir("e aí como vai", saida, sizeof(saida)) == 0);
+    CHECA(strcmp(saida, "e aí como vai") == 0);
+    CHECA(giria_expandir("por que você está bem?", saida,
+                         sizeof(saida)) == 0);
+    CHECA(strcmp(saida, "por que você está bem?") == 0);
+
+    /* Sem gíria: o texto passa como está. */
+    CHECA(giria_expandir("oi, tudo bem?", saida, sizeof(saida)) == 0);
+    CHECA(strcmp(saida, "oi, tudo bem?") == 0);
+    CHECA(giria_expandir("", saida, sizeof(saida)) == 0);
+    CHECA(strcmp(saida, "") == 0);
+
+    /* Só palavra inteira: "ta" dentro de "tato" não é gíria, e
+     * "q" dentro de "que" também não. */
+    CHECA(giria_expandir("o tato está bom", saida, sizeof(saida)) == 0);
+    CHECA(strcmp(saida, "o tato está bom") == 0);
+    CHECA(giria_expandir("o que é isso?", saida, sizeof(saida)) == 0);
+    CHECA(strcmp(saida, "o que é isso?") == 0);
+
+    /* Maiúsculas: a gíria é reconhecida e expandida em minúsculas;
+     * o resto passa como está. */
+    CHECA(giria_expandir("EAI COMO VAI", saida, sizeof(saida)) == 0);
+    CHECA(strcmp(saida, "e aí COMO VAI") == 0);
+
+    /* Argumentos inválidos e buffer curto. */
+    CHECA(giria_expandir(NULL, saida, sizeof(saida)) == -1);
+    CHECA(giria_expandir("oi", NULL, sizeof(saida)) == -1);
+    CHECA(giria_expandir("oi", saida, 0) == -1);
+    CHECA(giria_expandir("eai como vai", saida, 4) == -1);
+}
+
+/* ---------------- Conta simples (v0.9.1) ---------------- */
+
+static void teste_calculo(void)
+{
+    char resposta[512];
+
+    /* Os casos da tarefa: dígitos, com e sem espaços e com
+     * "quanto é". */
+    CHECA(cog_calcular("2+2", resposta, sizeof(resposta)) == 1);
+    CHECA(strcmp(resposta, "2 + 2 = 4, Senhor.") == 0);
+    CHECA(cog_calcular("quanto é 3 + 5?", resposta,
+                       sizeof(resposta)) == 1);
+    CHECA(strcmp(resposta, "3 + 5 = 8, Senhor.") == 0);
+    CHECA(cog_calcular("5 vezes 4", resposta, sizeof(resposta)) == 1);
+    CHECA(strcmp(resposta, "5 vezes 4 = 20, Senhor.") == 0);
+    CHECA(cog_calcular("10 - 3", resposta, sizeof(resposta)) == 1);
+    CHECA(strcmp(resposta, "10 - 3 = 7, Senhor.") == 0);
+
+    /* Divisão com decimal em pt-BR (vírgula, 2 casas no máximo). */
+    CHECA(cog_calcular("10 / 3", resposta, sizeof(resposta)) == 1);
+    CHECA(strcmp(resposta, "10 / 3 = 3,33, Senhor.") == 0);
+    CHECA(cog_calcular("2,5 + 1,5", resposta, sizeof(resposta)) == 1);
+    CHECA(strcmp(resposta, "2,5 + 1,5 = 4, Senhor.") == 0);
+    CHECA(cog_calcular("7,5 - 2,5", resposta, sizeof(resposta)) == 1);
+    CHECA(strcmp(resposta, "7,5 - 2,5 = 5, Senhor.") == 0);
+
+    /* Precedência: * e / antes de + e -. */
+    CHECA(cog_calcular("2 + 3 * 4", resposta, sizeof(resposta)) == 1);
+    CHECA(strcmp(resposta, "2 + 3 * 4 = 14, Senhor.") == 0);
+    CHECA(cog_calcular("12 dividido por 3", resposta,
+                       sizeof(resposta)) == 1);
+    CHECA(strcmp(resposta, "12 dividido por 3 = 4, Senhor.") == 0);
+    CHECA(cog_calcular("8 x 2", resposta, sizeof(resposta)) == 1);
+    CHECA(strcmp(resposta, "8 x 2 = 16, Senhor.") == 0);
+    CHECA(cog_calcular("calcule 10 - 3", resposta,
+                       sizeof(resposta)) == 1);
+    CHECA(strcmp(resposta, "10 - 3 = 7, Senhor.") == 0);
+    CHECA(cog_calcular("2+2 é quanto?", resposta,
+                       sizeof(resposta)) == 1);
+    CHECA(strcmp(resposta, "2 + 2 = 4, Senhor.") == 0);
+
+    /* Divisão por zero: resposta honesta, sem inventar número. */
+    CHECA(cog_calcular("10 / 0", resposta, sizeof(resposta)) == 1);
+    CHECA(strcmp(resposta,
+                 "Não dá para dividir por zero, Senhor.") == 0);
+
+    /* Não é conta: cai no comportamento normal (retorno 0). */
+    CHECA(cog_calcular("2026-12-07", resposta, sizeof(resposta)) == 0);
+    CHECA(cog_calcular("o gato dorme", resposta, sizeof(resposta)) == 0);
+    CHECA(cog_calcular("que horas são?", resposta,
+                       sizeof(resposta)) == 0);
+    CHECA(cog_calcular("2 +", resposta, sizeof(resposta)) == 0);
+    CHECA(cog_calcular("2 + 2 = 4?", resposta, sizeof(resposta)) == 0);
+    CHECA(cog_calcular("quanto é dois mais dois?", resposta,
+                       sizeof(resposta)) == 0);
+    CHECA(cog_calcular("", resposta, sizeof(resposta)) == 0);
+    CHECA(cog_calcular(NULL, resposta, sizeof(resposta)) == 0);
+    CHECA(cog_calcular("2+2", NULL, sizeof(resposta)) == 0);
+    CHECA(cog_calcular("2+2", resposta, 0) == 0);
+}
+
 static void teste_conversa(void)
 {
     static const char *texto_kb =
@@ -1910,6 +2031,101 @@ static void teste_conversa(void)
     CHECA(r.nao_sei == 0);
     CHECA(r.n_steps > 0);
     CHECA(r.answer[0] != '\0');
+
+    /* v0.9.1 — conta simples pela regra (não geração): a resposta
+     * é o cálculo exato, com a marca `conta`. */
+    CHECA(chat_reply(&eng, "2+2", &r) == 0);
+    CHECA(r.conta == 1);
+    CHECA(r.from_fact == 1);
+    CHECA(r.nao_sei == 0);
+    CHECA(strcmp(r.answer, "2 + 2 = 4, Senhor.") == 0);
+    CHECA(chat_reply(&eng, "quanto é 3 + 5?", &r) == 0);
+    CHECA(r.conta == 1);
+    CHECA(strcmp(r.answer, "3 + 5 = 8, Senhor.") == 0);
+    /* Conta não reconhecida (número por extenso): cai no
+     * comportamento normal — aqui, "não sei", porque a rede
+     * pequena não conhece a palavra. */
+    CHECA(chat_reply(&eng, "quanto é dois mais dois?", &r) == 0);
+    CHECA(r.conta == 0);
+    CHECA(r.nao_sei == 1);
+
+    /* v0.9.1 — fala só com enchimento e palavra desconhecida:
+     * "e" e "o" estão no vocabulário, mas não dizem do que se
+     * trata — "não sei", em vez de gerar qualquer coisa. */
+    CHECA(chat_reply(&eng, "e o morango?", &r) == 0);
+    CHECA(r.nao_sei == 1);
+    CHECA(strstr(r.answer, "Não sei") != NULL);
+
+    /* v0.9.1 — geração com os padrões novos: rede pequena
+     * treinada nas saudações com gíria, no dormir + seguimento,
+     * em "o que você está fazendo?" e em "quem é você?".
+     * Memória nova, para o contexto da conversa ser só destas
+     * trocas (a ordem importa: cada resposta vira o contexto da
+     * próxima, e as palavras do contexto ficam fora da janela
+     * K=4 — o que vale é o padrão da fala). */
+    {
+        Memory mem2;
+        CogEngine eng2;
+        AutoregressiveNet net2;
+        Vocabulary v2;
+        ChatReply r2;
+        double perda2;
+
+        mem_init(&mem2);
+        CHECA(ar_init(&net2, 0, 0, 0) == 0);
+        vocab_init(&v2, 0);
+        perda2 = ar_train_text(&net2, &v2,
+            "vou dormir. boa noite, senhor, durma bem. "
+            "vou dormir. boa noite, senhor, durma bem. "
+            "vou dormir. boa noite, senhor, durma bem. "
+            "dormir por que? porque você está com sono, senhor. "
+            "dormir por que? porque você está com sono, senhor. "
+            "dormir por que? porque você está com sono, senhor. "
+            "e aí como vai? e aí, senhor, vou bem, e você? "
+            "e aí como vai? e aí, senhor, vou bem, e você? "
+            "e aí como vai? e aí, senhor, vou bem, e você? "
+            "o que você está fazendo? estou conversando com o senhor. "
+            "o que você está fazendo? estou conversando com o senhor. "
+            "o que você está fazendo? estou conversando com o senhor. "
+            "quem é você? sou o abr, senhor, um cérebro artificial. "
+            "quem é você? sou o abr, senhor, um cérebro artificial. "
+            "quem é você? sou o abr, senhor, um cérebro artificial. ",
+            500);
+        CHECA(perda2 > 0.0);
+        CHECA(cog_init(&eng2, &kb, &mem2, &net2, &v2) == 0);
+
+        /* "vou dormir" -> boa noite; o seguimento "dormir pq?"
+         * fica no fio (sono). */
+        CHECA(chat_reply(&eng2, "vou dormir", &r2) == 0);
+        CHECA(strstr(r2.answer, "durma bem") != NULL);
+        CHECA(chat_reply(&eng2, "dormir pq?", &r2) == 0);
+        CHECA(r2.nao_sei == 0);
+        CHECA(strstr(r2.answer, "sono") != NULL);
+
+        /* "eai como vai" (o caso que falhou no telefone): a gíria
+         * é expandida e a resposta é uma saudação, não
+         * "vou dormir". */
+        CHECA(chat_reply(&eng2, "eai como vai", &r2) == 0);
+        CHECA(r2.nao_sei == 0);
+        CHECA(strstr(r2.answer, "vou bem") != NULL);
+
+        /* "o que você está fazendo?" não cai no "não sei" do
+         * O_QUE: sem o verbo, não é pergunta de definição. */
+        CHECA(chat_reply(&eng2, "o que você está fazendo?", &r2) == 0);
+        CHECA(r2.nao_sei == 0);
+        CHECA(strstr(r2.answer, "conversando") != NULL);
+
+        /* "quem é você?" responde com a identidade do corpus,
+         * não "não sei quem é 'você'". */
+        CHECA(chat_reply(&eng2, "quem é você?", &r2) == 0);
+        CHECA(r2.nao_sei == 0);
+        CHECA(strstr(r2.answer, "abr") != NULL ||
+              strstr(r2.answer, "cérebro") != NULL);
+
+        ar_free(&net2);
+        vocab_free(&v2);
+        mem_free(&mem2);
+    }
 
     /* A troca virou episódio na memória (pergunta + resposta, nas
      * duas falas). */
@@ -2288,6 +2504,19 @@ static void teste_mental(void)
         CHECA(sim.state == MENT_CONFUSO);
         CHECA(strstr(sim.answer, "Não sei") != NULL);
 
+        /* v0.9.1 — ment_reply com conta: a simulação aceita direto,
+         * sem hipótese para testar, em estado calmo. */
+        CHECA(ment_reply(&eng2, "2+2", &r, &sim) == 0);
+        CHECA(r.conta == 1);
+        CHECA(sim.n_hyps == 0);
+        CHECA(sim.rejeitou_tudo == 0);
+        CHECA(sim.state == MENT_CALMO);
+        CHECA(strstr(sim.answer, "2 + 2 = 4") != NULL);
+        CHECA(ment_ask(&eng2, "quanto é 3 + 5?", &ans, &sim) == 0);
+        CHECA(sim.n_hyps == 0);
+        CHECA(sim.state == MENT_CALMO);
+        CHECA(strstr(sim.answer, "3 + 5 = 8") != NULL);
+
         /* ment_reply sem modelo: não há geração para testar — a
          * resposta honesta do motor é a final, sem hipótese. */
         {
@@ -2311,19 +2540,20 @@ static void teste_mental(void)
             CHECA(ar_init(&net2, 0, 0, 0) == 0);
             vocab_init(&v2, 0);
             perda2 = ar_train_text(&net2, &v2,
-                "a terra é uma estrela. "
-                "a terra é uma estrela. "
-                "a terra é uma estrela. "
-                "a terra é uma estrela. "
-                "a terra é uma estrela. "
-                "a terra é uma estrela.",
+                "a terra é uma estrela azul. "
+                "a terra é uma estrela azul. "
+                "a terra é uma estrela azul. "
+                "a terra é uma estrela azul. "
+                "a terra é uma estrela azul. "
+                "a terra é uma estrela azul.",
                 100);
             CHECA(perda2 > 0.0);
             CHECA(cog_init(&eng4, &kb, &mem, &net2, &v2) == 0);
-            /* A fala "a" não acha conceito (palavra curta demais
-             * para a busca) mas é conhecida da rede — e a rede só
-             * sabe gerar a frase contraditória. */
-            CHECA(ment_reply(&eng4, "a", &r2, &sim2) == 0);
+            /* A fala "azul" não acha conceito mas é conhecida da
+             * rede — e a rede só sabe gerar a frase contraditória.
+             * ("a" era o gatilho até a v0.9.0, mas virou "não sei":
+             * uma fala só com enchimento não tem assunto.) */
+            CHECA(ment_reply(&eng4, "azul", &r2, &sim2) == 0);
             CHECA(r2.from_fact == 0);
             CHECA(r2.nao_sei == 0);
             CHECA(sim2.rejeitou_tudo == 1);
@@ -2350,7 +2580,7 @@ static void teste_mental(void)
 
 int main(void)
 {
-    printf("ABR — testes da v0.9.0\n\n");
+    printf("ABR — testes da v0.9.1\n\n");
     limpa_temporarios_teste();
     teste_neuron();
     teste_synapse();
@@ -2366,6 +2596,8 @@ int main(void)
     teste_memoria();
     teste_cognicao();
     teste_geracao();
+    teste_giria();
+    teste_calculo();
     teste_conversa();
     teste_mental();
     limpa_temporarios_teste();

@@ -997,26 +997,16 @@ que mostra o que está acontecendo por dentro: os pensamentos
 do motor cognitivo e, palavra por palavra, as 3 candidatas
 mais prováveis da rede.
 
-### 17.1 O corpus (`data/conversa.txt`, 376 linhas)
+### 17.1 O corpus (`data/conversa.txt`, 582 linhas)
 
-376 linhas, 188 trocas no formato de diálogo ("Senhor: ..."
-/ "ABR: ..."), escritas para este projeto (nada copiado):
-saudações e despedidas, perguntas e respostas do dia a dia,
-"quem te criou" (Sergio), o que o ABR faz (aprende, lembra,
-pensa, gera), os conceitos da base (Terra, Sol, Lua, gato,
-café), os projetos do Sergio (luna, ABR, Cérebro Neural,
-Minecraft), tempo, comida, casa, dia a dia, animais, lugares,
-sentimentos, pedidos e o "não sei" honesto. As respostas do
-ABR chamam o usuário de "Senhor". Os padrões principais são
-repetidos 2–4 vezes com variações (como em `data/exemplo.txt`),
-para o modelo generalizar em vez de decorar uma frase só.
+582 linhas, 291 trocas no formato de diálogo (\"Senhor: ...\"\n/ \"ABR: ...\"), escritas para este projeto (nada copiado):\nsaudações e despedidas, perguntas e respostas do dia a dia,\n\"quem te criou\" (Sergio), o que o ABR faz (aprende, lembra,\npensa, gera), os conceitos da base (Terra, Sol, Lua, gato,\ncafé), os projetos do Sergio (luna, ABR, Cérebro Neural,\nMinecraft), tempo, comida, casa, dia a dia, animais, lugares,\nsentimentos, pedidos e o \"não sei\" honesto. As respostas do\nABR chamam o usuário de \"Senhor\". Os padrões principais são\nrepetidos 2–4 vezes com variações (como em `data/exemplo.txt`),\npara o modelo generalizar em vez de decorar uma frase só.\nNa v0.9.1 o corpus cresceu de 376 para 582 linhas (+100\ntrocas): gírias do Sergio (eai, pq, vc, blz, tbm, q, c, kd),\nmais saudações e perguntas do dia a dia, seguimentos\n(\"vou dormir\" -> \"dormir por que?\"), a hora honesta (\"não\nsei a hora\") e o fallback de conta por extenso (§19.1).
 
 ### 17.2 Treino sem marcadores (`data/conversa-treino.txt`)
 
 O modelo de conversa é treinado do arquivo derivado
 `data/conversa-treino.txt` — o diálogo sem os marcadores
 "Senhor:" / "ABR:" (gerado com `sed -e 's/^Senhor: //' -e
-'s/^ABR: //'`), 376 linhas. O motivo é o contexto K=4: com
+'s/^ABR: //'`), 582 linhas (v0.9.1; era 376 na v0.8.0). O motivo é o contexto K=4: com
 os marcadores, o prompt "Senhor: <fala> ABR:" deixa só 1
 slot de contexto para o conteúdo da fala — os marcadores
 "abr" ":" e "?" ocupam os outros 3, com peso 0,9, e a rede
@@ -1047,22 +1037,35 @@ completa (primeiro ".", "?" ou "!" — incluído — ou antes de
 ### 17.4 A conversa (`cognition/conversa.c`)
 
 `chat_reply` (motor cognitivo + rede) decide a resposta
-nesta ordem:
+nesta ordem (v0.9.1 — a ordem mudou: a conta vem antes do
+fato, e o "não sei" tem exceções):
 
-1. achou conceito na base -> responde com o fato (como o
+1. conta simples -> responde com o cálculo (regra do motor
+   cognitivo, §19.3; `CogAnswer.conta`, `ChatReply.conta`);
+2. achou conceito na base -> responde com o fato (como o
    `perguntar` da v0.7.0);
-2. pergunta "o que é / quem é" sem conceito -> "Não sei o
+3. pergunta "o que é / quem é" sem conceito -> "Não sei o
    que é '<alvo>', Senhor. Me ensina?" (a rede, com K=4,
    não vê a palavra perguntada: ela fica fora do contexto
    e, se é nova, nem está no vocabulário — gerar seria
-   inventar);
-3. fala sem nenhuma palavra conhecida -> "Não sei o que
-   é '<fala>', Senhor.";
-4. senão, gera palavra por palavra com a rede, a partir
-   da fala (terminada com ponto, como no treino: sem
-   sinal final, põe um "." — sem ele, o contexto fica
-   sem o marcador de fim de frase e a rede cai num beco);
-5. sem rede, fica a resposta honesta do motor cognitivo.
+   inventar). Exceção: o alvo é "você" (ou vazio) — não é
+   um conceito para procurar, a resposta está no corpus
+   ("o que é você?" -> "eu sou um cérebro artificial,
+   Senhor."), então segue para a geração;
+4. fala sem nenhuma palavra conhecida de conteúdo -> "Não
+   sei o que é '<fala>', Senhor." (só enchimento — "e", "o",
+   "de" — e pontuação não contam: sem isso, "e o morango?"
+   gerava qualquer coisa só porque "e" e "o" estão no
+   vocabulário);
+5. senão, gera palavra por palavra com a rede, a partir da
+   fala com o contexto da conversa (§19.2) e com as gírias
+   expandidas (§19.1). A fala é terminada com ponto ou
+   interrogação, como no treino: "?" se parece pergunta,
+   "." se não parece — sem o sinal final, o contexto fica
+   sem o marcador de fim de frase e a rede cai num beco.
+   O sinal é decidido pela fala, não pelo texto com o
+   contexto (o contexto vem antes e esconderia o começo);
+6. sem rede, fica a resposta honesta do motor cognitivo.
 
 A pergunta já vira estímulo e episódio na memória dentro
 do `cog_ask`; a resposta (fato, "não sei" ou gerada) vira
@@ -1088,7 +1091,11 @@ palavra por palavra com as 3 candidatas de cada passo.
 - Mais épocas não ajudam: com 200 épocas o modelo afina
   os padrões genéricos mais frequentes ("bom dia") e
   piora as respostas específicas. 100 épocas é o ponto
-  usado (perda 0.73, vocabulário 317 palavras).
+  usado na v0.8.0 (perda 0.73, vocabulário 317 palavras).
+  Na v0.9.1, com o corpus maior (582 linhas), 100 épocas
+  NÃO bastam (perda 0.81: "tchau" vira ", senhor.",
+  "que horas são?" deriva) — o ponto passou para **500
+  épocas** (perda 0.72, vocabulário 369 palavras; §19.5).
 - A sugestão do modelo no `perguntar` (§16.4), com o
   modelo de conversa, aponta muitas vezes para o marcador
   de turno ("o", "abr"): a definição não está no corpus
@@ -1245,3 +1252,174 @@ abacaxi?" (nada passou) -> confuso.
 - O ambiente mental não escreve na base de conhecimento nem no
   modelo: só lê (a memória registra a pergunta e a resposta,
   como o motor já fazia).
+
+## 19. Melhorar a conversa (v0.9.1)
+
+O Sergio testou o `conversar` no telefone e disse que ele
+"não responde": "eai como vai" -> "vou dormir.", "dormir
+pq?" -> "sim, senhor, o vento sopra na praia.", "2+2" ->
+"oi oi, senhor, tudo bem?". Três frentes, todas nesta
+versão — e duas correções que a verificação encontrou no
+caminho (§19.4).
+
+### 19.1 Gírias e abreviações (`language/giria.c`)
+
+`giria_expandir(texto, saida, saida_size)` expande as
+abreviações que o Sergio usa — eai -> "e aí", pq -> "por
+que", ta/tá -> "está", vc -> "você", blz -> "beleza", tbm/tmb
+-> "também", q -> "que", c -> "você", kd -> "cadê", to/tô ->
+"estou", vlw -> "valeu", obg -> "obrigado", td -> "tudo", hj
+-> "hoje", mto/mt -> "muito", oq -> "o que", cm -> "com",
+dps -> "depois", agr -> "agora", n -> "não", s/ss -> "sim",
+nn -> "não", pfv/pf -> "por favor", flw -> "falou", né ->
+"não é" — só palavra inteira (com fronteira de palavra) e
+sem diferenciar maiúsculas/minúsculas: "ta" dentro de "tato"
+não expande, e "q" dentro de "que" também não. Pontuação e
+espaços passam como estão. Idempotente: expandir o já
+expandido não muda nada.
+
+A expansão acontece em dois lugares, para o prompt casar com
+o corpus (que tem as formas expandidas e as cruas, §17.1):
+dentro do `cog_ask` (antes de interpretar a pergunta — então
+`perguntar`, `pensar` e `conversar` entendem a gíria) e
+dentro do `montar_prompt` (o prompt da geração). Sem ela, a
+fala "eai como vai" virava o prompt "eai como vai." e caía
+no padrão de começo de frase ("vou dormir") em vez do
+padrão de pergunta ("vou bem").
+
+O corpus cresceu junto: 100 trocas novas com as gírias (forma
+expandida e forma crua), saudações ("e aí como vai?",
+"beleza?", "tudo certo?"), perguntas do dia a dia ("o que
+você está fazendo?", "cadê você?", "você está aí?"), a hora
+honesta ("que horas são?" -> "não sei a hora, Senhor.",
+7 ocorrências — sem inventar hora) e os seguimentos do
+dormir ("vou dormir." -> "boa noite, Senhor, durma bem.",
+"dormir por que?" -> "porque você está com sono, Senhor.").
+
+### 19.2 Memória da conversa como contexto (`cognition/conversa.c`)
+
+Cada resposta era gerada só a partir da fala atual (últimos
+4 tokens, K=4): "dormir pq?" depois de "vou dormir" perdia
+o fio. Agora o `conversar`/`ment_reply` usa a última palavra
+de conteúdo da resposta anterior do ABR (da memória
+episódica, episódio "abr disse: ...") como contexto da
+geração: `ultimo_contexto` pega essa palavra e o
+`montar_prompt_contexto` junta "contexto + fala" antes de
+codificar.
+
+Três limites, todos aprendidos na verificação:
+
+- **Uma palavra só, e só para pergunta.** Duas palavras de
+  contexto deslocavam a fala curta na janela K=4 e quebravam
+  padrões fortes ("tchau." virava ", senhor."). E o contexto
+  só entra quando a fala termina com "?" (seguimento é
+  pergunta: "dormir pq?", "pq?", "e você?"); saudação,
+  despedida e afirmação ("tchau.", "oi.", "vou dormir.")
+  respondem sozinhas, com o padrão delas.
+- **Sem "senhor", sem enchimento e sem dígito solto.**
+  "senhor" está em quase toda resposta e não carrega tópico;
+  "e", "o", "você", "está" também não; dígito ("3 + 5 = 8")
+  não diz do que se fala. O contexto de "vou dormir" é
+  "durma bem" (de "boa noite, senhor, durma bem."), não
+  "e você" (de "vou bem, senhor, e você?").
+- **O contexto é curto e pode misturar (limite honesto).**
+  Com K=4, a palavra de contexto só entra na janela quando
+  a fala tem 3 tokens ou menos ("pq?" -> "por que?" tem 3:
+  "bem por que?" usa 1 slot de contexto). Fala com 4 ou
+  mais tokens ("dormir por que?" tem 4) usa a janela toda —
+  aí quem segura o fio é o padrão do corpus (as trocas de
+  seguimento estão adjacentes no treino, §17.2), não o
+  contexto. E quando o contexto não casa com nenhum padrão
+  do treino, a rede mistura temas como antes.
+
+### 19.3 Conta simples no motor cognitivo (`cognition/calculo.c`)
+
+`cog_calcular(texto, resposta, resposta_size)` detecta
+aritmética simples na pergunta e CALCULA, em vez de gerar
+palavra por palavra: "2+2" -> "2 + 2 = 4, Senhor.",
+"quanto é 3 + 5?" -> "3 + 5 = 8, Senhor.", "5 vezes 4" ->
+"5 vezes 4 = 20, Senhor.", "10 / 3" -> "10 / 3 = 3,33,
+Senhor.". É uma REGRA do motor cognitivo, não algo
+aprendido: tira as aberturas ("quanto é", "calcule", "me
+diz", "e", "mas"...), tira o fim ("?", ".", "=", "é
+quanto"), exige que o resto seja só a conta (números e
+operadores) e avalia com precedência (* e / antes de + e -).
+Operadores: `+ - * / x ×` e as palavras "mais", "menos",
+"vezes", "dividido por", "sobre". Inteiros e decimais
+(vírgula decimal na saída, até 2 casas, sem zeros à toa:
+"2,5 + 1,5 = 4"). Divisão por zero responde "Não dá para
+dividir por zero, Senhor." Data ("2026-12-07") não é conta.
+Número maior que 1 bilhão não entra. Se a conta não for
+reconhecida, devolve 0 e cai no comportamento normal — nunca
+inventa resultado.
+
+A conta é testada no `cog_ask` ANTES de procurar conceito
+("2+2" não é um conceito e a rede não sabe somar): a resposta
+é o cálculo, confiança 1.0, com o pensamento "conta
+calculada: ...". O `chat_reply` marca `conta = 1` (e
+`from_fact = 1`) e o ambiente mental aceita direto, sem
+hipótese para testar (`ment_ask`/`ment_reply`: "simulação:
+nenhuma hipótese para testar (conta calculada pela regra).",
+estado calmo) — a avaliação rejeitaria o cálculo como fato
+sem conceito, então ele nem chega lá.
+
+Conta por extenso ("quanto é dois mais dois?") NÃO é
+calculada: a regra só lê dígitos. O corpus ensina o
+fallback honesto ("não sei fazer conta com números por
+extenso, Senhor. Escreve com dígitos, por favor.") — as
+primeiras 8 linhas com números por extenso foram retiradas
+porque a rede misturava os números (K=4 perde o primeiro
+operando: "dois mais dois" virou "três mais dois são
+cinco") e respondia número errado com confiança. Número
+errado com confiança é pior que "não sei".
+
+### 19.4 Correções que a verificação encontrou
+
+- **O sinal final era decidido pelo texto combinado.**
+  O `montar_prompt` decidia "?" ou "." pelo começo do
+  texto — com o contexto antes ("Sofá casa e aí como
+  vai"), a pergunta ganhava "." e a rede gerava "?".
+  Agora o sinal é decidido pela fala (`preparar_fala`),
+  antes de juntar o contexto.
+- **O `identify_concept` casava enchimento por substring.**
+  A busca por substring ("que" aparece em quase toda
+  definição) fazia "dormir por que?" virar fato do Gato
+  ("que dorme no sofá") e "o que você está fazendo?"
+  virar fato também — o seguimento nunca chegava à
+  geração quando havia base carregada. Agora a busca
+  pula enchimento (`COG_SUBSTRING_SKIP`: que, por, você,
+  está, como, onde...). Junto: o "o que" sozinho saiu dos
+  prefixos de pergunta (`COG_PREFIXES`) — sem o verbo,
+  "o que você faz?" é pergunta de ação, não de definição,
+  e a resposta está no corpus; e o "não sei" de O_QUE/QUEM
+  não dispara quando o alvo é "você" ("o que é você?" ->
+  "eu sou um cérebro artificial, Senhor.").
+- **O teste da rejeição mental usava a fala "a".** Com o
+  "não sei" por enchimento (§17.4, regra 4), "a" virou
+  "não sei" e o teste perdia o gatilho de geração. O
+  gatilho agora é "azul" (rede treinada só com "a terra é
+  uma estrela azul.").
+
+### 19.5 Limites desta versão
+
+- A conta é só aritmética simples com regra, não
+  compreensão: sem parênteses, sem potências, sem
+  porcentagem, sem conta por extenso; dois operadores
+  seguidos ("2 + -3") não são reconhecidos.
+- O contexto é 1 palavra, só para pergunta, e só entra na
+  janela K=4 quando a fala é curta; seguimento longo usa
+  o padrão do corpus. Pode misturar temas como antes.
+- Gíria fora do corpus continua desconhecida: a expansão
+  cobre a tabela (§19.1); palavra nova que não está na
+  tabela nem no vocabulário é ignorada na geração, e a
+  fala sem palavra conhecida vira "não sei".
+- O corpus maior precisa de mais épocas: 100 épocas
+  (ponto da v0.8.0) subtreinam (perda 0.81) e 300 épocas
+  ainda deixam "tchau" errado; **500 épocas** é o ponto
+  usado (perda 0.72, vocabulário 369 palavras, treino em
+  ~30 s nesta máquina). Com 100 épocas, "tchau" vira
+  ", senhor." e "que horas são?" deriva.
+- A resposta gerada continua gulosa e pode derivar no
+  meio da frase; a resposta é cortada na primeira frase
+  completa ("não sei fazer conta..." perde a segunda
+  frase, "Escreve com dígitos, por favor.").

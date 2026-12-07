@@ -13,6 +13,8 @@
 #include "thinking.h"
 #include "association.h"
 #include "reasoning.h"
+#include "calculo.h"
+#include "language/giria.h"
 #include "language/tokenizer.h"
 
 /* ---------------- dobra (minúsculas) ---------------- */
@@ -149,7 +151,11 @@ static const CogPrefix COG_PREFIXES[] = {
     { "quais sao", COG_O_QUE },
     { "qual é", COG_O_QUE },
     { "qual e", COG_O_QUE },
-    { "o que", COG_O_QUE },
+    /* Sem "o que" sozinho (v0.9.1): sem o verbo, não é pergunta
+     * de definição — "o que você faz?", "o que tem de novo?" são
+     * perguntas de ação, e a resposta está no corpus de
+     * conversa; classificá-las como O_QUE caía no "não sei"
+     * antes de gerar. */
     { "qual", COG_O_QUE },
     { "quem foi", COG_QUEM },
     { "quem é", COG_QUEM },
@@ -311,6 +317,35 @@ static size_t split_words(const char *s, char words[][64], size_t max_words)
     return n;
 }
 
+/* Palavras que nunca identificam um conceito na busca por
+ * substring: enchimento da pergunta ("que", "por", "você"...).
+ * Sem isso, "dormir por que?" casava com o Gato só porque a
+ * definição dele tem "que dorme no sofá" — e o seguimento virava
+ * um fato aleatório em vez de gerar no fio da conversa (v0.9.1). */
+static const char *COG_SUBSTRING_SKIP[] = {
+    "a", "o", "os", "as", "um", "uma",
+    "de", "do", "da", "dos", "das",
+    "é", "e", "são", "sao", "está", "esta", "fica", "tem", "significa",
+    "que", "por", "para", "com", "em", "no", "na", "nos", "nas",
+    "se", "ao", "aos", "ou", "mas", "já", "há", "lhe", "me", "te",
+    "este", "esta", "isto", "isso", "esse", "essa",
+    "como", "quando", "onde", "quem", "qual", "porque",
+    "você", "voce", "eu", "ele", "ela", "não", "nao", "sim",
+    NULL
+};
+
+/* 1 se a palavra (dobrada) é só enchimento e não pode identificar
+ * um conceito na busca por substring. */
+static int eh_skip_substring(const char *palavra)
+{
+    int i;
+    for (i = 0; COG_SUBSTRING_SKIP[i]; i++) {
+        if (strcmp(palavra, COG_SUBSTRING_SKIP[i]) == 0)
+            return 1;
+    }
+    return 0;
+}
+
 /* Identifica o conceito perguntado, nesta ordem: o alvo inteiro,
  * pares de palavras do alvo, palavras soltas e busca por palavra.
  * Retorna o conceito ou NULL. */
@@ -341,9 +376,19 @@ static const Concept *identify_concept(KnowledgeBase *kb,
     /* Busca por palavra (substring na definição/propriedades):
      * só palavras com 3 ou mais bytes — palavra curta demais casa
      * dentro de qualquer outra ("oi" casa com "noite", e "oi, tudo
-     * bem?" virava a Lua). */
+     * bem?" virava a Lua). Enchimento ("que", "por", "você") não
+     * identifica conceito: ele aparece em quase toda definição. */
     for (i = 0; i < n_words; i++) {
+        char *dobrada;
+        int pula;
         if (strlen(words[i]) < 3)
+            continue;
+        dobrada = lower_dup(words[i]);
+        if (!dobrada)
+            continue;
+        pula = eh_skip_substring(dobrada);
+        free(dobrada);
+        if (pula)
             continue;
         if (kb_search(kb, words[i], found, 8) > 0)
             return found[0];
@@ -450,10 +495,28 @@ int cog_ask(CogEngine *e, const char *question, CogAnswer *ans)
     char lista[1024];
     size_t n_links, n_inf, n_hits, n_rel, i;
     size_t pos = 0;
+    char *pergunta_exp = NULL;  /* pergunta com as gírias expandidas */
 
     if (!e || !e->kb || !question || !ans)
         return -1;
     memset(ans, 0, sizeof(*ans));
+
+    /* Expande as gírias antes de entender a fala ("o que é vc?"
+     * vira "o que é você?" — MODELO.md §19.1). Se a expansão
+     * falhar, usa a pergunta como está. */
+    {
+        size_t qlen = strlen(question);
+        pergunta_exp = (char *)malloc(qlen * 4 + 64);
+        if (pergunta_exp) {
+            if (giria_expandir(question, pergunta_exp, qlen * 4 + 64) == 0)
+                question = pergunta_exp;
+            else {
+                free(pergunta_exp);
+                pergunta_exp = NULL;
+            }
+        }
+    }
+
     ans->type = cog_parse_question(question, ans->target, sizeof(ans->target));
     ans->confidence = 0.0;
 
@@ -465,6 +528,31 @@ int cog_ask(CogEngine *e, const char *question, CogAnswer *ans)
     /* A pergunta é um estímulo: registra na memória. */
     if (e->mem)
         mem_stimulus(e->mem, question);
+
+    /* Conta simples: regra do motor cognitivo, antes de procurar
+     * conceito — "2+2" não é um conceito e a rede não sabe somar
+     * (MODELO.md §19.3). Se reconheceu, a resposta é o cálculo. */
+    {
+        char conta_resposta[512];
+        if (cog_calcular(question, conta_resposta,
+                         sizeof(conta_resposta))) {
+            add_thought(ans, COG_PENS_FATO, 1.0, "conta calculada: %s",
+                        conta_resposta);
+            snprintf(ans->answer, sizeof(ans->answer), "%s",
+                     conta_resposta);
+            ans->confidence = 1.0;
+            ans->conta = 1;
+            ans->found = 0;
+            if (e->mem) {
+                char episodio[1024];
+                snprintf(episodio, sizeof(episodio), "pergunta: %.1000s",
+                         question);
+                mem_episode(e->mem, episodio);
+            }
+            free(pergunta_exp);
+            return 0;
+        }
+    }
 
     /* 2. Identificar o conceito. */
     c = identify_concept(e->kb, ans->target);
@@ -634,5 +722,6 @@ int cog_ask(CogEngine *e, const char *question, CogAnswer *ans)
         snprintf(episodio, sizeof(episodio), "pergunta: %.1000s", question);
         mem_episode(e->mem, episodio);
     }
+    free(pergunta_exp);
     return 0;
 }

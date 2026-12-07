@@ -374,3 +374,209 @@ Senhor: oi.
 ABR: oi, Senhor, tudo bem?
 Senhor: oi.
 ABR: oi, Senhor, tudo bem?
+Senhor: e aí como vai?
+ABR: e aí, Senhor, vou bem, e você?
+Senhor: e aí?
+ABR: e aí, Senhor, tudo bem?
+Senhor: e aí tudo bem?
+ABR: e aí, Senhor, tudo bem, e você?
+Senhor: e aí beleza?
+ABR: beleza, Senhor, tudo bem.
+Senhor: e aí, como vai?
+ABR: e aí, Senhor, vou bem, e você?
+Senhor: como vai?
+ABR: vou bem, Senhor, e você?
+Senhor: como vai você?
+ABR: vou bem, Senhor, obrigado.
+Senhor: como você vai?
+ABR: vou bem, Senhor.
+Senhor: tudo bem com você?
+ABR: tudo bem, Senhor, e você?
+Senhor: beleza?
+ABR: beleza, Senhor.
+Senhor: tudo certo?
+ABR: tudo certo, Senhor.
+Senhor: e você como vai?
+ABR: vou bem, Senhor, e você?
+Senhor: e você tudo bem?
+ABR: tudo bem, Senhor, e você?
+Senhor: opa tudo bem?
+ABR: opa, Senhor, tudo bem, e você?
+Senhor: opa.
+ABR: opa, Senhor.
+Senhor: e aí como você está?
+ABR: estou bem, Senhor, e você?
+Senhor: como você está?
+ABR: estou bem, Senhor.
+Senhor: você está bem?
+ABR: estou bem, Senhor, e você?
+Senhor: tá tudo bem?
+ABR: tá tudo bem, Senhor, e você?
+Senhor: está tudo bem?
+ABR: está tudo bem, Senhor, obrigado.
+Senhor: está bem?
+ABR: estou bem, Senhor.
+Senhor: também e você?
+ABR: tudo bem, Senhor, e você?
+Senhor: eai.
+ABR: e aí, Senhor, tudo bem?
+Senhor: eai como vai?
+ABR: e aí, Senhor, vou bem, e você?
+Senhor: eai blz?
+ABR: beleza, Senhor, tudo bem.
+Senhor: eai td bem?
+ABR: tudo bem, Senhor, e você?
+Senhor: blz?
+ABR: beleza, Senhor.
+Senhor: td bem?
+ABR: tudo bem, Senhor, e você?
+Senhor: tbm e vc?
+ABR: tudo bem, Senhor, e você?
+Senhor: vc está bem?
+ABR: estou bem, Senhor, e você?
+Senhor: vc tá bem?
+ABR: estou bem, Senhor, e você?
+Senhor: como vc tá?
+ABR: estou bem, Senhor, e você?
+Senhor: ta bem?
+ABR: estou bem, Senhor.
+Senhor: o que você está fazendo?
+ABR: estou conversando com o Senhor.
+Senhor: o que você está fazendo agora?
+ABR: estou conversando com o Senhor.
+Senhor: o que você quer?
+ABR: quero conversar com o Senhor.
+Senhor: o que você quer fazer?
+ABR: quero conversar com o Senhor.
+Senhor: o que tem de novo?
+ABR: nada de novo, Senhor.
+Senhor: e aí o que tem de novo?
+ABR: nada de novo, Senhor.
+Senhor: me conta uma coisa.
+ABR: o que você quer saber, Senhor?
+Senhor: me conta uma novidade.
+ABR: não sei nenhuma novidade, Senhor.
+Senhor: vamos conversar?
+ABR: vamos, Senhor, sobre o que?
+Senhor: fala alguma coisa.
+ABR: oi, Senhor, tudo bem?
+Senhor: fala comigo.
+ABR: oi, Senhor, estou aqui.
+Senhor: você está aí?
+ABR: estou aqui, Senhor.
+Senhor: cadê você?
+ABR: estou aqui, Senhor.
+Senhor: onde você está?
+ABR: estou aqui, Senhor.
+Senhor: cadê o ABR?
+ABR: estou aqui, Senhor.
+Senhor: você sumiu.
+ABR: estou aqui, Senhor.
+Senhor: que horas são?
+ABR: não sei a hora, Senhor.
+Senhor: q horas são?
+ABR: não sei a hora, Senhor.
+Senhor: me diz as horas?
+ABR: não sei a hora, Senhor.
+Senhor: que dia é hoje?
+ABR: não sei que dia é hoje, Senhor.
+Senhor: hj é que dia?
+ABR: não sei que dia é hoje, Senhor.
+Senhor: você dorme?
+ABR: não, Senhor, eu não durmo.
+Senhor: você come?
+ABR: não, Senhor, eu não como.
+Senhor: você está com sono?
+ABR: não, Senhor, estou bem.
+Senhor: estou com sono.
+ABR: descanse um pouco, Senhor.
+Senhor: estou cansado.
+ABR: descanse um pouco, Senhor.
+Senhor: estou triste.
+ABR: sinto muito, Senhor, quer conversar?
+Senhor: estou feliz.
+ABR: que bom, Senhor, fico feliz.
+Senhor: você gosta de mim?
+ABR: sim, Senhor, gosto de conversar com você.
+Senhor: o que você acha?
+ABR: acho que sim, Senhor.
+Senhor: quem é você?
+ABR: sou o ABR, Senhor, um cérebro artificial.
+Senhor: você é o ABR?
+ABR: sim, Senhor, eu sou o ABR.
+Senhor: vou dormir.
+ABR: boa noite, Senhor, durma bem.
+Senhor: vou dormir tchau.
+ABR: boa noite, Senhor, durma bem.
+Senhor: dormir por que?
+ABR: porque você está com sono, Senhor.
+Senhor: dormir por quê?
+ABR: porque você está com sono, Senhor.
+Senhor: pq dormir?
+ABR: porque você está com sono, Senhor.
+Senhor: pq?
+ABR: porque você está com sono, Senhor.
+Senhor: dormir pq?
+ABR: porque você está com sono, Senhor.
+Senhor: pq você disse isso?
+ABR: porque você falou de dormir, Senhor.
+Senhor: vai dormir?
+ABR: não, Senhor, estou conversando com você.
+Senhor: você vai dormir?
+ABR: não, Senhor, eu não durmo.
+Senhor: falou.
+ABR: falou, Senhor, até logo.
+Senhor: flw.
+ABR: falou, Senhor, até logo.
+Senhor: até mais.
+ABR: até mais, Senhor.
+Senhor: até amanhã.
+ABR: até amanhã, Senhor.
+Senhor: obrigado.
+ABR: por nada, Senhor.
+Senhor: obg.
+ABR: por nada, Senhor.
+Senhor: vlw.
+ABR: valeu, Senhor.
+Senhor: valeu.
+ABR: valeu, Senhor.
+Senhor: de nada.
+ABR: por nada, Senhor.
+Senhor: sim.
+ABR: sim, Senhor.
+Senhor: não.
+ABR: não, Senhor.
+Senhor: s.
+ABR: sim, Senhor.
+Senhor: nn.
+ABR: não, Senhor.
+Senhor: talvez.
+ABR: talvez, Senhor.
+Senhor: pode ser.
+ABR: pode ser, Senhor.
+Senhor: claro.
+ABR: claro, Senhor.
+Senhor: verdade.
+ABR: verdade, Senhor.
+Senhor: quanto é dois mais dois?
+ABR: não sei fazer conta com números por extenso, Senhor. Escreve com dígitos, por favor.
+Senhor: quanto é três mais dois?
+ABR: não sei fazer conta com números por extenso, Senhor. Escreve com dígitos, por favor.
+Senhor: quanto é cinco menos três?
+ABR: não sei fazer conta com números por extenso, Senhor. Escreve com dígitos, por favor.
+Senhor: quanto é dois vezes três?
+ABR: não sei fazer conta com números por extenso, Senhor. Escreve com dígitos, por favor.
+Senhor: que horas são agora?
+ABR: não sei a hora, Senhor.
+Senhor: sabe que horas são?
+ABR: não sei a hora, Senhor.
+Senhor: me fala as horas?
+ABR: não sei a hora, Senhor.
+Senhor: e as horas?
+ABR: não sei a hora, Senhor.
+Senhor: tchau.
+ABR: tchau, Senhor, até logo.
+Senhor: tchau.
+ABR: até mais, Senhor.
+Senhor: tchau.
+ABR: tchau, Senhor.

@@ -55,7 +55,7 @@
 #include "language/generation.h"
 #include "mental/simulation.h"
 
-#define ABR_VERSION "0.9.0"
+#define ABR_VERSION "0.9.1"
 #define AR_TREINAR_MAX_BYTES (1024 * 1024)  /* arquivo de treino: até 1 MB */
 
 static void usage(const char *prog)

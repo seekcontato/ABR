@@ -75,6 +75,10 @@ typedef struct {
     char answer[COG_ANSWER_MAX];    /* resposta final, em português */
     double confidence;              /* confiança da resposta */
     int found;                      /* 1 se achou o conceito */
+    int conta;                      /* 1 = a resposta é uma conta
+                                     * calculada pela regra (v0.9.1,
+                                     * MODELO.md §19.3), não um fato
+                                     * da base nem geração */
 } CogAnswer;
 
 /* O motor: base de conhecimento (obrigatória), memória (opcional),

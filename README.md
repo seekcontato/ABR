@@ -7,7 +7,7 @@ O plano completo está em [PLANO.md](PLANO.md) (v0.5, 15 etapas).
 O modelo matemático está em [MODELO.md](MODELO.md).
 O histórico de versões está em [MELHORIAS-ABR.md](MELHORIAS-ABR.md).
 
-## Versão atual: 0.9.0
+## Versão atual: 0.9.1
 
 Etapas 1–11 do plano: especificação, modelo matemático neural,
 Núcleo Neural, Sistema Neural Vivo, tokenizador + vocabulário,
@@ -21,14 +21,18 @@ memória com consolidação, associações, episódios e persistência),
 motor cognitivo (interpretar perguntas, identificar conceitos,
 recuperar conhecimentos, ativar associações, inferir e responder
 em português, mostrando os pensamentos intermediários), conversa
-gerativa (corpus de conversa em pt-BR com 376 linhas, geração
+gerativa (corpus de conversa em pt-BR com 582 linhas, geração
 palavra por palavra com as 3 candidatas visíveis e resposta com
 fato, "não sei" ou texto gerado) e ambiente mental (simular e
 testar pensamentos antes de responder, com hipóteses avaliadas
 por regras, encadeamento de inferências R2–R4 e estados internos
-calmo/curioso/inseguro/confuso). Falta o desenvolvimento neural,
-o runtime e a integração geral — isso vem nas próximas versões
-(ver "O que falta" abaixo).
+calmo/curioso/inseguro/confuso). A v0.9.1 melhora a conversa:
+gírias e abreviações expandidas (eai, pq, vc, blz), contexto da
+conversa como memória (a última palavra da resposta anterior,
+só para pergunta), conta simples calculada pela regra ("2+2"
+→ "2 + 2 = 4, Senhor.") e corpus com 582 linhas. Falta o
+desenvolvimento neural, o runtime e a integração geral — isso
+vem nas próximas versões (ver "O que falta" abaixo).
 
 ## O que o Núcleo Neural faz
 
@@ -223,7 +227,7 @@ o runtime e a integração geral — isso vem nas próximas versões
 ## O que a conversa gerativa faz
 
 - **Corpus de conversa** (`data/conversa.txt`, ver `MODELO.md
-  §17`): 376 linhas, 188 trocas em pt-BR no formato "Senhor:
+  §17`): 582 linhas, 291 trocas em pt-BR no formato "Senhor:
   ..." / "ABR: ..." — saudações, despedidas, dia a dia, os
   conceitos da base, os projetos do Sergio (luna, ABR, Cérebro
   Neural, Minecraft), tempo, comida, casa, animais, lugares,
@@ -242,14 +246,15 @@ o runtime e a integração geral — isso vem nas próximas versões
   pensamentos — o que entendeu, qual conceito, o que lembrou
   da memória, que inferência fez. É a "noção do que está
   processando": pensamentos explícitos, não consciência.
-- **Três tipos de resposta**: fato da base, quando acha o
-  conceito ("o que é a Terra?" → a definição); "não sei"
-  honesto, quando a pergunta é "o que é / quem é" sem conceito
-  ("o que é abacaxi?" → "Não sei o que é 'abacaxi', Senhor.
-  Me ensina?") ou a fala não tem nenhuma palavra conhecida
-  ("morango" → "Não sei o que é 'morango', Senhor."); e texto
-  gerado palavra por palavra com a rede, quando é conversa
-  livre.
+- **Três tipos de resposta** (mais a conta): fato da base, quando acha o
+  conceito ("o que é a Terra?" → a definição); conta calculada
+  pela regra, quando a pergunta é aritmética simples ("2+2" →
+  "2 + 2 = 4, Senhor."); "não sei" honesto, quando a pergunta é
+  "o que é / quem é" sem conceito ("o que é abacaxi?" → "Não
+  sei o que é 'abacaxi', Senhor. Me ensina?") ou a fala não tem
+  nenhuma palavra conhecida de conteúdo ("morango" → "Não sei
+  o que é 'morango', Senhor."); e texto gerado palavra por
+  palavra com a rede, quando é conversa livre.
 - **Geração verbosa** (`language/generation.c`): cada palavra
   gerada mostra as 3 candidatas mais prováveis com as
   probabilidades — dá para VER a rede escolhendo ("tudo"
@@ -261,10 +266,11 @@ o runtime e a integração geral — isso vem nas próximas versões
   verdade. A resposta é gramatical e no tema do corpus, mas
   pode derivar para outro padrão no meio da frase ("o sol
   dorme no sofá" — combinação nova, 0 ocorrências no corpus
-  — continua ", senhor, o vento sopra na praia."). Mais
-  épocas não ajudam (200 pioram); 100 épocas é o ponto usado.
-- **Comandos**: `abr treinar data/conversa-treino.txt 100
-  conversa.bin` (treina o modelo de conversa, ~4 s); `abr
+  — continua ", senhor, o vento sopra na praia."). Com o
+  corpus maior, 100 épocas subtreinam (perda 0.81); 500 épocas
+  é o ponto usado (perda 0.72, ver `MODELO.md` §19.5).
+- **Comandos**: `abr treinar data/conversa-treino.txt 500
+  conversa.bin` (treina o modelo de conversa, ~30 s); `abr
   conversar [memoria.txt] [conceitos.txt] [modelo.bin]`
   (usa `conversa.bin` quando existe; sem modelo, responde só
   com fatos); `abr gerar "texto" [n] [modelo] -v` (geração
@@ -320,7 +326,7 @@ Compila com `-std=c11 -Wall -Wextra`, 0 erros e 0 warnings.
 ## Rodar
 
 ```sh
-./abr --version   # ABR 0.9.0
+./abr --version   # ABR 0.9.1
 ./abr demo        # demonstra o Núcleo Neural
 ./abr demo-vivo   # demonstra o Sistema Neural Vivo
 ./abr tokens "Olá, mundo!"  # codifica e decodifica um texto
@@ -337,7 +343,7 @@ Compila com `-std=c11 -Wall -Wextra`, 0 erros e 0 warnings.
 ./abr ensinar conceitos.txt conc.bin 100  # treina a rede com os conceitos
 ./abr gerar "a terra" 12 conc.bin  # gera com o modelo ensinado
 ./abr demo-memoria  # demonstra o sistema de memória
-./abr treinar data/conversa-treino.txt 100 conversa.bin  # treina o modelo de conversa
+./abr treinar data/conversa-treino.txt 500 conversa.bin  # treina o modelo de conversa
 ./abr conversar memoria.txt data/conceitos.txt conversa.bin  # conversa gerativa (pensa e gera)
 ./abr memoria memoria.txt  # mostra o estado da memória salva
 ./abr perguntar "o que é a Terra?" data/conceitos.txt  # pensa e responde
@@ -390,7 +396,7 @@ e lembrar na segunda pergunta, sugestão do modelo com
 probabilidade) e conversa gerativa (geração verbosa com as 3
 candidatas de cada passo e corte na primeira frase, prompt só com
 palavras conhecidas, resposta com fato, "não sei" ou texto gerado,
-corpus de conversa com 376 linhas e treino sem marcadores).
+corpus de conversa com 582 linhas e treino sem marcadores).
 **773 checagens, 0 falhas.**
 
 ## No telefone (Termux)
@@ -410,7 +416,7 @@ make
 ./abr ensinar conceitos.txt conc.bin 100
 ./abr gerar "a terra" 12 conc.bin
 ./abr demo-memoria
-./abr treinar data/conversa-treino.txt 100 conversa.bin
+./abr treinar data/conversa-treino.txt 500 conversa.bin
 ./abr conversar memoria.txt data/conceitos.txt conversa.bin
 ./abr perguntar "o que é a Terra?" data/conceitos.txt
 ./abr pensar data/conceitos.txt
@@ -432,7 +438,8 @@ abr/
 ├── language/
 │   ├── tokenizer.c / tokenizer.h    Tokenizador por palavras
 │   ├── vocabulary.c / vocabulary.h  Vocabulário
-│   └── generation.c / generation.h  Geração verbosa (top-3) (v0.8.0)
+│   ├── generation.c / generation.h  Geração verbosa (top-3) (v0.8.0)
+│   └── giria.c / giria.h            Gírias e abreviações (v0.9.1)
 ├── network/
 │   └── autoregressive.c / autoregressive.h  Rede autorregressiva
 ├── training/
@@ -445,7 +452,8 @@ abr/
 │   ├── thinking.c / thinking.h      Motor cognitivo: interpretar, recuperar, compor (v0.7.0)
 │   ├── reasoning.c / reasoning.h    Inferências R1–R5 (v0.7.0, R2–R4 na v0.9.0)
 │   ├── association.c / association.h  Ativação de associações (v0.7.0)
-│   ├── conversa.c / conversa.h      Conversa gerativa: fato, "não sei" ou geração (v0.8.0)
+│   ├── conversa.c / conversa.h      Conversa gerativa: fato, conta, "não sei" ou geração (v0.8.0, v0.9.1)
+│   ├── calculo.c / calculo.h        Conta simples por regra (v0.9.1)
 ├── mental/
 │   ├── environment.c / environment.h  Ambiente mental: estados, hipóteses, avaliação (v0.9.0)
 │   └── simulation.c / simulation.h    Simulação: encadeamento, frase do modelo, ment_ask/ment_reply (v0.9.0)
@@ -454,10 +462,10 @@ abr/
 │   ├── exemplo.txt                  Texto de exemplo para treinar
 │   ├── exemplo2.txt                 Texto novo para o treino contínuo
 │   ├── conceitos.txt                Conceitos de exemplo [CONCEITO]
-│   ├── conversa.txt                 Corpus de conversa (diálogo, 376 linhas)
+│   ├── conversa.txt                 Corpus de conversa (diálogo, 582 linhas)
 │   └── conversa-treino.txt          Corpus de conversa sem marcadores (treino)
 ├── tests/
-│   └── teste_unidade.c         Suíte de testes (915 checagens)
+│   └── teste_unidade.c         Suíte de testes (1028 checagens)
 ├── main.c                      CLI (--version, demo, demo-vivo, tokens, treinar, gerar [-v], continuar, retomar, info, aprender, conceito, conceitos, frases, ensinar, demo-memoria, conversar, memoria, perguntar, pensar, demo-cognicao, demo-mental)
 ├── Makefile
 ├── PLANO.md                    Especificação v0.5 (15 etapas)

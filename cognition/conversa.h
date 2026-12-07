@@ -9,19 +9,24 @@
  *      pensamentos — o que entendeu, qual conceito, o que lembrou
  *      da memória, que inferência fez. É a "noção do que está
  *      processando": pensamentos explícitos, não consciência;
- *   2. se achou um conceito na base, a resposta é o fato da base
+ *   2. se a fala é uma conta simples, a resposta é o cálculo
+ *      (regra do motor cognitivo — `cog_calcular`, v0.9.1);
+ *   3. se achou um conceito na base, a resposta é o fato da base
  *      (como o `perguntar` já fazia);
- *   3. se a pergunta é "o que é / quem é" e não achou conceito, a
+ *   4. se a pergunta é "o que é / quem é" e não achou conceito, a
  *      resposta é "não sei" com o alvo — a rede, com K=4, não vê
  *      a palavra perguntada (ela fica fora do contexto e, se é
  *      nova, nem está no vocabulário), então gerar seria
  *      inventar. O mesmo vale quando a fala não tem nenhuma
- *      palavra conhecida;
- *   4. senão, a resposta é gerada palavra por palavra pela rede,
- *      a partir da fala (o formato do treino sem marcadores em
- *      `data/conversa-treino.txt`). Cada passo guarda as 3
+ *      palavra conhecida de conteúdo (só enchimento e
+ *      pontuação);
+ *   5. senão, a resposta é gerada palavra por palavra pela rede,
+ *      a partir da fala com o contexto da conversa (a última
+ *      palavra de conteúdo da resposta anterior, só quando a
+ *      fala é uma pergunta — v0.9.1, MODELO.md §19.2) e com as
+ *      gírias expandidas (v0.9.1). Cada passo guarda as 3
  *      palavras mais prováveis, para mostrar a escolha;
- *   5. sem rede, a resposta é a do motor cognitivo (o "não
+ *   6. sem rede, a resposta é a do motor cognitivo (o "não
  *      encontrei" honesto do `perguntar`).
  *
  * A resposta gerada é cortada na primeira frase completa
@@ -51,6 +56,8 @@ typedef struct {
     int from_fact;              /* 1 = fato da base, 0 = gerado pela rede */
     int nao_sei;                /* 1 = "não sei" (pergunta sem conceito
                                  * ou fala sem palavra conhecida) */
+    int conta;                  /* 1 = conta calculada pela regra
+                                 * (v0.9.1, MODELO.md §19.3) */
     char answer[CHAT_ANSWER_MAX];
     GenStep steps[CHAT_MAX_STEPS];
     size_t n_steps;             /* passos verbosos (0 quando é fato
