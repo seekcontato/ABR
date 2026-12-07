@@ -54,8 +54,9 @@
 #include "cognition/conversa.h"
 #include "language/generation.h"
 #include "mental/simulation.h"
+#include "web/server.h"
 
-#define ABR_VERSION "0.9.1"
+#define ABR_VERSION "0.9.2"
 #define AR_TREINAR_MAX_BYTES (1024 * 1024)  /* arquivo de treino: até 1 MB */
 
 static void usage(const char *prog)
@@ -83,6 +84,7 @@ static void usage(const char *prog)
     printf("  %s pensar [base] [memoria.txt] [modelo.bin]  modo interativo com o ambiente mental (/sair salva a memória)\n", prog);
     printf("  %s demo-cognicao  demonstra o motor cognitivo com perguntas sobre os conceitos\n", prog);
     printf("  %s demo-mental  demonstra o ambiente mental: hipóteses, avaliação, encadeamento e rejeição honesta\n", prog);
+    printf("  %s servir [porta] [memoria.txt] [conceitos.txt] [modelo.bin]  interface de chat web em http://127.0.0.1:PORTA (só local; padrão: 8080, memoria.txt, data/conceitos.txt, conversa.bin)\n", prog);
     printf("  %s test             roda a suíte de testes\n", prog);
 }
 
@@ -1785,6 +1787,26 @@ int main(int argc, char **argv)
         return cmd_demo_cognicao();
     if (strcmp(argv[1], "demo-mental") == 0)
         return cmd_demo_mental();
+    if (strcmp(argv[1], "servir") == 0) {
+        int porta = 8080;
+        const char *mem = "memoria.txt";
+        const char *kb = "data/conceitos.txt";
+        const char *model = NULL;
+        if (argc >= 3) {
+            porta = atoi(argv[2]);
+            if (porta < 1 || porta > 65535) {
+                printf("porta inválida: %s (use 1 a 65535)\n", argv[2]);
+                return 1;
+            }
+        }
+        if (argc >= 4)
+            mem = argv[3];
+        if (argc >= 5)
+            kb = argv[4];
+        if (argc >= 6)
+            model = argv[5];
+        return srv_servir(porta, mem, kb, model);
+    }
     if (strcmp(argv[1], "test") == 0) {
         printf("Use: make test\n");
         return 0;

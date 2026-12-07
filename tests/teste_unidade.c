@@ -1,5 +1,5 @@
 /* ABR — Artificial Brain Runtime
- * tests/teste_unidade.c — Suíte de testes da v0.9.1 (sem framework externo)
+ * tests/teste_unidade.c — Suíte de testes da v0.9.2 (sem framework externo)
  *
  * Cada CHECA é uma checagem contada. Roda com `make test`.
  */
@@ -23,6 +23,7 @@
 #include "cognition/conversa.h"
 #include "cognition/calculo.h"
 #include "mental/simulation.h"
+#include "web/server.h"
 
 static int checks_ok = 0;
 static int checks_fail = 0;
@@ -2578,9 +2579,165 @@ static void teste_mental(void)
     kb_free(&kb);
 }
 
+/* ---------------- Servidor web ---------------- */
+
+static void teste_servidor(void)
+{
+    SrvRequest req;
+    char saida[4096];
+    char msg[256];
+    const char *pagina;
+
+    /* Parse de GET simples. */
+    {
+        const char *get = "GET / HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n";
+        CHECA(srv_parse_request(get, strlen(get), &req) == 0);
+        CHECA(strcmp(req.method, "GET") == 0);
+        CHECA(strcmp(req.path, "/") == 0);
+        CHECA(req.content_length == 0);
+        CHECA(req.body_len == 0);
+    }
+    /* Parse de POST com corpo e Content-Length. */
+    {
+        const char *post =
+            "POST /api/chat HTTP/1.1\r\n"
+            "Host: 127.0.0.1:8080\r\n"
+            "Content-Type: application/json\r\n"
+            "Content-Length: 29\r\n"
+            "\r\n"
+            "{\"mensagem\": \"oi, tudo bem?\"}";
+        CHECA(srv_parse_request(post, strlen(post), &req) == 0);
+        CHECA(strcmp(req.method, "POST") == 0);
+        CHECA(strcmp(req.path, "/api/chat") == 0);
+        CHECA(req.content_length == 29);
+        CHECA(req.body != NULL);
+        CHECA(req.body_len == 29);
+        CHECA(strncmp(req.body, "{\"mensagem\"", 11) == 0);
+    }
+    /* Content-Length sem diferenciar maiúsculas/minúsculas, e
+     * fim de linha só com LF (sem CR). */
+    {
+        const char *post =
+            "POST /api/chat HTTP/1.1\n"
+            "content-length: 4\n"
+            "\n"
+            "abcd";
+        CHECA(srv_parse_request(post, strlen(post), &req) == 0);
+        CHECA(req.content_length == 4);
+        CHECA(req.body_len == 4);
+    }
+    /* A query (?a=b) não faz parte do caminho. */
+    {
+        const char *get = "GET /?x=1 HTTP/1.1\r\n\r\n";
+        CHECA(srv_parse_request(get, strlen(get), &req) == 0);
+        CHECA(strcmp(req.path, "/") == 0);
+    }
+    /* Malformados: vazio, sem linha em branco, método
+     * desconhecido, Content-Length inválido. */
+    CHECA(srv_parse_request("", 0, &req) == -1);
+    CHECA(srv_parse_request("GET / HTTP/1.1\r\nHost: x\r\n", strlen("GET / HTTP/1.1\r\nHost: x\r\n"), &req) == -1);
+    CHECA(srv_parse_request("XYZ / HTTP/1.1\r\n\r\n", strlen("XYZ / HTTP/1.1\r\n\r\n"), &req) == -1);
+    CHECA(srv_parse_request("POST /api/chat HTTP/1.1\r\nContent-Length: abc\r\n\r\n", strlen("POST /api/chat HTTP/1.1\r\nContent-Length: abc\r\n\r\n"), &req) == -1);
+    CHECA(srv_parse_request(NULL, 10, &req) == -1);
+    CHECA(srv_parse_request("GET / HTTP/1.1\r\n\r\n", 18, NULL) == -1);
+
+    /* Escape JSON: aspas, barra, quebra de linha, tab, controle
+     * e UTF-8 (o português passa como está). */
+    CHECA(srv_json_escape("oi", saida, sizeof(saida)) == 0);
+    CHECA(strcmp(saida, "oi") == 0);
+    CHECA(srv_json_escape("ele disse \"oi\"", saida, sizeof(saida)) == 0);
+    CHECA(strcmp(saida, "ele disse \\\"oi\\\"") == 0);
+    CHECA(srv_json_escape("a\\b", saida, sizeof(saida)) == 0);
+    CHECA(strcmp(saida, "a\\\\b") == 0);
+    CHECA(srv_json_escape("linha1\nlinha2\ttab", saida, sizeof(saida)) == 0);
+    CHECA(strcmp(saida, "linha1\\nlinha2\\ttab") == 0);
+    CHECA(srv_json_escape("não", saida, sizeof(saida)) == 0);
+    CHECA(strcmp(saida, "não") == 0);
+    CHECA(srv_json_escape("\x01", saida, sizeof(saida)) == 0);
+    CHECA(strcmp(saida, "\\u0001") == 0);
+    /* Não cabe: -1 e sem escrever fora do limite. */
+    CHECA(srv_json_escape("texto longo demais", saida, 5) == -1);
+    CHECA(srv_json_escape(NULL, saida, sizeof(saida)) == -1);
+    CHECA(srv_json_escape("oi", NULL, sizeof(saida)) == -1);
+    CHECA(srv_json_escape("oi", saida, 0) == -1);
+
+    /* Extração da mensagem: simples, com escapes e com espaços. */
+    CHECA(srv_extract_mensagem("{\"mensagem\": \"oi\"}", strlen("{\"mensagem\": \"oi\"}"), msg, sizeof(msg)) == 0);
+    CHECA(strcmp(msg, "oi") == 0);
+    CHECA(srv_extract_mensagem("{\"mensagem\":\"ele disse \\\"oi\\\"\"}", strlen("{\"mensagem\":\"ele disse \\\"oi\\\"\"}"), msg, sizeof(msg)) == 0);
+    CHECA(strcmp(msg, "ele disse \"oi\"") == 0);
+    CHECA(srv_extract_mensagem("{\"mensagem\": \"a\\nb\"}", strlen("{\"mensagem\": \"a\\nb\"}"), msg, sizeof(msg)) == 0);
+    CHECA(strcmp(msg, "a\nb") == 0);
+    CHECA(srv_extract_mensagem(" { \"mensagem\" : \"eai\" } ", strlen(" { \"mensagem\" : \"eai\" } "), msg, sizeof(msg)) == 0);
+    CHECA(strcmp(msg, "eai") == 0);
+    CHECA(srv_extract_mensagem("{\"mensagem\": \"caf\\u00e9\"}", strlen("{\"mensagem\": \"caf\\u00e9\"}"), msg, sizeof(msg)) == 0);
+    CHECA(strcmp(msg, "café") == 0);
+    /* Sem a chave, chave errada, JSON malformado, string sem
+     * fechar, mensagem maior que o destino. */
+    CHECA(srv_extract_mensagem("{\"outra\": \"oi\"}", strlen("{\"outra\": \"oi\"}"), msg, sizeof(msg)) == -1);
+    CHECA(srv_extract_mensagem("nao json", strlen("nao json"), msg, sizeof(msg)) == -1);
+    CHECA(srv_extract_mensagem("{\"mensagem\": \"oi}", strlen("{\"mensagem\": \"oi}"), msg, sizeof(msg)) == -1);
+    CHECA(srv_extract_mensagem("{\"mensagem\": \"oi, tudo bem?\"}", strlen("{\"mensagem\": \"oi, tudo bem?\"}"), msg, 4) == -1);
+    CHECA(srv_extract_mensagem(NULL, 10, msg, sizeof(msg)) == -1);
+
+    /* Montagem do JSON da resposta: resposta, confiança,
+     * estado e pensamentos — com escape. */
+    {
+        ChatReply chat;
+        MentResult sim;
+        memset(&chat, 0, sizeof(chat));
+        memset(&sim, 0, sizeof(sim));
+        strcpy(sim.answer, "A Terra é um planeta do Sistema Solar.");
+        sim.confidence = 1.0;
+        sim.state = MENT_CURIOSO;
+        chat.cog.n_thoughts = 2;
+        chat.cog.thoughts[0].kind = COG_PENS_FATO;
+        chat.cog.thoughts[0].confidence = 1.0;
+        strcpy(chat.cog.thoughts[0].text,
+               "definição: A Terra é um planeta do Sistema Solar.");
+        chat.cog.thoughts[1].kind = COG_PENS_INFERENCIA;
+        chat.cog.thoughts[1].confidence = 0.5;
+        strcpy(chat.cog.thoughts[1].text,
+               "Terra se relaciona com Luz (por meio de Sol)");
+        CHECA(srv_build_chat_json(&chat, &sim, saida, sizeof(saida)) == 0);
+        CHECA(strstr(saida, "\"resposta\":\"A Terra é um planeta do Sistema Solar.\"") != NULL);
+        CHECA(strstr(saida, "\"confianca\":1.00") != NULL);
+        CHECA(strstr(saida, "\"estado\":\"curioso\"") != NULL);
+        CHECA(strstr(saida, "\"pensamentos\":[") != NULL);
+        CHECA(strstr(saida, "\"tipo\":\"fato\"") != NULL);
+        CHECA(strstr(saida, "\"tipo\":\"inferência\"") != NULL);
+        CHECA(strstr(saida, "\"confianca\":0.50") != NULL);
+        CHECA(strstr(saida, "por meio de Sol") != NULL);
+        /* Resposta com aspa é escapada no JSON. */
+        strcpy(sim.answer, "ele disse \"oi\", senhor.");
+        CHECA(srv_build_chat_json(&chat, &sim, saida, sizeof(saida)) == 0);
+        CHECA(strstr(saida, "ele disse \\\"oi\\\", senhor.") != NULL);
+        /* Sem pensamentos: lista vazia, JSON válido. */
+        chat.cog.n_thoughts = 0;
+        CHECA(srv_build_chat_json(&chat, &sim, saida, sizeof(saida)) == 0);
+        CHECA(strstr(saida, "\"pensamentos\":[]") != NULL);
+        /* Não cabe e argumentos inválidos. */
+        CHECA(srv_build_chat_json(&chat, &sim, saida, 10) == -1);
+        CHECA(srv_build_chat_json(NULL, &sim, saida, sizeof(saida)) == -1);
+        CHECA(srv_build_chat_json(&chat, NULL, saida, sizeof(saida)) == -1);
+        CHECA(srv_build_chat_json(&chat, &sim, NULL, sizeof(saida)) == -1);
+    }
+
+    /* A página de chat: HTML com o formulário, o fetch para
+     * /api/chat e o texto em pt-BR. */
+    pagina = srv_chat_page();
+    CHECA(pagina != NULL);
+    CHECA(strstr(pagina, "<!DOCTYPE html>") != NULL);
+    CHECA(strstr(pagina, "conversar com o Senhor") != NULL);
+    CHECA(strstr(pagina, "/api/chat") != NULL);
+    CHECA(strstr(pagina, "fetch(") != NULL);
+    CHECA(strstr(pagina, "pensamentos") != NULL);
+    CHECA(strstr(pagina, "Digite aqui, Senhor") != NULL);
+}
+
 int main(void)
 {
-    printf("ABR — testes da v0.9.1\n\n");
+    printf("ABR — testes da v0.9.2\n\n");
     limpa_temporarios_teste();
     teste_neuron();
     teste_synapse();
@@ -2600,6 +2757,7 @@ int main(void)
     teste_calculo();
     teste_conversa();
     teste_mental();
+    teste_servidor();
     limpa_temporarios_teste();
     printf("\n%d ok, %d falharam\n", checks_ok, checks_fail);
     if (checks_fail == 0) {

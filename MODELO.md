@@ -1423,3 +1423,92 @@ errado com confiança é pior que "não sei".
   meio da frase; a resposta é cortada na primeira frase
   completa ("não sei fazer conta..." perde a segunda
   frase, "Escreve com dígitos, por favor.").
+
+## 20. Interface de chat web (v0.9.2)
+
+### 20.1 Servidor HTTP mínimo (`web/server.c`)
+
+- **Só local**: o servidor ouve só em 127.0.0.1
+  (`INADDR_LOOPBACK`) — nunca exposto na rede. Sem HTTPS e
+  sem autenticação: a proteção é o endereço local, como no
+  `luna serve`. Porta padrão 8080 (`abr servir [porta]
+  [memoria.txt] [conceitos.txt] [modelo.bin]`).
+- **Sequencial, sem threads**: um cliente por vez, com
+  `Connection: close` (fecha depois de cada resposta). O
+  scheduler cooperativo do plano §12 continua sem threads;
+  o servidor é um loop de `accept` — simples, e suficiente
+  para um usuário só no telefone.
+- **Limites**: requisição de até 64 KiB (`SRV_MAX_REQUEST`),
+  mensagem de até 2048 bytes, resposta JSON de até 64 KiB.
+  Requisição maior é descartada (`-1` na leitura).
+  `MSG_NOSIGNAL` no `send` (o cliente fechar não mata o
+  servidor com SIGPIPE). `SO_REUSEADDR` para subir de novo
+  logo depois de parar.
+- **Carrega como o `conversar`**: memória (`memoria.txt`),
+  base (`data/conceitos.txt`, importada para o longo prazo)
+  e modelo (`conversa.bin` quando existe, sem ele responde
+  só com fatos). A conversa pelo navegador usa e alimenta a
+  mesma memória do `conversar` — e salva depois de **cada**
+  resposta (`mem_save` por mensagem), para não perder nada
+  se o servidor parar com Ctrl+C.
+
+### 20.2 Rotas
+
+- `GET /` — a página de chat (HTML + CSS + JS embutida
+  em `srv_chat_page`, 2442 bytes): caixa de texto, histórico
+  da conversa e, por mensagem, um `<details>` com os
+  pensamentos (tipo, confiança e texto) e o estado interno.
+  O JS usa `textContent` (nunca `innerHTML` com texto do
+  usuário) e `fetch` para `POST /api/chat`.
+- `POST /api/chat` — corpo `{"mensagem": "..."}`. Roda o
+  mesmo caminho do `conversar` (`ment_reply`: motor
+  cognitivo + ambiente mental + geração) e devolve:
+  `{"resposta": "...", "confianca": 0.92, "estado":
+  "curioso", "pensamentos": [{"tipo": "fato", "confianca":
+  1.00, "texto": "..."}, ...]}`. Mensagem vazia → 400
+  (`{"erro": "mensagem vazia"}`); rota desconhecida → 404;
+  falha ao responder → 500.
+- **Erros honestos no HTTP**: o JSON de erro é
+  `{"erro": "..."}` com o código certo (400/404/500) — o
+  navegador mostra "não consegui responder, Senhor." quando
+  o `fetch` falha.
+
+### 20.3 Lógica testável, sem socket
+
+- O parse da requisição (`srv_parse_request`), o escape
+  JSON (`srv_json_escape`), a extração da mensagem
+  (`srv_extract_mensagem`) e a montagem da resposta
+  (`srv_build_chat_json`) não abrem socket: recebem texto e
+  devolvem texto — e são os testes da suíte. Só o
+  `srv_servir` usa socket (`socket`/`bind`/`listen`/
+  `accept`/`send`/`recv`).
+- **Parse tolerante**: fim de linha CRLF ou LF; `Content-
+  Length` sem diferenciar maiúsculas/minúsculas; a query
+  (`?a=b`) não faz parte do caminho. Método diferente de
+  GET/POST, caminho sem `/` no começo ou Content-Length
+  inválido → `-1`.
+- **JSON em pt-BR sem escape de acento**: bytes >= 0x20
+  passam como estão (o UTF-8 de "não", "coração" não é
+  escapado); só `"`, `\` e os controles são escapados
+  (`\"`, `\\`, `\n`, `\t`, `\r`, `\u00XX`). Na leitura,
+  `\uXXXX` volta para UTF-8 (até U+FFFF; par substituto
+  não é aceito).
+- **Cabeçalho `Content-Length` é a fonte da verdade** na
+  leitura: o servidor lê até o fim dos cabeçalhos e depois
+  até completar o corpo; corpo maior que o declarado é
+  ignorado, menor é esperado até o limite.
+
+### 20.4 Limites desta versão
+
+- Servidor sequencial: duas abas ao mesmo tempo atendem
+  uma depois da outra (sem paralelismo); sem streaming —
+  a resposta só aparece quando o `ment_reply` termina.
+- Sem HTTPS/autenticação: só 127.0.0.1; quem tiver acesso
+  ao aparelho fala com o ABR (igual ao `luna serve`).
+- A página é estática: sem histórico persistido no
+  navegador (recarregar limpa a tela — a memória fica no
+  servidor, em `memoria.txt`).
+- A resposta JSON cabe em 64 KiB: com muitos pensamentos
+  (29 na pergunta da Terra), ainda sobra; o limite é
+  devolvido como 500 ("resposta grande demais") se um dia
+  estourar.

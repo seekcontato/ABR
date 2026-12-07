@@ -1,5 +1,113 @@
 # MELHORIAS-ABR.md — Histórico do ABR
 
+## v0.9.2 — 2026-12-07
+
+Interface de chat web — o que o Sergio pediu ("ter interface
+para o chat"): uma página de chat no navegador do telefone,
+como a do luna-lite, em vez do terminal. `abr servir` sobe um
+servidor HTTP mínimo em C11 (só stdlib + sockets POSIX) em
+127.0.0.1:8080 e serve a página (caixa de texto, histórico da
+conversa, pensamentos recolhíveis por mensagem) e o endpoint
+POST /api/chat, que roda o mesmo caminho do `conversar`
+(motor cognitivo + ambiente mental + geração) e devolve JSON
+com resposta, confiança, estado interno e pensamentos. A
+conversa pelo navegador usa e alimenta a mesma memória do
+`conversar` (salva depois de cada resposta).
+
+### O que foi feito
+
+- **Servidor HTTP** (`web/server.c`, `web/server.h`):
+  `srv_servir(porta, memoria, base, modelo)` — carrega
+  memória, base e modelo igual ao `conversar` (memória em
+  `memoria.txt`, base em `data/conceitos.txt` importada para
+  o longo prazo, `conversa.bin` quando existe); `socket` +
+  `bind` em 127.0.0.1 + `listen` + loop de `accept`
+  sequencial, sem threads, `Connection: close`,
+  `SO_REUSEADDR` e `MSG_NOSIGNAL` (o cliente fechar não
+  mata o servidor). Porta padrão 8080, validada (1–65535).
+- **Rotas**: `GET /` (a página, 2442 bytes, `text/html;
+  charset=utf-8`); `POST /api/chat` (corpo `{"mensagem":
+  "..."}` → JSON `{"resposta", "confianca", "estado",
+  "pensamentos": [{"tipo", "confianca", "texto"}]}`);
+  erros honestos em JSON (`{"erro": "..."}` com 400/404/
+  500 — mensagem vazia, rota desconhecida, falha ao
+  responder).
+- **Página de chat** (`srv_chat_page`, embutida no código
+  — funciona em qualquer diretório): pt-BR, chama o usuário
+  de Senhor, caixa de texto + botão Enviar, histórico com
+  "Senhor:" e "ABR:", e por mensagem um `<details>` com os
+  pensamentos e o estado ("pensamentos — estado curioso,
+  confiança 0.84"). O JS usa `textContent` (nunca
+  `innerHTML` com texto do usuário) e `fetch` para
+  /api/chat. CSS embutido, simples, pensado para o celular.
+- **Lógica testável, sem socket** (`srv_parse_request`,
+  `srv_json_escape`, `srv_extract_mensagem`,
+  `srv_build_chat_json`): parse tolerante (CRLF ou LF,
+  Content-Length sem diferenciar maiúsculas/minúsculas,
+  query fora do caminho); escape JSON que preserva o UTF-8
+  do português (só `"`, `\` e controles são escapados) e
+  `\uXXXX` de volta para UTF-8 na leitura; a resposta é
+  montada a partir do `ChatReply` + `MentResult` do
+  `ment_reply` (resposta, confiança, estado com
+  `ment_state_name`, pensamentos com
+  `cog_thought_kind_name`).
+- **Comando** (`main.c`, versão 0.9.2): `abr servir
+  [porta] [memoria.txt] [conceitos.txt] [modelo.bin]`
+  (padrão: 8080, memoria.txt, data/conceitos.txt,
+  conversa.bin); `Makefile` (web/server.c no build e nos
+  testes); `README.md` (0.9.2, nova seção, comando e
+  estrutura); `MODELO.md` (nova §20).
+- **Testes**: 1028 → **1106 checagens (+78)**, 0 falhas —
+  novo `teste_servidor()`: parse de GET/POST (CRLF e LF,
+  Content-Length maiúsculo/minúsculo, query, malformados),
+  escape JSON (aspas, barra, quebra de linha, controle,
+  UTF-8, sem caber), extração da mensagem (escapes,
+  `\u00e9` → "é", chave errada, malformado), montagem do
+  JSON (resposta/confiança/estado/pensamentos, escape,
+  lista vazia, sem caber) e a página (HTML, fetch,
+  /api/chat, "Digite aqui, Senhor").
+
+### Verificação
+
+- `make clean && make` (`-std=c11 -Wall -Wextra`): **0
+  erros, 0 warnings**.
+- `./abr --version`: `ABR 0.9.2`.
+- `make test`: **1106 ok, 0 falharam**.
+- **Ao vivo** (servidor em 127.0.0.1:8080, com
+  `conversa.bin` treinado): `GET /` → HTTP 200,
+  text/html, 2442 bytes, com "conversar com o Senhor",
+  "/api/chat" e "Digite aqui, Senhor"; `POST /api/chat`
+  "oi" → "oi, senhor." (calmo, 0.95); "eai como vai" →
+  "vou bem, senhor." (curioso, 0.84 — a gíria foi
+  expandida para "e aí como vai" nos pensamentos); "2+2"
+  → "2 + 2 = 4, Senhor." (calmo, 1.00, pensamento "conta
+  calculada"); "o que é a Terra?" → o fato completo com
+  **29 pensamentos** (curioso, 1.00, incluindo o encadeado
+  "Terra se relaciona com poeira (por meio de Marte)");
+  `GET /nao-existe` → 404 `{"erro": "não encontrado"}`;
+  mensagem vazia → 400 `{"erro": "mensagem vazia"}`.
+  A memória foi salva a cada resposta (`memoria-teste-
+  web.txt`: 6 conceitos no longo prazo, 14 associações,
+  confirmados com `abr memoria`).
+- **Correção no caminho**: o teste do POST contava o
+  corpo com 27 e depois 30 bytes — o corpo tem 29 ("oi,
+  tudo bem?" tem 13 letras); o teste é que estava errado,
+  não o parse. E um probe de depuração imprimiu lixo por
+  causa da ordem de avaliação dos argumentos do `printf`
+  (não era o servidor).
+
+### Limites da v0.9.2
+
+- Servidor sequencial: duas abas ao mesmo tempo atendem
+  uma depois da outra; sem streaming — a resposta só
+  aparece quando o `ment_reply` termina.
+- Sem HTTPS/autenticação: só 127.0.0.1; quem tiver acesso
+  ao aparelho fala com o ABR (igual ao `luna serve`).
+- A página é estática: recarregar limpa a tela (a memória
+  fica no servidor, em `memoria.txt`).
+- Resposta JSON limitada a 64 KiB (com 29 pensamentos,
+  ainda sobra; se estourar, vira 500).
+
 ## v0.9.1 — 2026-12-07
 
 Melhorar a conversa — o que o Sergio pediu depois de testar o

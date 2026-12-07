@@ -7,7 +7,7 @@ O plano completo está em [PLANO.md](PLANO.md) (v0.5, 15 etapas).
 O modelo matemático está em [MODELO.md](MODELO.md).
 O histórico de versões está em [MELHORIAS-ABR.md](MELHORIAS-ABR.md).
 
-## Versão atual: 0.9.1
+## Versão atual: 0.9.2
 
 Etapas 1–11 do plano: especificação, modelo matemático neural,
 Núcleo Neural, Sistema Neural Vivo, tokenizador + vocabulário,
@@ -30,9 +30,15 @@ calmo/curioso/inseguro/confuso). A v0.9.1 melhora a conversa:
 gírias e abreviações expandidas (eai, pq, vc, blz), contexto da
 conversa como memória (a última palavra da resposta anterior,
 só para pergunta), conta simples calculada pela regra ("2+2"
-→ "2 + 2 = 4, Senhor.") e corpus com 582 linhas. Falta o
-desenvolvimento neural, o runtime e a integração geral — isso
-vem nas próximas versões (ver "O que falta" abaixo).
+→ "2 + 2 = 4, Senhor.") e corpus com 582 linhas. A v0.9.2 é a
+interface de chat web: `abr servir` sobe um servidor HTTP
+mínimo em 127.0.0.1:8080 e serve uma página de chat no
+navegador do telefone (caixa de texto, histórico, pensamentos
+recolhíveis por mensagem), com o mesmo caminho do `conversar`
+(motor cognitivo + ambiente mental + geração) por trás do
+endpoint POST /api/chat. Falta o desenvolvimento neural, o
+runtime e a integração geral — isso vem nas próximas versões
+(ver "O que falta" abaixo).
 
 ## O que o Núcleo Neural faz
 
@@ -314,6 +320,36 @@ vem nas próximas versões (ver "O que falta" abaixo).
   à pergunta — e a contradição só enxerga o padrão "<nome> é
   <categoria de outro conceito>".
 
+## O que a interface de chat faz
+
+- **Servidor HTTP mínimo** (`web/server.c`, ver `MODELO.md
+  §20`): só stdlib + sockets POSIX, sem dependência externa.
+  Ouve só em 127.0.0.1 (nunca exposto na rede), porta padrão
+  8080, sequencial (um cliente por vez, sem threads), sem
+  HTTPS e sem autenticação — a proteção é o endereço local,
+  como o `luna serve`.
+- **Página de chat** (HTML + CSS + JS embutida no código,
+  em pt-BR): caixa de texto para digitar, histórico da
+  conversa ("Senhor:" e "ABR:") e, por mensagem, os
+  pensamentos do ABR recolhíveis (tipo, confiança e texto)
+  com o estado interno ("pensamentos — estado curioso,
+  confiança 0.84").
+- **Endpoint de chat**: POST /api/chat com
+  `{"mensagem": "..."}` roda o mesmo caminho do `conversar`
+  (motor cognitivo + ambiente mental + geração, com a base,
+  a memória e o modelo conversa.bin) e devolve JSON com a
+  resposta, a confiança, o estado interno e os pensamentos.
+  A conversa pelo navegador usa e alimenta a mesma memória
+  do `conversar` (salva depois de cada resposta).
+- **Comandos**: `abr servir [porta] [memoria.txt]
+  [conceitos.txt] [modelo.bin]` (padrão: 8080, memoria.txt,
+  data/conceitos.txt, conversa.bin). No navegador do
+  telefone, abra http://127.0.0.1:8080 (o servidor tem que
+  estar rodando no Termux).
+- **Limite honesto**: sem streaming — a resposta só aparece
+  quando o `ment_reply` termina; recarregar a página limpa
+  a tela (a memória fica no servidor, em memoria.txt).
+
 ## Compilar
 
 ```sh
@@ -326,7 +362,7 @@ Compila com `-std=c11 -Wall -Wextra`, 0 erros e 0 warnings.
 ## Rodar
 
 ```sh
-./abr --version   # ABR 0.9.1
+./abr --version   # ABR 0.9.2
 ./abr demo        # demonstra o Núcleo Neural
 ./abr demo-vivo   # demonstra o Sistema Neural Vivo
 ./abr tokens "Olá, mundo!"  # codifica e decodifica um texto
@@ -345,6 +381,7 @@ Compila com `-std=c11 -Wall -Wextra`, 0 erros e 0 warnings.
 ./abr demo-memoria  # demonstra o sistema de memória
 ./abr treinar data/conversa-treino.txt 500 conversa.bin  # treina o modelo de conversa
 ./abr conversar memoria.txt data/conceitos.txt conversa.bin  # conversa gerativa (pensa e gera)
+./abr servir  # interface de chat web em http://127.0.0.1:8080 (no navegador do telefone)
 ./abr memoria memoria.txt  # mostra o estado da memória salva
 ./abr perguntar "o que é a Terra?" data/conceitos.txt  # pensa e responde
 ./abr pensar data/conceitos.txt  # modo interativo do motor cognitivo
@@ -396,8 +433,13 @@ e lembrar na segunda pergunta, sugestão do modelo com
 probabilidade) e conversa gerativa (geração verbosa com as 3
 candidatas de cada passo e corte na primeira frase, prompt só com
 palavras conhecidas, resposta com fato, "não sei" ou texto gerado,
-corpus de conversa com 582 linhas e treino sem marcadores).
-**773 checagens, 0 falhas.**
+corpus de conversa com 582 linhas e treino sem marcadores),
+ambiente mental (hipóteses avaliadas, encadeamento de
+inferências, estados internos, rejeição honesta), conversa
+melhorada (gírias, contexto da conversa, conta por regra) e
+interface de chat web (parse HTTP, escape JSON, endpoint
+/api/chat, página de chat).
+**1106 checagens, 0 falhas.**
 
 ## No telefone (Termux)
 
@@ -418,6 +460,7 @@ make
 ./abr demo-memoria
 ./abr treinar data/conversa-treino.txt 500 conversa.bin
 ./abr conversar memoria.txt data/conceitos.txt conversa.bin
+./abr servir  # interface de chat web — depois abra http://127.0.0.1:8080 no navegador
 ./abr perguntar "o que é a Terra?" data/conceitos.txt
 ./abr pensar data/conceitos.txt
 ./abr demo-cognicao
@@ -465,8 +508,10 @@ abr/
 │   ├── conversa.txt                 Corpus de conversa (diálogo, 582 linhas)
 │   └── conversa-treino.txt          Corpus de conversa sem marcadores (treino)
 ├── tests/
-│   └── teste_unidade.c         Suíte de testes (1028 checagens)
-├── main.c                      CLI (--version, demo, demo-vivo, tokens, treinar, gerar [-v], continuar, retomar, info, aprender, conceito, conceitos, frases, ensinar, demo-memoria, conversar, memoria, perguntar, pensar, demo-cognicao, demo-mental)
+│   └── teste_unidade.c         Suíte de testes (1106 checagens)
+├── web/
+│   └── server.c / server.h     Interface de chat web: HTTP mínimo em 127.0.0.1:8080, página de chat, POST /api/chat (v0.9.2)
+├── main.c                      CLI (--version, demo, demo-vivo, tokens, treinar, gerar [-v], continuar, retomar, info, aprender, conceito, conceitos, frases, ensinar, demo-memoria, conversar, memoria, perguntar, pensar, demo-cognicao, demo-mental, servir)
 ├── Makefile
 ├── PLANO.md                    Especificação v0.5 (15 etapas)
 ├── MODELO.md                   Modelo matemático (equações)
@@ -476,6 +521,9 @@ abr/
 
 ## O que falta (próximas versões)
 
+- **v0.9.3** (treino autônomo — os dois modos que o Sergio
+  escolheu): aprender das conversas com ele e treinar sozinho
+  com textos .txt novos numa pasta.
 - **v1.0.0** (etapas 12–15): desenvolvimento neural
   (neurogênese, poda, plasticidade), runtime e scheduler,
   integração geral e testes finais.
