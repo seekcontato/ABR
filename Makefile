@@ -7,11 +7,11 @@
 
 CC ?= cc
 CFLAGS = -std=c11 -Wall -Wextra -O2 -I.
-SRC = main.c core/neuron.c core/synapse.c core/neural_web.c core/brain.c
+SRC = main.c core/neuron.c core/synapse.c core/neural_web.c core/brain.c core/life.c runtime/scheduler.c language/tokenizer.c language/vocabulary.c
 OBJ = $(SRC:.c=.o)
 BIN = abr
 TEST_BIN = tests/teste_unidade
-TEST_SRC = tests/teste_unidade.c core/neuron.c core/synapse.c core/neural_web.c core/brain.c
+TEST_SRC = tests/teste_unidade.c core/neuron.c core/synapse.c core/neural_web.c core/brain.c core/life.c runtime/scheduler.c language/tokenizer.c language/vocabulary.c
 
 all: $(BIN)
 

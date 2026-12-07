@@ -1,11 +1,15 @@
 /* ABR — Artificial Brain Runtime
- * tests/teste_unidade.c — Suíte de testes da v0.1.0 (sem framework externo)
+ * tests/teste_unidade.c — Suíte de testes da v0.2.0 (sem framework externo)
  *
  * Cada CHECA é uma checagem contada. Roda com `make test`.
  */
 #include <stdio.h>
 #include <string.h>
 #include "core/brain.h"
+#include "core/life.h"
+#include "runtime/scheduler.h"
+#include "language/tokenizer.h"
+#include "language/vocabulary.h"
 
 static int checks_ok = 0;
 static int checks_fail = 0;
@@ -377,13 +381,263 @@ static void teste_brain(void)
     brain_free(&b5);
 }
 
+/* ---------------- Sistema Neural Vivo ---------------- */
+
+static void teste_life(void)
+{
+    Life l;
+    Brain b;
+    life_init(&l);
+    CHECA(l.rest_cycles == 0);
+    CHECA(l.decayed == 0);
+    CHECA(l.pruned == 0);
+
+    /* Repouso: energia extra e fadiga menor. */
+    brain_init(&b);
+    int r = brain_add_region(&b, "tudo");
+    int n0 = brain_add_neuron(&b, r, NEURON_SPEC_GERAL);
+    Neuron *n = web_neuron(&b.web, n0);
+    n->energy = 0.5;
+    n->fatigue = 0.8;
+    life_rest(&l, &b);
+    CHECA(l.rest_cycles == 1);
+    CHECA(approx(n->energy, 0.6));   /* 0.5 + 0.10 */
+    CHECA(approx(n->fatigue, 0.72)); /* 0.8 * 0.90 */
+
+    /* Repouso não passa de energia 1.0. */
+    n->energy = 0.95;
+    life_rest(&l, &b);
+    CHECA(approx(n->energy, 1.0));
+    CHECA(l.rest_cycles == 2);
+
+    /* Manutenção: sinapse usada recentemente não enfraquece.
+     * (O peso cai de 0.8 para 0.79 pelo LTD de Hebb no passo 2, não
+     * pela manutenção: pré disparou e pós não.) */
+    Brain b2;
+    brain_init(&b2);
+    Life l2;
+    life_init(&l2);
+    r = brain_add_region(&b2, "tudo");
+    int a = brain_add_neuron(&b2, r, NEURON_SPEC_ENTRADA);
+    int c = brain_add_neuron(&b2, r, NEURON_SPEC_GERAL);
+    brain_connect(&b2, a, c, 0.8);
+    brain_inject(&b2, a, 2.0);
+    brain_step(&b2);   /* a dispara */
+    brain_step(&b2);   /* o sinal chega a c: last_step = 2 */
+    Synapse *s = web_synapse(&b2.web, 0);
+    CHECA(s->last_step == 2);
+    CHECA(approx(s->weight, 0.79));
+    life_maintenance(&l2, &b2, LIFE_IDLE_STEPS, LIFE_MIN_WEIGHT);
+    CHECA(approx(s->weight, 0.79));   /* usada há 0 passos: nada muda */
+    CHECA(l2.decayed == 0);
+
+    /* Sinapse sem uso por 6 passos enfraquece 10%. */
+    int i;
+    for (i = 0; i < 6; i++)
+        brain_step(&b2);
+    /* step_count = 8; last_step = 2 -> 8-2 = 6 > 5 */
+    life_maintenance(&l2, &b2, LIFE_IDLE_STEPS, LIFE_MIN_WEIGHT);
+    CHECA(approx(s->weight, 0.711));  /* 0.79 * 0.90 */
+    CHECA(l2.decayed == 1);
+    CHECA(s->active == 1);
+
+    /* Desuso contínuo poda a sinapse quando |peso| < 0.10. */
+    for (i = 0; i < 40; i++) {
+        brain_step(&b2);
+        life_maintenance(&l2, &b2, LIFE_IDLE_STEPS, LIFE_MIN_WEIGHT);
+        if (!s->active)
+            break;
+    }
+    CHECA(s->active == 0);
+    CHECA(l2.pruned == 1);
+
+    /* Sinapse inativa não é tocada de novo. */
+    uint64_t decayed_antes = l2.decayed;
+    life_maintenance(&l2, &b2, LIFE_IDLE_STEPS, LIFE_MIN_WEIGHT);
+    CHECA(l2.decayed == decayed_antes);
+    CHECA(l2.pruned == 1);
+
+    brain_free(&b);
+    brain_free(&b2);
+}
+
+/* ---------------- Scheduler ---------------- */
+
+static void teste_scheduler(void)
+{
+    Brain b;
+    Scheduler s;
+    brain_init(&b);
+    int r_in = brain_add_region(&b, "entrada");
+    int r_out = brain_add_region(&b, "saida");
+    int n0 = brain_add_neuron(&b, r_in, NEURON_SPEC_ENTRADA);
+    int n1 = brain_add_neuron(&b, r_out, NEURON_SPEC_SAIDA);
+    brain_connect(&b, n0, n1, 1.0);
+
+    scheduler_init(&s, &b);
+    CHECA(s.brain == &b);
+    CHECA(s.cycles == 0);
+    CHECA(s.rest_cycles == 0);
+    CHECA(s.n_queued == 0);
+    CHECA(s.dropped == 0);
+
+    /* Estímulo enfileirado entra no próximo ciclo (ENTRADA antes do PASSO). */
+    CHECA(scheduler_inject(&s, n0, 2.0) == 0);
+    CHECA(s.n_queued == 1);
+    scheduler_cycle(&s);
+    CHECA(s.cycles == 1);
+    CHECA(approx(web_neuron(&b.web, n0)->activation, 1.0));
+    CHECA(s.rest_mode == 0);
+
+    /* Ciclo 2: o sinal chega a n1; ciclo 3: nada dispara -> repouso. */
+    scheduler_cycle(&s);
+    CHECA(approx(web_neuron(&b.web, n1)->activation, 1.0));
+    CHECA(s.rest_mode == 0);
+    scheduler_cycle(&s);
+    CHECA(s.rest_mode == 1);
+    CHECA(s.rest_cycles == 1);
+    CHECA(s.life.rest_cycles == 1);
+
+    /* Fila cheia descarta e conta. */
+    int i;
+    for (i = 0; i < SCHEDULER_INPUT_QUEUE; i++)
+        scheduler_inject(&s, n0, 0.1);
+    CHECA(s.n_queued == SCHEDULER_INPUT_QUEUE);
+    CHECA(scheduler_inject(&s, n0, 0.1) == -1);
+    CHECA(s.dropped == 1);
+    scheduler_cycle(&s);  /* drena a fila: 64 x 0.1 = 6.4 em n0 */
+    CHECA(s.n_queued == 0);
+    CHECA(approx(web_neuron(&b.web, n0)->activation, 1.0));
+
+    /* scheduler_run roda N ciclos. */
+    uint64_t antes = s.cycles;
+    scheduler_run(&s, 5);
+    CHECA(s.cycles == antes + 5);
+
+    brain_free(&b);
+}
+
+/* ---------------- Vocabulário ---------------- */
+
+static void teste_vocab(void)
+{
+    Vocabulary v;
+    vocab_init(&v, 0);
+    CHECA(vocab_size(&v) == 0);
+    CHECA(vocab_id(&v, "ola") == -1);
+    CHECA(vocab_word(&v, 0) == NULL);
+
+    CHECA(vocab_add(&v, "ola") == 0);
+    CHECA(vocab_add(&v, "mundo") == 1);
+    CHECA(vocab_add(&v, "ola") == 0);  /* repetida: mesmo id */
+    CHECA(vocab_size(&v) == 2);
+    CHECA(vocab_id(&v, "ola") == 0);
+    CHECA(vocab_id(&v, "mundo") == 1);
+    CHECA(vocab_id(&v, "xau") == -1);
+    CHECA(strcmp(vocab_word(&v, 0), "ola") == 0);
+    CHECA(strcmp(vocab_word(&v, 1), "mundo") == 0);
+    CHECA(vocab_word(&v, 2) == NULL);
+    CHECA(vocab_word(&v, -1) == NULL);
+    CHECA(vocab_add(&v, "") == -1);
+    CHECA(vocab_add(&v, NULL) == -1);
+
+    /* Limite configurável. */
+    Vocabulary v2;
+    vocab_init(&v2, 2);
+    CHECA(vocab_add(&v2, "a") == 0);
+    CHECA(vocab_add(&v2, "b") == 1);
+    CHECA(vocab_add(&v2, "c") == -1);
+    CHECA(vocab_size(&v2) == 2);
+
+    vocab_free(&v);
+    vocab_free(&v2);
+}
+
+/* ---------------- Tokenizador ---------------- */
+
+static void teste_tokenizer(void)
+{
+    Vocabulary v;
+    int ids[16];
+    char out[256];
+    vocab_init(&v, 0);
+
+    /* "Olá, mundo!" -> [olá, ",", mundo, "!"] */
+    int n = tokenizer_encode(&v, "Olá, mundo!", ids, 16);
+    CHECA(n == 4);
+    CHECA(ids[0] == 0);
+    CHECA(ids[1] == 1);
+    CHECA(ids[2] == 2);
+    CHECA(ids[3] == 3);
+    CHECA(strcmp(vocab_word(&v, 0), "olá") == 0);
+    CHECA(strcmp(vocab_word(&v, 1), ",") == 0);
+    CHECA(strcmp(vocab_word(&v, 2), "mundo") == 0);
+    CHECA(strcmp(vocab_word(&v, 3), "!") == 0);
+    CHECA(tokenizer_decode(&v, ids, 4, out, sizeof(out)) == 0);
+    CHECA(strcmp(out, "olá, mundo!") == 0);
+
+    /* Maiúsculas normalizam: mesma palavra, mesmo id. */
+    n = tokenizer_encode(&v, "OLA Ola oLa", ids, 16);
+    CHECA(n == 3);
+    CHECA(ids[0] == ids[1]);
+    CHECA(ids[1] == ids[2]);
+    CHECA(vocab_size(&v) == 5);  /* olá, ",", mundo, "!", "ola" */
+
+    /* Pontuação: cada sinal é um token; decode cola na palavra anterior. */
+    n = tokenizer_encode(&v, "oi... tudo bem?", ids, 16);
+    CHECA(n == 7);  /* oi . . . tudo bem ? */
+    CHECA(tokenizer_decode(&v, ids, 7, out, sizeof(out)) == 0);
+    CHECA(strcmp(out, "oi... tudo bem?") == 0);
+
+    /* Texto vazio não gera token. */
+    CHECA(tokenizer_encode(&v, "", ids, 16) == 0);
+    CHECA(tokenizer_encode(&v, "   ", ids, 16) == 0);
+    CHECA(tokenizer_decode(&v, ids, 0, out, sizeof(out)) == 0);
+    CHECA(strcmp(out, "") == 0);
+
+    /* Pontuação de abertura cola na palavra seguinte. */
+    n = tokenizer_encode(&v, "(sim)", ids, 16);
+    CHECA(n == 3);
+    CHECA(tokenizer_decode(&v, ids, 3, out, sizeof(out)) == 0);
+    CHECA(strcmp(out, "(sim)") == 0);
+
+    /* tokenizer_is_punct. */
+    CHECA(tokenizer_is_punct(",") == 1);
+    CHECA(tokenizer_is_punct("(") == 1);
+    CHECA(tokenizer_is_punct("ola") == 0);
+    CHECA(tokenizer_is_punct("") == 0);
+
+    /* Vocabulário cheio: codificar falha. */
+    Vocabulary v2;
+    vocab_init(&v2, 2);
+    CHECA(tokenizer_encode(&v2, "a b c", ids, 16) == -1);
+    vocab_free(&v2);
+
+    /* Vetor de saída pequeno demais: falha. */
+    CHECA(tokenizer_encode(&v, "a b", ids, 1) == -1);
+
+    /* Decodificar id inválido: falha. */
+    int ruins[2] = {0, 999};
+    CHECA(tokenizer_decode(&v, ruins, 2, out, sizeof(out)) == -1);
+
+    /* Buffer de saída pequeno demais: falha. */
+    char pequeno[4];
+    CHECA(tokenizer_decode(&v, ids, 4, pequeno, sizeof(pequeno)) == -1);
+
+    vocab_free(&v);
+}
+
 int main(void)
 {
-    printf("ABR — testes da v0.1.0\n\n");
+    printf("ABR — testes da v0.2.0\n\n");
     teste_neuron();
     teste_synapse();
     teste_web();
     teste_brain();
+    teste_life();
+    teste_scheduler();
+    teste_vocab();
+    teste_tokenizer();
     printf("\n%d ok, %d falharam\n", checks_ok, checks_fail);
     if (checks_fail == 0) {
         printf("todos os testes passaram\n");

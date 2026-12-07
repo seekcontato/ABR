@@ -5,7 +5,9 @@ Este documento define as equações do Núcleo Neural. Cada fórmula aqui
 não faça, nada no código que o doc não descreva.
 
 Implementação: `core/neuron.c`, `core/synapse.c`, `core/neural_web.c`,
-`core/brain.c`. Constantes em `core/neuron.h` e `core/synapse.h`.
+`core/brain.c`, `core/life.c`, `runtime/scheduler.c`,
+`language/tokenizer.c`, `language/vocabulary.c`. Constantes em
+`core/neuron.h`, `core/synapse.h`, `core/life.h` e `language/vocabulary.h`.
 
 ## 1. Integração do potencial (neurônio)
 
@@ -145,3 +147,101 @@ atividade < 0.1:  θ -= 0.02   (rede quieta demais -> fica mais fácil disparar)
 - Região: cada neurônio pertence a uma região especializada
   (`entrada`, `processamento`, ...). Sinapses dentro da mesma região
   são locais; entre regiões diferentes, são inter-regionais.
+
+## 10. Sistema Neural Vivo (Etapa 4)
+
+O SNL coordena ciclos contínuos por cima do Núcleo Neural. Cada ciclo
+do scheduler executa, nesta ordem:
+
+```
+1. ENTRADA — estímulos enfileirados entram na rede (brain_inject).
+2. PASSO   — um passo completo do cérebro (brain_step, MODELO.md §7).
+3. VIDA    — manutenção estrutural (desuso de sinapses, abaixo).
+4. REPOUSO — se não houve entrada nem atividade, o ciclo é de
+             repouso (recuperação extra, abaixo).
+```
+
+### 10.1 Repouso: recuperação extra
+
+Quando o ciclo é de repouso, cada neurônio recupera mais do que no
+passo normal (§4):
+
+```
+energia += 0.10   (teto 1.0)
+fadiga  *= 0.90
+```
+
+- `LIFE_REST_ENERGY = 0.10`, `LIFE_REST_FATIGUE = 0.90`.
+- O repouso não dispara neurônios nem propaga sinais; ele se soma à
+  recuperação normal do passo (§4), então num ciclo de repouso um
+  neurônio quieto recupera `0.05 + 0.10` de energia por passo.
+- Um ciclo é de repouso quando não havia estímulo na fila e a
+  atividade do passo foi `0` (nenhum neurônio disparou).
+
+### 10.2 Manutenção estrutural: desuso de sinapses
+
+Depois de cada passo, as sinapses ativas que não transmitem há mais de
+`LIFE_IDLE_STEPS = 5` passos enfraquecem:
+
+```
+se passos_desde_o_último_uso > 5:
+    peso *= 0.90
+    se |peso| < 0.10: sinapse desativada (ativa = 0)
+```
+
+- `LIFE_DECAY_UNUSED = 0.90`, `LIFE_MIN_WEIGHT = 0.10`.
+- O "último uso" é o último passo em que a sinapse transmitiu sinal
+  (`last_step`, atualizado em `web_propagate`); uma sinapse que nunca
+  transmitiu tem `last_step = 0`.
+- O decaimento preserva o sinal do peso (multiplicação); uma sinapse
+  desativada não transmite e não volta sozinha (reativação é trabalho
+  futuro, de neurogênese — etapa 12).
+
+## 11. Tokenização e vocabulário (Etapa 5)
+
+O tokenizador divide o texto em palavras e sinais de pontuação, sem
+BPE (palavras inteiras).
+
+### 11.1 Divisão do texto
+
+```
+- espaço em branco (espaço, tab, \n, \r): separa tokens, não vira token;
+- pontuação ASCII (! " # $ % & ' ( ) * + , - . / : ; < = > ? @ [ \ ] ^ _ ` { | } ~):
+  cada sinal é um token próprio;
+- palavra: sequência de letras, dígitos e bytes >= 0x80 (parte de um
+  caractere UTF-8, como os acentos de "coração");
+- qualquer outro byte é ignorado.
+```
+
+### 11.2 Normalização (minúsculas)
+
+```
+- ASCII: A-Z -> a-z;
+- UTF-8 latino: À-Þ (0xC3 0x80..0x9E, exceto ×) -> à-þ (segundo byte + 0x20);
+- o número de bytes não muda (a conversão é byte a byte).
+```
+
+Ex.: `"Olá, MUNDO!"` -> `["olá", ",", "mundo", "!"]`.
+
+### 11.3 Ids e vocabulário
+
+```
+- cada palavra/pontuação tem um id (0, 1, 2, ...), em ordem de chegada;
+- palavra repetida retorna o id que já tinha;
+- palavra nova entra no vocabulário até o limite configurável
+  (padrão 10000); acima dele, codificar retorna erro (-1);
+- palavra maior que 256 bytes também retorna erro (-1).
+```
+
+### 11.4 Decodificação
+
+```
+- palavras separadas por um espaço;
+- pontuação colada na palavra anterior (sem espaço antes dela);
+- depois de pontuação de abertura (( [ { " '), a palavra seguinte
+  cola nela (sem espaço): "(sim)", não "( sim)".
+```
+
+Ex.: ids de `["olá", ",", "mundo", "!"]` -> `"olá, mundo!"`.
+Decodificar um id inválido retorna erro (-1), assim como um texto
+que não cabe no buffer de saída.

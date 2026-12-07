@@ -1,5 +1,86 @@
 # MELHORIAS-ABR.md — Histórico do ABR
 
+## v0.2.0 — 2026-12-07
+
+Etapas 4–5 do plano: Sistema Neural Vivo e tokenizador + vocabulário
+(base do Motor de Linguagem). O Núcleo Neural da v0.1.0 não foi
+reescrito — o SNL estende ele por cima.
+
+### O que foi feito
+
+- **Etapa 4 — Sistema Neural Vivo**:
+  - `core/life.c` — ciclo de repouso (energia +0.10 e fadiga ×0.90
+    por ciclo, além da recuperação normal do passo) e manutenção
+    estrutural: sinapses sem transmitir há mais de 5 passos
+    enfraquecem 10% por ciclo e são desativadas quando |peso| cai
+    abaixo de 0.10.
+  - `runtime/scheduler.c` — scheduler cooperativo, sem threads, um
+    ciclo por vez. Cada ciclo executa as fases em prioridade:
+    entrada (estímulos enfileirados, fila de 64) -> passo do cérebro
+    -> manutenção do SNL -> repouso (se não houve entrada nem
+    atividade). Equações em `MODELO.md §10`.
+- **Etapa 5 — Tokenizador e vocabulário**:
+  - `language/vocabulary.c` — palavras com ids em ordem de chegada,
+    repetida retorna o id que já tinha, limite configurável
+    (padrão 10000).
+  - `language/tokenizer.c` — palavras inteiras, sem BPE: pontuação
+    ASCII vira um token próprio, palavras normalizadas para
+    minúsculas (inclui acentos latinos em UTF-8: "Olá" -> "olá"),
+    codificar texto -> ids e decodificar ids -> texto (pontuação
+    colada na palavra anterior, abertura colada na seguinte).
+    Regras em `MODELO.md §11`.
+- **CLI** (`main.c`): `abr --version` mostra "ABR 0.2.0";
+  `abr demo-vivo` (estímulo nos ciclos 1–6 e depois descanso:
+  energia volta a 1.00, fadiga cai, sinapse sem uso podada no ciclo
+  19); `abr tokens "texto"` (codifica e decodifica). A `demo` da
+  v0.1.0 continua igual.
+- **Testes** (`tests/teste_unidade.c`): +93 checagens — **223 no
+  total, 0 falhas** (SNL, scheduler, vocabulário e tokenizador).
+
+### Arquivos
+
+```text
+abr/
+├── core/life.c, core/life.h
+├── runtime/scheduler.c, runtime/scheduler.h
+├── language/tokenizer.c, language/tokenizer.h
+├── language/vocabulary.c, language/vocabulary.h
+├── main.c (demo-vivo, tokens, versão 0.2.0)
+├── Makefile (novos fontes no build e nos testes)
+├── MODELO.md (§10 SNL, §11 tokenização)
+├── MELHORIAS-ABR.md
+└── README.md
+```
+
+### Verificação (feita por mim)
+
+- Build do zero (`make clean && make`, `-std=c11 -Wall -Wextra`):
+  **0 erros, 0 warnings**.
+- `./abr --version`: `ABR 0.2.0`.
+- `./abr demo-vivo`: roda, saída legível — 20 ciclos, 14 de repouso,
+  energia n0 0.65 -> 1.00, fadiga 0.29 -> 0.03, sinapse n5->n2
+  0.40 -> 0.0915 e podada no ciclo 19.
+- `./abr tokens "Olá, mundo! Como você está?"`: 8 tokens, ids
+  0–7, decodificado "olá, mundo! como você está?".
+- `./abr demo`: continua igual (Hebb n0->n2 0.70 -> 0.78).
+- `make test`: **223 ok, 0 falharam**.
+- Correções durante a verificação: a decodificação colocava espaço
+  depois de pontuação de abertura ("( sim)") — corrigido para colar
+  na palavra seguinte ("(sim)"), com a regra documentada no
+  MODELO.md §11.4; o contador de ciclos do SNL ficaria duplicado
+  (manutenção + repouso) — a contagem ficou só no scheduler.
+
+### Limites da v0.2.0
+
+- Sem rede autorregressiva ainda: o tokenizador produz ids, mas
+  nenhum modelo prevê o próximo token (etapa 6, v0.3.0).
+- A busca no vocabulário é linear; com vocabulários grandes vai
+  ficar lenta (índice rápido vem depois).
+- A poda por desuso não reativa sinapses sozinha; reativação e
+  neurogênese são da etapa 12.
+- Sem persistência: vocabulário e rede vivem só na memória do
+  processo (checkpoints vêm depois).
+
 ## v0.1.0 — 2026-12-07 (primeira versão)
 
 Etapas 1–3 do plano: especificação, modelo matemático neural e Núcleo
