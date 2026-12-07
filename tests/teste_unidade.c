@@ -38,6 +38,30 @@ static int approx(double a, double b)
     return d < 1e-9;
 }
 
+/* Arquivos temporários dos testes: no diretório atual, não em /tmp
+ * (que não existe no Termux por padrão). Removidos ao fim da suíte
+ * (e no início, caso uma execução anterior tenha sido interrompida). */
+static const char *tmp_teste_arquivos[] = {
+    "abr_teste_v030.bin",
+    "abr_lixo.bin",
+    "abr_teste_ckpt.bin",
+    "abr_teste_v1.bin",
+    "abr_teste_v1_resave.bin",
+    "abr_teste_conceitos.txt",
+    "abr_teste_conceitos2.txt",
+    "abr_teste_memoria.txt",
+    "abr_teste_memoria2.txt",
+    "abr_teste_memoria_ruim.txt",
+    NULL
+};
+
+static void limpa_temporarios_teste(void)
+{
+    int i;
+    for (i = 0; tmp_teste_arquivos[i]; i++)
+        remove(tmp_teste_arquivos[i]);
+}
+
 /* ---------------- Neurônio ---------------- */
 
 static void teste_neuron(void)
@@ -733,7 +757,7 @@ static void teste_autoregressivo(void)
     CHECA(ar_train_text(NULL, &v, "a b", 10) < 0.0);
 
     /* Salvar/carregar preserva os pesos: mesmas probabilidades. */
-    const char *tmp = "/tmp/abr_teste_v030.bin";
+    const char *tmp = "abr_teste_v030.bin";
     CHECA(ar_save(&net, &v, tmp) == 0);
     AutoregressiveNet net3;
     Vocabulary v3;
@@ -741,7 +765,7 @@ static void teste_autoregressivo(void)
     vocab_init(&v3, 0);
     CHECA(ar_load(&net3, &v3, tmp) == 0);
     CHECA(vocab_size(&v3) == vocab_size(&v));
-    CHECA(strcmp(vocab_word(&v3, 2), "a") == 0);
+    CHECA(vocab_word(&v3, 2) && strcmp(vocab_word(&v3, 2), "a") == 0);
     CHECA(net3.context == net.context);
     CHECA(net3.dim == net.dim);
     CHECA(net3.epochs == net.epochs);
@@ -768,14 +792,14 @@ static void teste_autoregressivo(void)
     Vocabulary v4;
     ar_init(&net4, 0, 0, 0);
     vocab_init(&v4, 0);
-    CHECA(ar_load(&net4, &v4, "/tmp/abr_nao_existe.bin") == -1);
-    FILE *f = fopen("/tmp/abr_lixo.bin", "wb");
+    CHECA(ar_load(&net4, &v4, "abr_nao_existe.bin") == -1);
+    FILE *f = fopen("abr_lixo.bin", "wb");
     if (f) {
         fwrite("LIXO", 1, 4, f);
         fclose(f);
     }
-    CHECA(ar_load(&net4, &v4, "/tmp/abr_lixo.bin") == -1);
-    CHECA(ar_save(&net, &v, "/tmp/caminho/inexistente/x.bin") == -1);
+    CHECA(ar_load(&net4, &v4, "abr_lixo.bin") == -1);
+    CHECA(ar_save(&net, &v, "caminho/inexistente/x.bin") == -1);
 
     ar_free(&net);
     ar_free(&net2);
@@ -842,7 +866,7 @@ static void teste_continuo(void)
     Vocabulary v2;
     ar_init(&net2, 0, 0, 0);
     vocab_init(&v2, 0);
-    const char *tmp_ckpt = "/tmp/abr_teste_ckpt.bin";
+    const char *tmp_ckpt = "abr_teste_ckpt.bin";
     remove(tmp_ckpt);
     size_t n2 = 0;
     int *ids2 = cont_encode_text(&net2, &v2, "a b c a b c a b c", &n2);
@@ -952,7 +976,7 @@ static void teste_continuo(void)
     vocab_free(&v3);
 
     /* Formato v1 antigo ainda carrega (sem registro de textos). */
-    const char *tmp_v1 = "/tmp/abr_teste_v1.bin";
+    const char *tmp_v1 = "abr_teste_v1.bin";
     f = fopen(tmp_v1, "wb");
     CHECA(f != NULL);
     if (f) {
@@ -990,18 +1014,18 @@ static void teste_continuo(void)
     vocab_init(&v4, 0);
     CHECA(ar_load(&net4, &v4, tmp_v1) == 0);
     CHECA(vocab_size(&v4) == 3);
-    CHECA(strcmp(vocab_word(&v4, 2), "a") == 0);
+    CHECA(vocab_word(&v4, 2) && strcmp(vocab_word(&v4, 2), "a") == 0);
     CHECA(net4.n_text_hashes == 0);  /* v1 não tem registro */
     float probs[8];
     int ctx1[1] = {2};
     CHECA(ar_predict(&net4, &v4, ctx1, 1, probs) == 0);
     /* Salvar um modelo v1 carregado o regrava como v2. */
-    CHECA(ar_save(&net4, &v4, "/tmp/abr_teste_v1_resave.bin") == 0);
+    CHECA(ar_save(&net4, &v4, "abr_teste_v1_resave.bin") == 0);
     AutoregressiveNet net5;
     Vocabulary v5;
     ar_init(&net5, 0, 0, 0);
     vocab_init(&v5, 0);
-    CHECA(ar_load(&net5, &v5, "/tmp/abr_teste_v1_resave.bin") == 0);
+    CHECA(ar_load(&net5, &v5, "abr_teste_v1_resave.bin") == 0);
     CHECA(vocab_size(&v5) == 3);
     ar_free(&net4);
     ar_free(&net5);
@@ -1141,9 +1165,9 @@ static void teste_conhecimento(void)
     CHECA(rc == 1);
     CHECA(kb_count(&kb) == 4);
     c = kb_find(&kb, "Terra");
-    CHECA(c->definition && strcmp(c->definition, "A Terra é o terceiro planeta do Sol.") == 0);
-    CHECA(c->category && strcmp(c->category, "Planeta") == 0);  /* o resto fica */
-    CHECA(c->n_properties == 3);
+    CHECA(c && c->definition && strcmp(c->definition, "A Terra é o terceiro planeta do Sol.") == 0);
+    CHECA(c && c->category && strcmp(c->category, "Planeta") == 0);  /* o resto fica */
+    CHECA(c && c->n_properties == 3);
 
     /* Relações: adicionar, duplicata, origem inexistente. */
     CHECA(kb_add_relation(&kb, "Terra", "Sol") == 1);   /* já existia */
@@ -1176,21 +1200,21 @@ static void teste_conhecimento(void)
 
     /* Persistência: salvar, carregar e salvar de novo dá o mesmo
      * texto, byte a byte (ida e volta exata). */
-    CHECA(kb_save(&kb, "/tmp/abr_teste_conceitos.txt") == 0);
+    CHECA(kb_save(&kb, "abr_teste_conceitos.txt") == 0);
     kb_init(&kb2);
-    rc = kb_load(&kb2, "/tmp/abr_teste_conceitos.txt");
+    rc = kb_load(&kb2, "abr_teste_conceitos.txt");
     CHECA(rc == 4);
     CHECA(kb_count(&kb2) == 4);
     c = kb_find(&kb2, "Terra");
     CHECA(c != NULL);
-    CHECA(c->definition && strcmp(c->definition, "A Terra é o terceiro planeta do Sol.") == 0);
-    CHECA(c->n_properties == 3);
-    CHECA(c->n_relations == 4);
-    CHECA(kb_save(&kb2, "/tmp/abr_teste_conceitos2.txt") == 0);
+    CHECA(c && c->definition && strcmp(c->definition, "A Terra é o terceiro planeta do Sol.") == 0);
+    CHECA(c && c->n_properties == 3);
+    CHECA(c && c->n_relations == 4);
+    CHECA(kb_save(&kb2, "abr_teste_conceitos2.txt") == 0);
     {
         long l1 = 0, l2 = 0;
-        char *t1 = ler_texto_teste("/tmp/abr_teste_conceitos.txt", &l1);
-        char *t2 = ler_texto_teste("/tmp/abr_teste_conceitos2.txt", &l2);
+        char *t1 = ler_texto_teste("abr_teste_conceitos.txt", &l1);
+        char *t2 = ler_texto_teste("abr_teste_conceitos2.txt", &l2);
         CHECA(t1 != NULL && t2 != NULL);
         CHECA(l1 == l2);
         CHECA(t1 && t2 && strcmp(t1, t2) == 0);
@@ -1443,26 +1467,29 @@ static void teste_memoria(void)
     mem_episode(&m, "segundo episódio");
     mem_associate(&m, "gato", "sofá");
     mem_associate(&m, "gato", "sofá");
-    CHECA(mem_save(&m, "/tmp/abr_teste_memoria.txt") == 0);
+    CHECA(mem_save(&m, "abr_teste_memoria.txt") == 0);
     mem_init(&m2);
-    CHECA(mem_load(&m2, "/tmp/abr_teste_memoria.txt") == 0);
+    CHECA(mem_load(&m2, "abr_teste_memoria.txt") == 0);
     CHECA(mem_count(&m2, MEM_LONGO_PRAZO) == 1);
     CHECA(mem_count(&m2, MEM_EPISODICA) == 2);
     CHECA(mem_count(&m2, MEM_ASSOCIATIVA) == 1);
     CHECA(mem_count(&m2, MEM_CURTO_PRAZO) == 0); /* transitório não persiste */
     CHECA(mem_count(&m2, MEM_SENSORIAL) == 0);
-    CHECA(strcmp(mem_get(&m2, MEM_LONGO_PRAZO, 0)->text,
+    CHECA(mem_get(&m2, MEM_LONGO_PRAZO, 0) &&
+          strcmp(mem_get(&m2, MEM_LONGO_PRAZO, 0)->text,
                  "o gato dorme no sofá") == 0);
-    CHECA(mem_get(&m2, MEM_LONGO_PRAZO, 0)->uses == 3);
-    CHECA(mem_episode_get(&m2, 0)->tick == 0);
-    CHECA(mem_episode_get(&m2, 1)->tick == 1);
-    CHECA(strcmp(mem_episode_get(&m2, 1)->text, "segundo episódio") == 0);
-    CHECA(mem_assoc_get(&m2, 0)->strength == 2.0);
-    CHECA(mem_save(&m2, "/tmp/abr_teste_memoria2.txt") == 0);
+    CHECA(mem_get(&m2, MEM_LONGO_PRAZO, 0) &&
+          mem_get(&m2, MEM_LONGO_PRAZO, 0)->uses == 3);
+    CHECA(mem_episode_get(&m2, 0) && mem_episode_get(&m2, 0)->tick == 0);
+    CHECA(mem_episode_get(&m2, 1) && mem_episode_get(&m2, 1)->tick == 1);
+    CHECA(mem_episode_get(&m2, 1) &&
+          strcmp(mem_episode_get(&m2, 1)->text, "segundo episódio") == 0);
+    CHECA(mem_assoc_get(&m2, 0) && mem_assoc_get(&m2, 0)->strength == 2.0);
+    CHECA(mem_save(&m2, "abr_teste_memoria2.txt") == 0);
     {
         long l1 = 0, l2 = 0;
-        char *t1 = ler_texto_teste("/tmp/abr_teste_memoria.txt", &l1);
-        char *t2 = ler_texto_teste("/tmp/abr_teste_memoria2.txt", &l2);
+        char *t1 = ler_texto_teste("abr_teste_memoria.txt", &l1);
+        char *t2 = ler_texto_teste("abr_teste_memoria2.txt", &l2);
         CHECA(t1 != NULL && t2 != NULL);
         CHECA(l1 == l2);
         CHECA(t1 && t2 && strcmp(t1, t2) == 0);
@@ -1471,15 +1498,17 @@ static void teste_memoria(void)
     }
     mem_free(&m2);
     mem_init(&m2);
-    CHECA(mem_load(&m2, "/tmp/abr_teste_inexistente.txt") == -1);
+    CHECA(mem_load(&m2, "abr_teste_inexistente.txt") == -1);
     mem_free(&m2);
     {
-        FILE *f = fopen("/tmp/abr_teste_memoria_ruim.txt", "w");
-        fputs("sem cabecalho\n[LONGO]\nx | 1\n", f);
-        fclose(f);
+        FILE *f = fopen("abr_teste_memoria_ruim.txt", "w");
+        if (f) {
+            fputs("sem cabecalho\n[LONGO]\nx | 1\n", f);
+            fclose(f);
+        }
     }
     mem_init(&m2);
-    CHECA(mem_load(&m2, "/tmp/abr_teste_memoria_ruim.txt") == -1);
+    CHECA(mem_load(&m2, "abr_teste_memoria_ruim.txt") == -1);
     mem_free(&m2);
 
     mem_free(&m);
@@ -2322,6 +2351,7 @@ static void teste_mental(void)
 int main(void)
 {
     printf("ABR — testes da v0.9.0\n\n");
+    limpa_temporarios_teste();
     teste_neuron();
     teste_synapse();
     teste_web();
@@ -2338,6 +2368,7 @@ int main(void)
     teste_geracao();
     teste_conversa();
     teste_mental();
+    limpa_temporarios_teste();
     printf("\n%d ok, %d falharam\n", checks_ok, checks_fail);
     if (checks_fail == 0) {
         printf("todos os testes passaram\n");

@@ -999,13 +999,13 @@ static int cmd_demo_memoria(void)
     kb_free(&kb);
 
     printf("\n7. persistir e recarregar:\n");
-    if (mem_save(&m, "/tmp/memoria-demo.txt") != 0) {
+    if (mem_save(&m, "memoria-demo.txt") != 0) {
         printf("    erro: nao consegui salvar\n");
         mem_free(&m);
         return 1;
     }
     mem_init(&m2);
-    if (mem_load(&m2, "/tmp/memoria-demo.txt") != 0) {
+    if (mem_load(&m2, "memoria-demo.txt") != 0) {
         printf("    erro: nao consegui carregar\n");
         mem_free(&m);
         mem_free(&m2);
@@ -1016,6 +1016,7 @@ static int cmd_demo_memoria(void)
            (int)mem_count(&m2, MEM_EPISODICA),
            (int)mem_count(&m2, MEM_ASSOCIATIVA));
     mem_free(&m2);
+    remove("memoria-demo.txt");
 
     printf("\n8. nova atividade (transitórios esvaziam, duráveis ficam):\n");
     mem_new_activity(&m);
