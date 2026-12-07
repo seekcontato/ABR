@@ -1,5 +1,5 @@
 /* ABR — Artificial Brain Runtime
- * main.c — CLI da v0.2.0
+ * main.c — CLI da v0.8.0
  *
  *   abr --version   mostra a versão
  *   abr demo        demonstra o Núcleo Neural
@@ -7,15 +7,56 @@
  *                   atividade/repouso, recuperação e poda por desuso)
  *   abr tokens "texto"  codifica o texto em ids e decodifica de volta
  *   abr test        roda a suíte de testes (mesmo que `make test`)
+ *   abr treinar <arq> [epocas] [saida]  treino inicial (com checkpoints)
+ *   abr continuar <modelo> <novo.txt> [epocas] [saida] [replay.txt]
+ *                   treino contínuo sobre um modelo salvo
+ *   abr retomar <checkpoint> <texto.txt> [epocas] [saida]
+ *                   continua um treino interrompido
+ *   abr info <modelo>  mostra os dados do modelo salvo
+ *   abr aprender <arq.txt> [base]  aprende conceitos [CONCEITO]
+ *                   (padrão: base conceitos.txt)
+ *   abr conceito <nome> [base]  mostra um conceito e suas relações
+ *   abr conceitos [base]  lista os conceitos da base
+ *   abr frases <base> [saida]  gera frases de treino dos conceitos
+ *   abr ensinar <base> [modelo] [epocas]  treina a rede com as
+ *                   frases dos conceitos (cria o modelo se não existe)
+ *   abr demo-memoria  demonstra o sistema de memória (registrar,
+ *                   lembrar, consolidar, associar, persistir)
+ *   abr conversar [memoria.txt] [conceitos.txt] [modelo.bin]
+ *                   conversa gerativa: pensa (mostra os pensamentos
+ *                   do motor cognitivo) e responde — com o fato da
+ *                   base, quando acha o conceito, ou gerando palavra
+ *                   por palavra com a rede, mostrando as 3
+ *                   candidatas de cada passo (usa conversa.bin
+ *                   quando existe e nenhum modelo foi passado;
+ *                   salva a memória ao sair com /sair)
+ *   abr memoria [memoria.txt]  mostra o estado da memória salva
+ *   abr perguntar "pergunta" [base] [memoria.txt] [modelo.bin]
+ *                   pensa sobre a pergunta e responde (mostra os
+ *                   pensamentos intermediários)
+ *   abr pensar [base] [memoria.txt] [modelo.bin]  modo interativo
+ *                   do motor cognitivo (/sair salva a memória)
+ *   abr demo-cognicao  demonstra o motor cognitivo com perguntas
+ *                   sobre os conceitos de data/conceitos.txt
  */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "core/brain.h"
 #include "core/life.h"
 #include "runtime/scheduler.h"
 #include "language/tokenizer.h"
+#include "network/autoregressive.h"
+#include "training/continuous.h"
+#include "knowledge/concept.h"
+#include "memory/memory.h"
+#include "cognition/thinking.h"
+#include "cognition/conversa.h"
+#include "language/generation.h"
+#include "mental/simulation.h"
 
-#define ABR_VERSION "0.2.0"
+#define ABR_VERSION "0.9.0"
+#define AR_TREINAR_MAX_BYTES (1024 * 1024)  /* arquivo de treino: até 1 MB */
 
 static void usage(const char *prog)
 {
@@ -25,6 +66,23 @@ static void usage(const char *prog)
     printf("  %s demo             demonstra o Núcleo Neural\n", prog);
     printf("  %s demo-vivo        demonstra o Sistema Neural Vivo\n", prog);
     printf("  %s tokens \"texto\"   codifica e decodifica um texto\n", prog);
+    printf("  %s treinar <arq.txt> [epocas] [saida]  treina a rede e salva o modelo (padrão: 100 épocas, abr.bin)\n", prog);
+    printf("  %s continuar <modelo> <novo.txt> [epocas] [saida] [replay.txt]  continua o treino com texto novo (padrão: 50 épocas, atualiza o modelo)\n", prog);
+    printf("  %s retomar <checkpoint> <texto.txt> [epocas] [saida]  continua um treino interrompido (padrão: 50 épocas)\n", prog);
+    printf("  %s info <modelo>  mostra os dados do modelo salvo\n", prog);
+    printf("  %s gerar \"texto\" [n] [modelo] [-v]  gera texto a partir do prompt (padrão: 20 tokens, abr.bin; -v mostra as 3 candidatas de cada palavra gerada)\n", prog);
+    printf("  %s aprender <arquivo.txt> [base]  aprende conceitos [CONCEITO] (padrão: conceitos.txt)\n", prog);
+    printf("  %s conceito <nome> [base]  mostra um conceito e suas relações\n", prog);
+    printf("  %s conceitos [base]  lista os conceitos da base\n", prog);
+    printf("  %s frases <base> [saida]  gera frases de treino dos conceitos (padrão: conceitos-treino.txt)\n", prog);
+    printf("  %s ensinar <base> [modelo] [epocas]  treina a rede com as frases dos conceitos (padrão: abr.bin, 50 épocas)\n", prog);
+    printf("  %s demo-memoria   demonstra o sistema de memória\n", prog);
+    printf("  %s conversar [memoria.txt] [conceitos.txt] [modelo.bin]  conversa gerativa com o ambiente mental (testa a resposta antes de dizer; comandos: /memoria /consolidar /episodios /associar A B /sair)\n", prog);
+    printf("  %s memoria [memoria.txt]  mostra o estado da memória salva (padrão: memoria.txt)\n", prog);
+    printf("  %s perguntar \"pergunta\" [base] [memoria.txt] [modelo.bin]  pensa e simula antes de responder (mostra os pensamentos, as hipóteses testadas e o estado interno)\n", prog);
+    printf("  %s pensar [base] [memoria.txt] [modelo.bin]  modo interativo com o ambiente mental (/sair salva a memória)\n", prog);
+    printf("  %s demo-cognicao  demonstra o motor cognitivo com perguntas sobre os conceitos\n", prog);
+    printf("  %s demo-mental  demonstra o ambiente mental: hipóteses, avaliação, encadeamento e rejeição honesta\n", prog);
     printf("  %s test             roda a suíte de testes\n", prog);
 }
 
@@ -193,6 +251,1326 @@ static int cmd_tokens(const char *text)
     return 0;
 }
 
+/* Lê um arquivo de texto inteiro (até AR_TREINAR_MAX_BYTES).
+ * Retorna o buffer alocado (com '\0' no fim) ou NULL. */
+static char *ler_arquivo(const char *path, long *out_len)
+{
+    FILE *f = fopen(path, "rb");
+    char *buf;
+    long len;
+    size_t lido;
+
+    if (!f)
+        return NULL;
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return NULL;
+    }
+    len = ftell(f);
+    if (len < 0 || len > AR_TREINAR_MAX_BYTES) {
+        fclose(f);
+        return NULL;
+    }
+    rewind(f);
+    buf = (char *)malloc((size_t)len + 1);
+    if (!buf) {
+        fclose(f);
+        return NULL;
+    }
+    lido = fread(buf, 1, (size_t)len, f);
+    fclose(f);
+    if ((long)lido != len) {
+        free(buf);
+        return NULL;
+    }
+    buf[len] = '\0';
+    if (out_len)
+        *out_len = len;
+    return buf;
+}
+
+/* Treina a rede autorregressiva com um texto em memória e salva o
+ * modelo (rede + vocabulário) em arquivo. O treino é feito em blocos
+ * de 10 épocas, com checkpoint salvo em "<saida>.ckpt" depois de cada
+ * bloco; o hash do texto fica registrado no modelo (o treino contínuo
+ * depois recusa treinar o mesmo texto de novo). `texto` tem `len`
+ * bytes (não precisa terminar em '\0', mas o chamador garante). */
+static int treinar_texto_mem(const char *texto, long len, int epochs,
+                             const char *out_path)
+{
+    Vocabulary v;
+    AutoregressiveNet net;
+    int *ids = NULL;
+    size_t n_ids = 0;
+    char ckpt[512];
+    double perda;
+    int rc = 0;
+
+    if (vocab_init(&v, 0) != 0 || ar_init(&net, 0, 0, 0) != 0) {
+        printf("erro: nao consegui criar a rede\n");
+        return 1;
+    }
+    printf("ABR %s — treino da rede autorregressiva\n", ABR_VERSION);
+    printf("epocas: %d | contexto: %d | dim: %d | lr: %.2f\n",
+           epochs, net.context, net.dim, (double)net.lr);
+    snprintf(ckpt, sizeof(ckpt), "%s.ckpt", out_path);
+    ids = cont_encode_text(&net, &v, texto, &n_ids);
+    if (!ids) {
+        printf("erro: nao consegui codificar o texto (vazio ou vocabulario cheio?)\n");
+        rc = 1;
+    } else {
+        if (ar_hash_add(&net, cont_hash(texto, (size_t)len)) < 0) {
+            printf("erro: nao consegui registrar o texto treinado\n");
+            rc = 1;
+        } else {
+            perda = cont_train_ids_chunked(&net, &v, ids, n_ids, epochs, ckpt);
+            if (perda < 0.0) {
+                printf("erro: o treino falhou\n");
+                rc = 1;
+            } else {
+                printf("tokens treinados: %llu | vocabulario: %d palavra(s)\n",
+                       (unsigned long long)net.trained_tokens, (int)vocab_size(&v));
+                printf("perda media (ultima epoca): %.4f\n", perda);
+                if (epochs >= CONT_CHECKPOINT_EVERY)
+                    printf("checkpoint salvo em '%s'\n", ckpt);
+                if (ar_save(&net, &v, out_path) != 0) {
+                    printf("erro: nao consegui salvar o modelo em '%s'\n", out_path);
+                    rc = 1;
+                } else {
+                    printf("modelo salvo em '%s'\n", out_path);
+                }
+            }
+        }
+        free(ids);
+    }
+    ar_free(&net);
+    vocab_free(&v);
+    return rc;
+}
+
+/* Treina a rede autorregressiva com um arquivo de texto e salva o
+ * modelo (rede + vocabulário) em arquivo. */
+static int cmd_treinar(const char *path, int epochs, const char *out_path)
+{
+    char *texto;
+    long len = 0;
+    int rc;
+
+    texto = ler_arquivo(path, &len);
+    if (!texto) {
+        printf("erro: nao consegui ler '%s' (arquivo maior que 1 MB?)\n", path);
+        return 1;
+    }
+    printf("arquivo: %s (%ld bytes)\n", path, len);
+    rc = treinar_texto_mem(texto, len, epochs, out_path);
+    free(texto);
+    return rc;
+}
+
+/* Treino contínuo com um texto em memória: carrega um modelo salvo
+ * e continua treinando com o texto novo, sem apagar o que já
+ * aprendeu. `replay` (pode ser NULL) é o texto antigo misturado a
+ * cada época. Retorna 0, 1 (erro) ou 2 (texto já treinado). */
+static int continuar_texto_mem(const char *model_path, const char *texto,
+                               long len, const char *replay, int epochs,
+                               const char *out_path)
+{
+    Vocabulary v;
+    AutoregressiveNet net;
+    char ckpt[512];
+    double perda;
+    int rc = 0;
+
+    if (vocab_init(&v, 0) != 0 || ar_init(&net, 0, 0, 0) != 0) {
+        printf("erro: nao consegui criar a rede\n");
+        return 1;
+    }
+    if (ar_load(&net, &v, model_path) != 0) {
+        printf("erro: nao consegui carregar o modelo '%s' (treine primeiro: abr treinar <arquivo>)\n",
+               model_path);
+        ar_free(&net);
+        vocab_free(&v);
+        return 1;
+    }
+    printf("ABR %s — treino contínuo\n", ABR_VERSION);
+    printf("modelo: %s (vocabulario: %d palavra(s), %llu epocas, %d texto(s) treinado(s))\n",
+           model_path, (int)vocab_size(&v),
+           (unsigned long long)net.epochs, (int)net.n_text_hashes);
+    printf("texto novo: %ld bytes | epocas: %d | lr: %.2f -> %.2f (reduzida)%s\n",
+           len, epochs, (double)net.lr,
+           (double)(net.lr * CONT_LR_FACTOR),
+           replay ? " | replay: sim" : "");
+    snprintf(ckpt, sizeof(ckpt), "%s.ckpt", out_path);
+    perda = cont_train_new_text(&net, &v, texto, replay, epochs, ckpt);
+    if (perda == CONT_DUPLICADO) {
+        printf("texto já treinado neste modelo — nada feito.\n");
+        printf("use 'abr retomar' para treinar mais épocas com ele, ou treine outro texto.\n");
+        rc = 2;
+    } else if (perda < 0.0) {
+        printf("erro: o treino contínuo falhou\n");
+        rc = 1;
+    } else {
+        printf("tokens treinados: %llu | vocabulario: %d palavra(s)\n",
+               (unsigned long long)net.trained_tokens, (int)vocab_size(&v));
+        printf("perda media (ultima epoca): %.4f\n", perda);
+        if (epochs >= CONT_CHECKPOINT_EVERY)
+            printf("checkpoint salvo em '%s'\n", ckpt);
+        if (ar_save(&net, &v, out_path) != 0) {
+            printf("erro: nao consegui salvar o modelo em '%s'\n", out_path);
+            rc = 1;
+        } else {
+            printf("modelo atualizado em '%s'\n", out_path);
+        }
+    }
+    ar_free(&net);
+    vocab_free(&v);
+    return rc;
+}
+
+/* Treino contínuo: carrega um modelo salvo e continua treinando com
+ * um texto novo, sem apagar o que já aprendeu. */
+static int cmd_continuar(const char *model_path, const char *path,
+                         int epochs, const char *out_path,
+                         const char *replay_path)
+{
+    char *texto, *replay = NULL;
+    long len = 0, rlen = 0;
+    int rc;
+
+    texto = ler_arquivo(path, &len);
+    if (!texto) {
+        printf("erro: nao consegui ler '%s' (arquivo maior que 1 MB?)\n", path);
+        return 1;
+    }
+    if (replay_path) {
+        replay = ler_arquivo(replay_path, &rlen);
+        if (!replay) {
+            printf("erro: nao consegui ler o replay '%s'\n", replay_path);
+            free(texto);
+            return 1;
+        }
+    }
+    printf("texto novo: %s (%ld bytes)\n", path, len);
+    rc = continuar_texto_mem(model_path, texto, len, replay, epochs, out_path);
+    free(texto);
+    free(replay);
+    return rc;
+}
+
+/* Retomada de um treino interrompido: carrega o checkpoint e treina
+ * mais épocas com o mesmo texto. */
+static int cmd_retomar(const char *ckpt_path, const char *path,
+                       int epochs, const char *out_path)
+{
+    char *texto;
+    long len = 0;
+    Vocabulary v;
+    AutoregressiveNet net;
+    char ckpt2[512];
+    double perda;
+    int rc = 0;
+
+    texto = ler_arquivo(path, &len);
+    if (!texto) {
+        printf("erro: nao consegui ler '%s' (arquivo maior que 1 MB?)\n", path);
+        return 1;
+    }
+    if (vocab_init(&v, 0) != 0 || ar_init(&net, 0, 0, 0) != 0) {
+        printf("erro: nao consegui criar a rede\n");
+        free(texto);
+        return 1;
+    }
+    if (ar_load(&net, &v, ckpt_path) != 0) {
+        printf("erro: nao consegui carregar o checkpoint '%s'\n", ckpt_path);
+        free(texto);
+        ar_free(&net);
+        vocab_free(&v);
+        return 1;
+    }
+    printf("ABR %s — retomada do treino\n", ABR_VERSION);
+    printf("checkpoint: %s (vocabulario: %d palavra(s), %llu epocas ja treinadas)\n",
+           ckpt_path, (int)vocab_size(&v), (unsigned long long)net.epochs);
+    printf("texto: %s (%ld bytes) | mais %d epocas | lr: %.2f\n",
+           path, len, epochs, (double)net.lr);
+    snprintf(ckpt2, sizeof(ckpt2), "%s.ckpt", out_path);
+    perda = cont_resume_text(&net, &v, texto, epochs, ckpt2);
+    if (perda < 0.0) {
+        printf("erro: a retomada falhou\n");
+        rc = 1;
+    } else {
+        printf("tokens treinados: %llu | vocabulario: %d palavra(s)\n",
+               (unsigned long long)net.trained_tokens, (int)vocab_size(&v));
+        printf("perda media (ultima epoca): %.4f\n", perda);
+        if (ar_save(&net, &v, out_path) != 0) {
+            printf("erro: nao consegui salvar o modelo em '%s'\n", out_path);
+            rc = 1;
+        } else {
+            printf("modelo salvo em '%s'\n", out_path);
+        }
+    }
+    free(texto);
+    ar_free(&net);
+    vocab_free(&v);
+    return rc;
+}
+
+/* Mostra os dados de um modelo salvo. */
+static int cmd_info(const char *model_path)
+{
+    Vocabulary v;
+    AutoregressiveNet net;
+
+    if (vocab_init(&v, 0) != 0 || ar_init(&net, 0, 0, 0) != 0) {
+        printf("erro: nao consegui criar a rede\n");
+        return 1;
+    }
+    if (ar_load(&net, &v, model_path) != 0) {
+        printf("erro: nao consegui carregar o modelo '%s'\n", model_path);
+        ar_free(&net);
+        vocab_free(&v);
+        return 1;
+    }
+    printf("ABR %s — info do modelo\n", ABR_VERSION);
+    printf("arquivo: %s\n", model_path);
+    printf("contexto: %d | dimensão: %d | lr: %.2f\n",
+           net.context, net.dim, (double)net.lr);
+    printf("vocabulario: %d palavra(s)\n", (int)vocab_size(&v));
+    printf("epocas treinadas: %llu | tokens treinados: %llu\n",
+           (unsigned long long)net.epochs,
+           (unsigned long long)net.trained_tokens);
+    printf("textos treinados (registro): %d\n", (int)net.n_text_hashes);
+    ar_free(&net);
+    vocab_free(&v);
+    return 0;
+}
+
+/* Imprime os passos de uma geração verbosa: a palavra escolhida
+ * (sempre a de maior probabilidade) e as 3 candidatas de cada
+ * passo. */
+static void print_passos(const GenStep *steps, size_t n)
+{
+    size_t i;
+    int k;
+    for (i = 0; i < n; i++) {
+        printf("  passo %d: '%s' (%.2f) |", (int)i + 1,
+               steps[i].chosen, steps[i].prob_chosen);
+        for (k = 0; k < steps[i].n_cand; k++)
+            printf(" %d. %s %.2f%s", k + 1, steps[i].cand_word[k],
+                   steps[i].cand_prob[k],
+                   k + 1 < steps[i].n_cand ? "," : "");
+        printf("\n");
+    }
+}
+
+/* Gera texto a partir de um prompt, com um modelo salvo. Com
+ * `verbose`, mostra as 3 candidatas de cada palavra gerada. */
+static int cmd_gerar(const char *prompt, int n_tokens,
+                     const char *model_path, int verbose)
+{
+    Vocabulary v;
+    AutoregressiveNet net;
+    int *prompt_ids, *out_ids;
+    char *texto;
+    size_t cap;
+    int n_prompt, n_gerados, i, rc = 0;
+
+    if (ar_init(&net, 0, 0, 0) != 0 || vocab_init(&v, 0) != 0) {
+        printf("erro: nao consegui criar a rede\n");
+        return 1;
+    }
+    if (ar_load(&net, &v, model_path) != 0) {
+        printf("erro: nao consegui carregar o modelo '%s' (treine primeiro: abr treinar <arquivo>)\n",
+               model_path);
+        ar_free(&net);
+        vocab_free(&v);
+        return 1;
+    }
+    /* O prompt pode ter, no pior caso, 1 token por byte. */
+    cap = strlen(prompt) + 1;
+    prompt_ids = (int *)malloc(cap * sizeof(int));
+    out_ids = (int *)malloc((size_t)n_tokens * sizeof(int));
+    if (!prompt_ids || !out_ids) {
+        printf("erro: sem memoria para o prompt\n");
+        free(prompt_ids);
+        free(out_ids);
+        ar_free(&net);
+        vocab_free(&v);
+        return 1;
+    }
+    n_prompt = tokenizer_encode(&v, prompt, prompt_ids, cap);
+    if (n_prompt <= 0) {
+        printf("erro: nao consegui codificar o prompt\n");
+        rc = 1;
+    } else if (verbose) {
+        GenStep steps[GEN_MAX_STEPS];
+        size_t n_steps = 0;
+        n_gerados = gen_generate_top3(&net, &v, prompt_ids,
+                                      (size_t)n_prompt, n_tokens,
+                                      out_ids, steps, GEN_MAX_STEPS,
+                                      &n_steps);
+        if (n_gerados < 0) {
+            printf("erro: a geracao falhou\n");
+            rc = 1;
+        } else {
+            int total = n_prompt + n_gerados;
+            int *todos = (int *)malloc((size_t)total * sizeof(int));
+            if (!todos) {
+                printf("erro: sem memoria para decodificar\n");
+                rc = 1;
+            } else {
+                for (i = 0; i < n_prompt; i++)
+                    todos[i] = prompt_ids[i];
+                for (i = 0; i < n_gerados; i++)
+                    todos[n_prompt + i] = out_ids[i];
+                texto = (char *)malloc((size_t)total * 300 + 1);
+                if (!texto) {
+                    printf("erro: sem memoria para decodificar\n");
+                    rc = 1;
+                } else if (tokenizer_decode(&v, todos, (size_t)total,
+                                            texto,
+                                            (size_t)total * 300 + 1) != 0) {
+                    printf("erro: nao consegui decodificar a saida\n");
+                    free(texto);
+                    rc = 1;
+                } else {
+                    printf("ABR %s — geracao verbosa (modelo: %s, %d token(s) gerado(s))\n",
+                           ABR_VERSION, model_path, n_gerados);
+                    print_passos(steps, n_steps);
+                    printf("%s\n", texto);
+                    free(texto);
+                }
+                free(todos);
+            }
+        }
+    } else {
+        n_gerados = ar_generate(&net, &v, prompt_ids, (size_t)n_prompt,
+                                n_tokens, out_ids);
+        if (n_gerados < 0) {
+            printf("erro: a geracao falhou\n");
+            rc = 1;
+        } else {
+            /* Junta prompt + gerados e decodifica tudo. */
+            int total = n_prompt + n_gerados;
+            int *todos = (int *)malloc((size_t)total * sizeof(int));
+            if (!todos) {
+                printf("erro: sem memoria para decodificar\n");
+                rc = 1;
+            } else {
+                for (i = 0; i < n_prompt; i++)
+                    todos[i] = prompt_ids[i];
+                for (i = 0; i < n_gerados; i++)
+                    todos[n_prompt + i] = out_ids[i];
+                texto = (char *)malloc((size_t)total * 300 + 1);
+                if (!texto) {
+                    printf("erro: sem memoria para decodificar\n");
+                    rc = 1;
+                } else if (tokenizer_decode(&v, todos, (size_t)total, texto,
+                                            (size_t)total * 300 + 1) != 0) {
+                    printf("erro: nao consegui decodificar a saida\n");
+                    free(texto);
+                    rc = 1;
+                } else {
+                    printf("ABR %s — geracao (modelo: %s, %d token(s) gerado(s))\n",
+                           ABR_VERSION, model_path, n_gerados);
+                    printf("%s\n", texto);
+                    free(texto);
+                }
+                free(todos);
+            }
+        }
+    }
+    free(prompt_ids);
+    free(out_ids);
+    ar_free(&net);
+    vocab_free(&v);
+    return rc;
+}
+
+/* ---------------- sistema de conhecimento ---------------- */
+
+/* Carrega uma base de conhecimento de um arquivo. Se o arquivo não
+ * existe e `criar` é 1, começa com uma base vazia (retorna 0).
+ * Retorna 0 ou -1. */
+static int carregar_base(KnowledgeBase *kb, const char *path, int criar)
+{
+    FILE *f;
+    if (kb_init(kb) != 0)
+        return -1;
+    f = fopen(path, "rb");
+    if (!f) {
+        if (criar)
+            return 0;
+        printf("erro: nao consegui ler a base '%s' (aprenda primeiro: abr aprender <arquivo.txt>)\n", path);
+        kb_free(kb);
+        return -1;
+    }
+    fclose(f);
+    if (kb_load(kb, path) < 0) {
+        printf("erro: nao consegui ler a base '%s'\n", path);
+        kb_free(kb);
+        return -1;
+    }
+    return 0;
+}
+
+/* Imprime uma lista ("Rótulo: a, b e c."). */
+static void print_lista(const char *rotulo, char **items, size_t n)
+{
+    size_t i;
+    printf("%s: ", rotulo);
+    for (i = 0; i < n; i++) {
+        if (i > 0)
+            printf(i == n - 1 ? " e " : ", ");
+        printf("%s", items[i]);
+    }
+    printf("\n");
+}
+
+/* Aprende os conceitos de um arquivo [CONCEITO] e os guarda na base
+ * (cria a base se não existe; reler um conceito atualiza, sem
+ * duplicar). */
+static int cmd_aprender(const char *path, const char *base_path)
+{
+    KnowledgeBase kb;
+    int n;
+    if (carregar_base(&kb, base_path, 1) != 0)
+        return 1;
+    n = kb_load(&kb, path);
+    if (n < 0) {
+        printf("erro: nao consegui ler '%s'\n", path);
+        kb_free(&kb);
+        return 1;
+    }
+    if (kb_save(&kb, base_path) != 0) {
+        printf("erro: nao consegui salvar a base '%s'\n", base_path);
+        kb_free(&kb);
+        return 1;
+    }
+    printf("ABR %s — aprender conceitos\n", ABR_VERSION);
+    printf("%d conceito(s) aprendido(s) de '%s' | base '%s': %d conceito(s) no total\n",
+           n, path, base_path, (int)kb_count(&kb));
+    kb_free(&kb);
+    return 0;
+}
+
+/* Mostra um conceito e suas relações (diretas e reversas). */
+static int cmd_conceito(const char *nome, const char *base_path)
+{
+    KnowledgeBase kb;
+    Concept *c;
+    const Concept *rel[64];
+    size_t n_rel, n_rev, i;
+    if (carregar_base(&kb, base_path, 0) != 0)
+        return 1;
+    c = kb_find(&kb, nome);
+    if (!c) {
+        printf("conceito '%s' nao encontrado na base '%s' (%d conceito(s)).\n",
+               nome, base_path, (int)kb_count(&kb));
+        kb_free(&kb);
+        return 1;
+    }
+    printf("ABR %s — conceito\n", ABR_VERSION);
+    printf("Nome: %s\n", c->name);
+    if (c->category)
+        printf("Categoria: %s\n", c->category);
+    if (c->definition)
+        printf("Definição: %s\n", c->definition);
+    if (c->n_properties > 0)
+        print_lista("Propriedades", c->properties, c->n_properties);
+    if (c->n_relations > 0)
+        print_lista("Relações", c->relations, c->n_relations);
+    n_rel = kb_related(&kb, c->name, rel, 64);
+    if (n_rel > 0 && n_rel < c->n_relations) {
+        printf("Na base (%d): ", (int)n_rel);
+        for (i = 0; i < n_rel; i++)
+            printf("%s%s", i ? ", " : "", rel[i]->name);
+        printf("\n");
+    }
+    n_rev = kb_related_to(&kb, c->name, rel, 64);
+    if (n_rev > 0) {
+        printf("Também relacionado por (%d): ", (int)n_rev);
+        for (i = 0; i < n_rev; i++)
+            printf("%s%s", i ? ", " : "", rel[i]->name);
+        printf("\n");
+    }
+    kb_free(&kb);
+    return 0;
+}
+
+/* Lista os conceitos da base. */
+static int cmd_conceitos(const char *base_path)
+{
+    KnowledgeBase kb;
+    size_t i;
+    if (carregar_base(&kb, base_path, 0) != 0)
+        return 1;
+    printf("ABR %s — conceitos (%d)\n", ABR_VERSION, (int)kb_count(&kb));
+    for (i = 0; i < kb_count(&kb); i++) {
+        const Concept *c = kb_get(&kb, i);
+        if (c->category)
+            printf("  %d. %s (%s)\n", (int)i + 1, c->name, c->category);
+        else
+            printf("  %d. %s\n", (int)i + 1, c->name);
+    }
+    kb_free(&kb);
+    return 0;
+}
+
+/* Gera as frases de treino dos conceitos e as salva em arquivo. */
+static int cmd_frases(const char *base_path, const char *saida)
+{
+    KnowledgeBase kb;
+    char *texto;
+    FILE *f;
+    size_t n_frases;
+    if (carregar_base(&kb, base_path, 0) != 0)
+        return 1;
+    texto = kb_training_text(&kb);
+    if (!texto) {
+        printf("base '%s' sem conceitos — nada para gerar.\n", base_path);
+        kb_free(&kb);
+        return 1;
+    }
+    n_frases = kb_training_sentence_count(&kb);
+    f = fopen(saida, "w");
+    if (!f) {
+        printf("erro: nao consegui escrever '%s'\n", saida);
+        free(texto);
+        kb_free(&kb);
+        return 1;
+    }
+    fputs(texto, f);
+    fclose(f);
+    printf("ABR %s — frases de treino\n", ABR_VERSION);
+    printf("%d frase(s) de %d conceito(s) salvas em '%s'\n",
+           (int)n_frases, (int)kb_count(&kb), saida);
+    free(texto);
+    kb_free(&kb);
+    return 0;
+}
+
+/* Ensina a rede com as frases dos conceitos: se o modelo já existe,
+ * é treino contínuo; se não existe, é treino inicial. */
+static int cmd_ensinar(const char *base_path, const char *model_path,
+                       int epochs)
+{
+    KnowledgeBase kb;
+    char *texto;
+    FILE *f;
+    int rc;
+    if (carregar_base(&kb, base_path, 0) != 0)
+        return 1;
+    texto = kb_training_text(&kb);
+    if (!texto) {
+        printf("base '%s' sem conceitos — nada para ensinar.\n", base_path);
+        kb_free(&kb);
+        return 1;
+    }
+    printf("ABR %s — ensinar com conceitos\n", ABR_VERSION);
+    printf("base '%s': %d conceito(s), %d frase(s) de treino\n",
+           base_path, (int)kb_count(&kb),
+           (int)kb_training_sentence_count(&kb));
+    f = fopen(model_path, "rb");
+    if (f) {
+        fclose(f);
+        printf("modelo '%s' existe: treino contínuo (sem replay).\n", model_path);
+        rc = continuar_texto_mem(model_path, texto, (long)strlen(texto),
+                                 NULL, epochs, model_path);
+    } else {
+        printf("modelo '%s' nao existe: treino inicial.\n", model_path);
+        rc = treinar_texto_mem(texto, (long)strlen(texto), epochs, model_path);
+    }
+    free(texto);
+    kb_free(&kb);
+    return rc;
+}
+
+/* ---------------- sistema de memória ---------------- */
+
+/* Imprime o estado de uma memória: os seis tipos. */
+static void print_mem_state(Memory *m)
+{
+    size_t i;
+    printf("memória (tick %llu):\n",
+           (unsigned long long)m->tick);
+    printf("  sensorial (%d): ", (int)mem_count(m, MEM_SENSORIAL));
+    for (i = 0; i < mem_count(m, MEM_SENSORIAL); i++) {
+        const MemItem *it = mem_get(m, MEM_SENSORIAL, i);
+        printf("%s%s", i ? " | " : "", it->text);
+    }
+    printf("\n");
+    printf("  curto prazo (%d):\n", (int)mem_count(m, MEM_CURTO_PRAZO));
+    for (i = 0; i < mem_count(m, MEM_CURTO_PRAZO); i++) {
+        const MemItem *it = mem_get(m, MEM_CURTO_PRAZO, i);
+        printf("    - %s (usos: %llu)\n", it->text,
+               (unsigned long long)it->uses);
+    }
+    printf("  longo prazo (%d):\n", (int)mem_count(m, MEM_LONGO_PRAZO));
+    for (i = 0; i < mem_count(m, MEM_LONGO_PRAZO); i++) {
+        const MemItem *it = mem_get(m, MEM_LONGO_PRAZO, i);
+        printf("    - %s (usos: %llu)\n", it->text,
+               (unsigned long long)it->uses);
+    }
+    printf("  associativa (%d):\n", (int)mem_count(m, MEM_ASSOCIATIVA));
+    for (i = 0; i < mem_count(m, MEM_ASSOCIATIVA); i++) {
+        const MemAssoc *a = mem_assoc_get(m, i);
+        printf("    - %s -> %s (força %.1f)\n", a->from, a->to, a->strength);
+    }
+    printf("  episódica (%d):\n", (int)mem_count(m, MEM_EPISODICA));
+    for (i = 0; i < mem_count(m, MEM_EPISODICA); i++) {
+        const MemEpisode *e = mem_episode_get(m, i);
+        printf("    - [tick %llu] %s\n",
+               (unsigned long long)e->tick, e->text);
+    }
+    printf("  contextual: %s\n",
+           mem_context(m) ? mem_context(m) : "(nenhum)");
+}
+
+/* Demonstração do sistema de memória: registra estímulos, lembra,
+ * consolida, associa, importa conceitos e persiste/recarrega. */
+static int cmd_demo_memoria(void)
+{
+    Memory m, m2;
+    KnowledgeBase kb;
+    const MemItem *achados[8];
+    const MemAssoc *assoc[8];
+    size_t n_ach, n_assoc, i;
+    int n_cons;
+
+    printf("ABR %s — demo do sistema de memória\n", ABR_VERSION);
+    mem_init(&m);
+    mem_set_context(&m, "conversando sobre o gato");
+
+    printf("\n1. estímulos (sensorial):\n");
+    mem_tick(&m);
+    mem_stimulus(&m, "o gato dorme no sofá");
+    mem_tick(&m);
+    mem_stimulus(&m, "o café é forte");
+    mem_tick(&m);
+    mem_stimulus(&m, "o gato brinca com a bola");
+    mem_remember(&m, "o gato dorme no sofá");
+    mem_remember(&m, "o café é forte");
+    print_mem_state(&m);
+
+    printf("\n2. lembrar \"gato\" (curto prazo + longo prazo):\n");
+    n_ach = mem_recall(&m, "gato", achados, 8);
+    for (i = 0; i < n_ach; i++)
+        printf("    - %s (usos: %llu)\n", achados[i]->text,
+               (unsigned long long)achados[i]->uses);
+
+    printf("\n3. associações (o que lembra o quê):\n");
+    mem_associate(&m, "gato", "sofá");
+    mem_associate(&m, "gato", "sofá");
+    mem_associate(&m, "café", "manhã");
+    n_assoc = mem_recall_assoc(&m, "gato", assoc, 8);
+    for (i = 0; i < n_assoc; i++)
+        printf("    - gato -> %s (força %.1f)\n", assoc[i]->to,
+               assoc[i]->strength);
+
+    printf("\n4. repetir e consolidar (3 usos -> longo prazo):\n");
+    mem_remember(&m, "o gato dorme no sofá");
+    mem_remember(&m, "o gato dorme no sofá");
+    n_cons = mem_consolidate(&m);
+    printf("    consolidados agora: %d | longo prazo: %d item(ns)\n",
+           n_cons, (int)mem_count(&m, MEM_LONGO_PRAZO));
+
+    printf("\n5. episódio e expiração do sensorial:\n");
+    mem_episode(&m, "o usuário perguntou sobre o gato");
+    printf("    sensorial antes: %d item(ns)\n",
+           (int)mem_count(&m, MEM_SENSORIAL));
+    for (i = 0; i < 6; i++)
+        mem_tick(&m);
+    printf("    sensorial depois de 6 ticks: %d item(ns) (expiraram)\n",
+           (int)mem_count(&m, MEM_SENSORIAL));
+
+    printf("\n6. importar conceitos para o longo prazo:\n");
+    kb_init(&kb);
+    if (kb_load(&kb, "data/conceitos.txt") < 0) {
+        printf("    (sem data/conceitos.txt — pulei a importação)\n");
+    } else {
+        int n_imp = mem_import_kb(&m, &kb);
+        printf("    %d conceito(s) importados | longo prazo: %d item(ns)\n",
+               n_imp, (int)mem_count(&m, MEM_LONGO_PRAZO));
+        n_assoc = mem_recall_assoc(&m, "Terra", assoc, 8);
+        for (i = 0; i < n_assoc; i++)
+            printf("    - Terra -> %s (força %.1f)\n", assoc[i]->to,
+                   assoc[i]->strength);
+    }
+    kb_free(&kb);
+
+    printf("\n7. persistir e recarregar:\n");
+    if (mem_save(&m, "/tmp/memoria-demo.txt") != 0) {
+        printf("    erro: nao consegui salvar\n");
+        mem_free(&m);
+        return 1;
+    }
+    mem_init(&m2);
+    if (mem_load(&m2, "/tmp/memoria-demo.txt") != 0) {
+        printf("    erro: nao consegui carregar\n");
+        mem_free(&m);
+        mem_free(&m2);
+        return 1;
+    }
+    printf("    recarregado: longo prazo %d, episódios %d, associações %d\n",
+           (int)mem_count(&m2, MEM_LONGO_PRAZO),
+           (int)mem_count(&m2, MEM_EPISODICA),
+           (int)mem_count(&m2, MEM_ASSOCIATIVA));
+    mem_free(&m2);
+
+    printf("\n8. nova atividade (transitórios esvaziam, duráveis ficam):\n");
+    mem_new_activity(&m);
+    printf("    curto prazo: %d | sensorial: %d | contexto: %s\n",
+           (int)mem_count(&m, MEM_CURTO_PRAZO),
+           (int)mem_count(&m, MEM_SENSORIAL),
+           mem_context(&m) ? mem_context(&m) : "(nenhum)");
+    printf("    longo prazo: %d | episódios: %d | associações: %d\n",
+           (int)mem_count(&m, MEM_LONGO_PRAZO),
+           (int)mem_count(&m, MEM_EPISODICA),
+           (int)mem_count(&m, MEM_ASSOCIATIVA));
+
+    mem_free(&m);
+    return 0;
+}
+
+/* Mostra o estado da memória salva em arquivo. */
+static int cmd_memoria(const char *path)
+{
+    Memory m;
+    FILE *f;
+    mem_init(&m);
+    f = fopen(path, "rb");
+    if (!f) {
+        printf("sem memória salva em '%s' — converse primeiro: abr conversar\n",
+               path);
+        mem_free(&m);
+        return 1;
+    }
+    fclose(f);
+    if (mem_load(&m, path) != 0) {
+        printf("erro: nao consegui ler a memória '%s'\n", path);
+        mem_free(&m);
+        return 1;
+    }
+    printf("ABR %s — memória de '%s'\n", ABR_VERSION, path);
+    print_mem_state(&m);
+    mem_free(&m);
+    return 0;
+}
+
+/* Tira os espaços das pontas de uma linha lida (no lugar). */
+static void trim_linha(char *s)
+{
+    size_t len = strlen(s), a = 0, b = len;
+    while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n'))
+        a++;
+    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n'))
+        b--;
+    if (a > 0)
+        memmove(s, s + a, b - a);
+    s[b - a] = '\0';
+}
+
+/* Conversa gerativa: cada fala passa pelo motor cognitivo (que
+ * mostra os pensamentos — o que entendeu, o conceito, o que
+ * lembrou, a inferência) e a resposta vem do fato da base, quando
+ * acha o conceito, ou da rede, palavra por palavra, com as 3
+ * candidatas de cada passo. Sem modelo, responde só com fatos.
+ * /sair salva a memória. */
+/* Declaração antecipada: a impressão da simulação é definida
+ * depois, junto com print_resposta_mental. */
+static void print_simulacao(const MentResult *s);
+
+static int cmd_conversar(const char *mem_path, const char *kb_path,
+                         const char *model_path)
+{
+    Memory m;
+    KnowledgeBase kb;
+    CogEngine eng;
+    Vocabulary v;
+    AutoregressiveNet net;
+    char linha[2048];
+    int has_net = 0;
+
+    mem_init(&m);
+    if (mem_load(&m, mem_path) == 0)
+        printf("memória carregada de '%s' (longo prazo: %d, episódios: %d).\n",
+               mem_path, (int)mem_count(&m, MEM_LONGO_PRAZO),
+               (int)mem_count(&m, MEM_EPISODICA));
+    kb_init(&kb);
+    if (kb_path && kb_load(&kb, kb_path) >= 0) {
+        int n_imp = mem_import_kb(&m, &kb);
+        if (n_imp > 0)
+            printf("%d conceito(s) de '%s' no longo prazo.\n",
+                   n_imp, kb_path);
+    }
+    /* Sem modelo passado, usa conversa.bin quando existe (o modelo
+     * treinado com data/conversa-treino.txt, sem marcadores). */
+    if (!model_path) {
+        FILE *f = fopen("conversa.bin", "rb");
+        if (f) {
+            fclose(f);
+            model_path = "conversa.bin";
+        }
+    }
+    if (model_path) {
+        int ok = 0;
+        if (vocab_init(&v, 0) == 0) {
+            if (ar_init(&net, 0, 0, 0) == 0) {
+                if (ar_load(&net, &v, model_path) == 0)
+                    ok = 1;
+                else
+                    ar_free(&net);
+            }
+            if (!ok)
+                vocab_free(&v);
+        }
+        if (ok) {
+            has_net = 1;
+            printf("modelo de conversa: '%s' (vocabulário: %d palavra(s)).\n",
+                   model_path, (int)vocab_size(&v));
+        } else {
+            printf("aviso: nao consegui carregar o modelo '%s' — respostas só com fatos.\n",
+                   model_path);
+        }
+    } else {
+        printf("sem modelo de conversa — respostas só com fatos (treine um: abr treinar data/conversa.txt 100 conversa.bin).\n");
+    }
+    if (cog_init(&eng, &kb, &m,
+                 has_net ? &net : NULL,
+                 has_net ? &v : NULL) != 0) {
+        printf("erro: nao consegui criar o motor cognitivo\n");
+        if (has_net) {
+            ar_free(&net);
+            vocab_free(&v);
+        }
+        mem_free(&m);
+        kb_free(&kb);
+        return 1;
+    }
+    mem_set_context(&m, "conversa com o usuário");
+    printf("ABR %s — conversar (pensando e gerando palavra por palavra)\n", ABR_VERSION);
+    printf("comandos: /memoria /consolidar /episodios /associar A B /sair\n\n");
+
+    while (fgets(linha, sizeof(linha), stdin)) {
+        ChatReply r;
+        MentResult sim;
+        size_t i;
+
+        trim_linha(linha);
+        if (linha[0] == '\0')
+            continue;
+        if (strcmp(linha, "/sair") == 0)
+            break;
+        if (strcmp(linha, "/memoria") == 0) {
+            print_mem_state(&m);
+            continue;
+        }
+        if (strcmp(linha, "/consolidar") == 0) {
+            int n_cons = mem_consolidate(&m);
+            printf("consolidados: %d | longo prazo: %d item(ns)\n",
+                   n_cons, (int)mem_count(&m, MEM_LONGO_PRAZO));
+            continue;
+        }
+        if (strcmp(linha, "/episodios") == 0) {
+            for (i = 0; i < mem_count(&m, MEM_EPISODICA); i++) {
+                const MemEpisode *e = mem_episode_get(&m, i);
+                printf("  [tick %llu] %s\n",
+                       (unsigned long long)e->tick, e->text);
+            }
+            continue;
+        }
+        if (strncmp(linha, "/associar ", 10) == 0) {
+            char a[256], b[256];
+            if (sscanf(linha + 10, "%255s %255s", a, b) == 2) {
+                int rc = mem_associate(&m, a, b);
+                printf("%s -> %s (%s)\n", a, b,
+                       rc == 0 ? "nova associação" : rc == 1 ? "reforçada" : "erro");
+            } else {
+                printf("uso: /associar PALAVRA PALAVRA\n");
+            }
+            continue;
+        }
+
+        /* Uma fala do usuário: pensa e responde. */
+        mem_tick(&m);
+        mem_remember(&m, linha);
+        printf("você: %s\n", linha);
+        if (ment_reply(&eng, linha, &r, &sim) != 0) {
+            printf("erro: nao consegui responder\n\n");
+            continue;
+        }
+        printf("pensando:\n");
+        for (i = 0; i < r.cog.n_thoughts; i++) {
+            printf("  %d. [%s %.2f] %s\n", (int)i + 1,
+                   cog_thought_kind_name(r.cog.thoughts[i].kind),
+                   r.cog.thoughts[i].confidence,
+                   r.cog.thoughts[i].text);
+        }
+        print_simulacao(&sim);
+        if (r.from_fact) {
+            printf("resposta (fato, confiança %.2f): %s\n",
+                   sim.confidence, sim.answer);
+        } else if (r.nao_sei) {
+            printf("resposta (não sei): %s\n", sim.answer);
+        } else if (sim.rejeitou_tudo) {
+            printf("resposta gerada rejeitada (%s)\n", sim.motivo);
+            printf("ABR: %s\n", sim.answer);
+        } else {
+            if (r.n_steps > 0) {
+                printf("gerando palavra por palavra:\n");
+                print_passos(r.steps, r.n_steps);
+            }
+            printf("ABR: %s\n", sim.answer);
+        }
+        printf("\n");
+    }
+
+    if (mem_save(&m, mem_path) != 0) {
+        printf("erro: nao consegui salvar a memória em '%s'\n", mem_path);
+        if (has_net) {
+            ar_free(&net);
+            vocab_free(&v);
+        }
+        mem_free(&m);
+        kb_free(&kb);
+        return 1;
+    }
+    printf("memória salva em '%s' (longo prazo: %d, episódios: %d, associações: %d).\n",
+           mem_path, (int)mem_count(&m, MEM_LONGO_PRAZO),
+           (int)mem_count(&m, MEM_EPISODICA),
+           (int)mem_count(&m, MEM_ASSOCIATIVA));
+    if (has_net) {
+        ar_free(&net);
+        vocab_free(&v);
+    }
+    mem_free(&m);
+    kb_free(&kb);
+    return 0;
+}
+
+/* ---------------- motor cognitivo ---------------- */
+
+/* O que o CLI carrega para o motor cognitivo: base (obrigatória),
+ * memória (opcional, salva de volta se foi passada) e modelo
+ * (opcional, para a sugestão do modelo). */
+typedef struct {
+    KnowledgeBase kb;
+    Memory mem;
+    int has_mem;
+    char mem_path[512];
+    AutoregressiveNet net;
+    Vocabulary vocab;
+    int has_net;
+} CogCli;
+
+/* Carrega a base, a memória (se o arquivo existe) e o modelo (se
+ * passado). Retorna 0 ou -1. */
+static int cog_carregar(CogCli *c, const char *base_path,
+                        const char *mem_path, const char *model_path)
+{
+    memset(c, 0, sizeof(*c));
+    if (kb_init(&c->kb) != 0)
+        return -1;
+    if (kb_load(&c->kb, base_path) < 0) {
+        printf("erro: nao consegui ler a base '%s' (aprenda primeiro: abr aprender <arquivo.txt>)\n",
+               base_path);
+        kb_free(&c->kb);
+        return -1;
+    }
+    mem_init(&c->mem);
+    if (mem_path) {
+        FILE *f = fopen(mem_path, "rb");
+        if (f) {
+            fclose(f);
+            if (mem_load(&c->mem, mem_path) != 0) {
+                printf("erro: nao consegui ler a memória '%s'\n", mem_path);
+                kb_free(&c->kb);
+                mem_free(&c->mem);
+                return -1;
+            }
+        }
+        snprintf(c->mem_path, sizeof(c->mem_path), "%s", mem_path);
+        c->has_mem = 1;
+    }
+    if (model_path) {
+        if (vocab_init(&c->vocab, 0) != 0 ||
+            ar_init(&c->net, 0, 0, 0) != 0) {
+            printf("erro: nao consegui criar a rede\n");
+            kb_free(&c->kb);
+            mem_free(&c->mem);
+            return -1;
+        }
+        if (ar_load(&c->net, &c->vocab, model_path) != 0) {
+            printf("erro: nao consegui carregar o modelo '%s' (treine primeiro: abr treinar <arquivo>)\n",
+                   model_path);
+            kb_free(&c->kb);
+            mem_free(&c->mem);
+            ar_free(&c->net);
+            vocab_free(&c->vocab);
+            return -1;
+        }
+        c->has_net = 1;
+    }
+    return 0;
+}
+
+/* Salva a memória (se foi passada) e libera tudo. */
+static int cog_salvar_e_liberar(CogCli *c)
+{
+    int rc = 0;
+    if (c->has_mem) {
+        if (mem_save(&c->mem, c->mem_path) != 0) {
+            printf("erro: nao consegui salvar a memória em '%s'\n",
+                   c->mem_path);
+            rc = 1;
+        } else {
+            printf("memória salva em '%s' (longo prazo: %d, episódios: %d).\n",
+                   c->mem_path,
+                   (int)mem_count(&c->mem, MEM_LONGO_PRAZO),
+                   (int)mem_count(&c->mem, MEM_EPISODICA));
+        }
+    }
+    if (c->has_net) {
+        ar_free(&c->net);
+        vocab_free(&c->vocab);
+    }
+    mem_free(&c->mem);
+    kb_free(&c->kb);
+    return rc;
+}
+
+/* Imprime a simulação do ambiente mental: as hipóteses testadas,
+ * a avaliação de cada uma e o estado interno. */
+static void print_simulacao(const MentResult *s)
+{
+    size_t i;
+    if (s->n_hyps == 0) {
+        printf("simulação: nenhuma hipótese para testar (%s).\n",
+               s->motivo);
+    } else {
+        printf("simulação:\n");
+        for (i = 0; i < s->n_hyps; i++) {
+            const MentHypothesis *h = &s->hyps[i];
+            printf("  hipótese %d [%s, nível %d, confiança %.2f, nota %.2f, %s]: %s\n",
+                   (int)i + 1, ment_hyp_kind_name(h->kind), h->level,
+                   h->confidence, h->eval.score,
+                   h->eval.accepted ? "aceita" : "rejeitada", h->text);
+            printf("    %s\n", h->eval.motivo);
+        }
+    }
+    printf("estado interno: %s\n", ment_state_name(s->state));
+}
+
+/* Imprime os pensamentos intermediários, a simulação e a resposta
+ * final do ambiente mental. */
+static void print_resposta_mental(const CogAnswer *a, const MentResult *s)
+{
+    size_t i;
+    for (i = 0; i < a->n_thoughts; i++) {
+        printf("  %d. [%s %.2f] %s\n", (int)i + 1,
+               cog_thought_kind_name(a->thoughts[i].kind),
+               a->thoughts[i].confidence, a->thoughts[i].text);
+    }
+    print_simulacao(s);
+    if (s->rejeitou_tudo)
+        printf("resposta (não sei — %s): %s\n", s->motivo, s->answer);
+    else
+        printf("resposta (confiança %.2f): %s\n", s->confidence,
+               s->answer);
+}
+
+/* Pensa sobre uma pergunta só e responde. */
+static int cmd_perguntar(const char *pergunta, const char *base_path,
+                         const char *mem_path, const char *model_path)
+{
+    CogCli c;
+    CogEngine eng;
+    CogAnswer ans;
+    MentResult sim;
+    int rc = 0;
+
+    if (cog_carregar(&c, base_path, mem_path, model_path) != 0)
+        return 1;
+    if (cog_init(&eng, &c.kb, &c.mem,
+                 c.has_net ? &c.net : NULL,
+                 c.has_net ? &c.vocab : NULL) != 0) {
+        printf("erro: nao consegui criar o motor cognitivo\n");
+        cog_salvar_e_liberar(&c);
+        return 1;
+    }
+    printf("ABR %s — perguntar\n", ABR_VERSION);
+    printf("pergunta: %s\n", pergunta);
+    if (ment_ask(&eng, pergunta, &ans, &sim) != 0) {
+        printf("erro: nao consegui pensar sobre a pergunta\n");
+        rc = 1;
+    } else {
+        print_resposta_mental(&ans, &sim);
+    }
+    if (cog_salvar_e_liberar(&c) != 0)
+        rc = 1;
+    return rc;
+}
+
+/* Modo interativo do motor cognitivo: lê perguntas do stdin. */
+static int cmd_pensar(const char *base_path, const char *mem_path,
+                      const char *model_path)
+{
+    CogCli c;
+    CogEngine eng;
+    char linha[2048];
+    int rc = 0;
+
+    if (cog_carregar(&c, base_path, mem_path, model_path) != 0)
+        return 1;
+    if (cog_init(&eng, &c.kb, &c.mem,
+                 c.has_net ? &c.net : NULL,
+                 c.has_net ? &c.vocab : NULL) != 0) {
+        printf("erro: nao consegui criar o motor cognitivo\n");
+        cog_salvar_e_liberar(&c);
+        return 1;
+    }
+    printf("ABR %s — pensar (motor cognitivo)\n", ABR_VERSION);
+    printf("base '%s': %d conceito(s). Digite a pergunta, /sair sai.\n\n",
+           base_path, (int)kb_count(&c.kb));
+    while (fgets(linha, sizeof(linha), stdin)) {
+        CogAnswer ans;
+        MentResult sim;
+        trim_linha(linha);
+        if (linha[0] == '\0')
+            continue;
+        if (strcmp(linha, "/sair") == 0)
+            break;
+        mem_tick(&c.mem);
+        printf("pergunta: %s\n", linha);
+        if (ment_ask(&eng, linha, &ans, &sim) != 0) {
+            printf("erro: nao consegui pensar sobre a pergunta\n");
+            continue;
+        }
+        print_resposta_mental(&ans, &sim);
+        printf("\n");
+    }
+    if (cog_salvar_e_liberar(&c) != 0)
+        rc = 1;
+    return rc;
+}
+
+/* Demonstração do motor cognitivo: perguntas fixas sobre os
+ * conceitos de data/conceitos.txt (ou conceitos.txt). */
+static int cmd_demo_cognicao(void)
+{
+    CogCli c;
+    CogEngine eng;
+    static const char *perguntas[] = {
+        "o que é a Terra?",
+        "o que é o Sol?",
+        "quem é o gato?",
+        "onde está a Lua?",
+        "por que a Terra tem água?",
+        "o que é o café?",
+        "o que é o senhor?",
+        NULL
+    };
+    int i;
+    const char *base = "data/conceitos.txt";
+    FILE *f = fopen(base, "rb");
+
+    if (!f)
+        base = "conceitos.txt";
+    else
+        fclose(f);
+    if (cog_carregar(&c, base, NULL, NULL) != 0)
+        return 1;
+    if (cog_init(&eng, &c.kb, &c.mem, NULL, NULL) != 0) {
+        printf("erro: nao consegui criar o motor cognitivo\n");
+        cog_salvar_e_liberar(&c);
+        return 1;
+    }
+    printf("ABR %s — demo do motor cognitivo\n", ABR_VERSION);
+    printf("base '%s': %d conceito(s)\n", base, (int)kb_count(&c.kb));
+    for (i = 0; perguntas[i]; i++) {
+        CogAnswer ans;
+        MentResult sim;
+        printf("\npergunta: %s\n", perguntas[i]);
+        if (ment_ask(&eng, perguntas[i], &ans, &sim) != 0) {
+            printf("erro: nao consegui pensar sobre a pergunta\n");
+            continue;
+        }
+        print_resposta_mental(&ans, &sim);
+    }
+    cog_salvar_e_liberar(&c);
+    return 0;
+}
+
+/* Demonstração do ambiente mental: perguntas fixas sobre os
+ * conceitos de data/conceitos.txt (ou conceitos.txt), com o modelo
+ * de conversa (conversa.bin, quando existe) para a frase do modelo
+ * — e um teste de contradição com uma hipótese inventada. */
+static int cmd_demo_mental(void)
+{
+    CogCli c;
+    CogEngine eng;
+    static const char *perguntas[] = {
+        "o que é a Terra?",
+        "o que é Marte?",
+        "o que é o Sol?",
+        "o que é abacaxi?",
+        "o que é o senhor?",
+        NULL
+    };
+    int i;
+    const char *base = "data/conceitos.txt";
+    const char *model = NULL;
+    FILE *f = fopen(base, "rb");
+
+    if (!f)
+        base = "conceitos.txt";
+    else
+        fclose(f);
+    f = fopen("conversa.bin", "rb");
+    if (f) {
+        fclose(f);
+        model = "conversa.bin";
+    }
+    if (cog_carregar(&c, base, NULL, model) != 0)
+        return 1;
+    if (cog_init(&eng, &c.kb, &c.mem,
+                 c.has_net ? &c.net : NULL,
+                 c.has_net ? &c.vocab : NULL) != 0) {
+        printf("erro: nao consegui criar o motor cognitivo\n");
+        cog_salvar_e_liberar(&c);
+        return 1;
+    }
+    printf("ABR %s — demo do ambiente mental\n", ABR_VERSION);
+    printf("base '%s': %d conceito(s)%s\n", base, (int)kb_count(&c.kb),
+           model ? " | modelo de conversa: 'conversa.bin'" :
+                   " | sem modelo de conversa (treine um: abr treinar data/conversa-treino.txt 100 conversa.bin)");
+    for (i = 0; perguntas[i]; i++) {
+        CogAnswer ans;
+        MentResult sim;
+        printf("\npergunta: %s\n", perguntas[i]);
+        if (ment_ask(&eng, perguntas[i], &ans, &sim) != 0) {
+            printf("erro: nao consegui pensar sobre a pergunta\n");
+            continue;
+        }
+        print_resposta_mental(&ans, &sim);
+    }
+
+    /* Contradição inventada: a avaliação tem que rejeitar uma
+     * frase que contradiz a base, mesmo ela falando da Terra. */
+    {
+        const Concept *terra = kb_find(&c.kb, "Terra");
+        MentEval ev;
+        printf("\nhipótese inventada para teste: 'a Terra é uma estrela'\n");
+        ment_eval_hypothesis(&c.kb, terra, "Terra",
+                             "a Terra é uma estrela", 0.9,
+                             MENT_HIP_MODELO, &ev);
+        printf("  avaliação: nota %.2f, %s — %s\n", ev.score,
+               ev.accepted ? "aceita" : "rejeitada", ev.motivo);
+    }
+    cog_salvar_e_liberar(&c);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) {
@@ -214,6 +1592,198 @@ int main(int argc, char **argv)
         }
         return cmd_tokens(argv[2]);
     }
+    if (strcmp(argv[1], "treinar") == 0) {
+        int epochs = 100;
+        const char *out = "abr.bin";
+        if (argc < 3) {
+            printf("Uso: %s treinar <arquivo.txt> [epocas] [saida]\n", argv[0]);
+            return 1;
+        }
+        if (argc >= 4)
+            epochs = atoi(argv[3]);
+        if (argc >= 5)
+            out = argv[4];
+        if (epochs < 1)
+            epochs = 1;
+        if (epochs > 10000)
+            epochs = 10000;
+        return cmd_treinar(argv[2], epochs, out);
+    }
+    if (strcmp(argv[1], "continuar") == 0) {
+        int epochs = 50;
+        const char *out = NULL;
+        const char *replay = NULL;
+        if (argc < 4) {
+            printf("Uso: %s continuar <modelo.bin> <novo.txt> [epocas] [saida] [replay.txt]\n", argv[0]);
+            return 1;
+        }
+        if (argc >= 5)
+            epochs = atoi(argv[4]);
+        if (argc >= 6)
+            out = argv[5];
+        if (argc >= 7)
+            replay = argv[6];
+        if (!out)
+            out = argv[2];
+        if (epochs < 1)
+            epochs = 1;
+        if (epochs > 10000)
+            epochs = 10000;
+        return cmd_continuar(argv[2], argv[3], epochs, out, replay);
+    }
+    if (strcmp(argv[1], "retomar") == 0) {
+        int epochs = 50;
+        const char *out = NULL;
+        if (argc < 4) {
+            printf("Uso: %s retomar <checkpoint> <texto.txt> [epocas] [saida]\n", argv[0]);
+            return 1;
+        }
+        if (argc >= 5)
+            epochs = atoi(argv[4]);
+        if (argc >= 6)
+            out = argv[5];
+        if (!out)
+            out = argv[2];
+        if (epochs < 1)
+            epochs = 1;
+        if (epochs > 10000)
+            epochs = 10000;
+        return cmd_retomar(argv[2], argv[3], epochs, out);
+    }
+    if (strcmp(argv[1], "info") == 0) {
+        if (argc < 3) {
+            printf("Uso: %s info <modelo.bin>\n", argv[0]);
+            return 1;
+        }
+        return cmd_info(argv[2]);
+    }
+    if (strcmp(argv[1], "gerar") == 0) {
+        int n_tokens = 20;
+        const char *model = "abr.bin";
+        int verbose = 0, a;
+        if (argc < 3) {
+            printf("Uso: %s gerar \"texto\" [n_tokens] [modelo] [-v]\n", argv[0]);
+            return 1;
+        }
+        for (a = 3; a < argc; a++) {
+            if (strcmp(argv[a], "-v") == 0)
+                verbose = 1;
+            else if (argv[a][0] >= '0' && argv[a][0] <= '9')
+                n_tokens = atoi(argv[a]);
+            else
+                model = argv[a];
+        }
+        if (n_tokens < 1)
+            n_tokens = 1;
+        if (n_tokens > 500)
+            n_tokens = 500;
+        return cmd_gerar(argv[2], n_tokens, model, verbose);
+    }
+    if (strcmp(argv[1], "aprender") == 0) {
+        const char *base = "conceitos.txt";
+        if (argc < 3) {
+            printf("Uso: %s aprender <arquivo.txt> [base]\n", argv[0]);
+            return 1;
+        }
+        if (argc >= 4)
+            base = argv[3];
+        return cmd_aprender(argv[2], base);
+    }
+    if (strcmp(argv[1], "conceito") == 0) {
+        const char *base = "conceitos.txt";
+        if (argc < 3) {
+            printf("Uso: %s conceito <nome> [base]\n", argv[0]);
+            return 1;
+        }
+        if (argc >= 4)
+            base = argv[3];
+        return cmd_conceito(argv[2], base);
+    }
+    if (strcmp(argv[1], "conceitos") == 0) {
+        const char *base = "conceitos.txt";
+        if (argc >= 3)
+            base = argv[2];
+        return cmd_conceitos(base);
+    }
+    if (strcmp(argv[1], "frases") == 0) {
+        const char *saida = "conceitos-treino.txt";
+        if (argc < 3) {
+            printf("Uso: %s frases <base> [saida]\n", argv[0]);
+            return 1;
+        }
+        if (argc >= 4)
+            saida = argv[3];
+        return cmd_frases(argv[2], saida);
+    }
+    if (strcmp(argv[1], "ensinar") == 0) {
+        int epochs = 50;
+        const char *model = "abr.bin";
+        if (argc < 3) {
+            printf("Uso: %s ensinar <base> [modelo] [epocas]\n", argv[0]);
+            return 1;
+        }
+        if (argc >= 4)
+            model = argv[3];
+        if (argc >= 5)
+            epochs = atoi(argv[4]);
+        if (epochs < 1)
+            epochs = 1;
+        if (epochs > 10000)
+            epochs = 10000;
+        return cmd_ensinar(argv[2], model, epochs);
+    }
+    if (strcmp(argv[1], "demo-memoria") == 0)
+        return cmd_demo_memoria();
+    if (strcmp(argv[1], "conversar") == 0) {
+        const char *mem = "memoria.txt";
+        const char *kb = NULL;
+        const char *model = NULL;
+        if (argc >= 3)
+            mem = argv[2];
+        if (argc >= 4)
+            kb = argv[3];
+        if (argc >= 5)
+            model = argv[4];
+        return cmd_conversar(mem, kb, model);
+    }
+    if (strcmp(argv[1], "memoria") == 0) {
+        const char *mem = "memoria.txt";
+        if (argc >= 3)
+            mem = argv[2];
+        return cmd_memoria(mem);
+    }
+    if (strcmp(argv[1], "perguntar") == 0) {
+        const char *base = "conceitos.txt";
+        const char *mem = NULL;
+        const char *model = NULL;
+        if (argc < 3) {
+            printf("Uso: %s perguntar \"pergunta\" [base] [memoria.txt] [modelo.bin]\n", argv[0]);
+            return 1;
+        }
+        if (argc >= 4)
+            base = argv[3];
+        if (argc >= 5)
+            mem = argv[4];
+        if (argc >= 6)
+            model = argv[5];
+        return cmd_perguntar(argv[2], base, mem, model);
+    }
+    if (strcmp(argv[1], "pensar") == 0) {
+        const char *base = "conceitos.txt";
+        const char *mem = NULL;
+        const char *model = NULL;
+        if (argc >= 3)
+            base = argv[2];
+        if (argc >= 4)
+            mem = argv[3];
+        if (argc >= 5)
+            model = argv[4];
+        return cmd_pensar(base, mem, model);
+    }
+    if (strcmp(argv[1], "demo-cognicao") == 0)
+        return cmd_demo_cognicao();
+    if (strcmp(argv[1], "demo-mental") == 0)
+        return cmd_demo_mental();
     if (strcmp(argv[1], "test") == 0) {
         printf("Use: make test\n");
         return 0;

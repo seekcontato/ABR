@@ -18,6 +18,7 @@
 #include "knowledge/concept.h"
 #include "memory/memory.h"
 #include "cognition/thinking.h"
+#include "cognition/reasoning.h"
 #include "cognition/conversa.h"
 #include "mental/simulation.h"
 
