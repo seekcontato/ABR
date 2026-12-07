@@ -1,0 +1,638 @@
+/* ABR — Artificial Brain Runtime
+ * cognition/thinking.c — Motor cognitivo (PLANO.md §8, etapa 10)
+ *
+ * Fluxo neural de pensamento sequencial (ver thinking.h e
+ * MODELO.md §16): interpretar a pergunta, identificar o conceito,
+ * recuperar conhecimentos, ativar associações, produzir os
+ * pensamentos intermediários, inferir e responder.
+ */
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "thinking.h"
+#include "association.h"
+#include "reasoning.h"
+#include "language/tokenizer.h"
+
+/* ---------------- dobra (minúsculas) ---------------- */
+
+/* Minúsculas, mesma regra do tokenizador (MODELO.md §11.2). */
+static char *lower_dup(const char *s)
+{
+    size_t i, len;
+    char *out;
+    if (!s)
+        return NULL;
+    len = strlen(s);
+    out = (char *)malloc(len + 1);
+    if (!out)
+        return NULL;
+    for (i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c >= 'A' && c <= 'Z') {
+            out[i] = (char)(c + ('a' - 'A'));
+        } else if (c == 0xC3 && i + 1 < len) {
+            unsigned char c2 = (unsigned char)s[i + 1];
+            if (c2 >= 0x80 && c2 <= 0x9E && c2 != 0x97) {
+                out[i] = (char)c;
+                out[i + 1] = (char)(c2 + 0x20);
+                i++;
+            } else {
+                out[i] = (char)c;
+            }
+        } else {
+            out[i] = (char)c;
+        }
+    }
+    out[len] = '\0';
+    return out;
+}
+
+/* ---------------- utilitários de texto ---------------- */
+
+/* Junta uma lista com ", " e " e " ("a", "a e b", "a, b e c").
+ * Devolve quantos bytes escreveu (sem o '\0') ou -1. */
+static int join_list(char *dst, size_t dst_size, char **items, size_t n)
+{
+    size_t pos = 0, i;
+    for (i = 0; i < n; i++) {
+        const char *sep = "";
+        size_t slen, ilen;
+        if (i > 0)
+            sep = (i == n - 1) ? " e " : ", ";
+        slen = strlen(sep);
+        ilen = strlen(items[i]);
+        if (pos + slen + ilen + 1 > dst_size)
+            return -1;
+        memcpy(dst + pos, sep, slen);
+        pos += slen;
+        memcpy(dst + pos, items[i], ilen);
+        pos += ilen;
+    }
+    dst[pos] = '\0';
+    return (int)pos;
+}
+
+/* Acrescenta texto formatado a `dst` (com '\0'), sem passar do fim.
+ * `pos` é atualizado. */
+static void append_text(char *dst, size_t dst_size, size_t *pos,
+                        const char *fmt, ...)
+{
+    va_list ap;
+    int n;
+    if (*pos >= dst_size)
+        return;
+    va_start(ap, fmt);
+    n = vsnprintf(dst + *pos, dst_size - *pos, fmt, ap);
+    va_end(ap);
+    if (n < 0)
+        return;
+    if ((size_t)n >= dst_size - *pos)
+        *pos = dst_size - 1;
+    else
+        *pos += (size_t)n;
+}
+
+/* Adiciona um pensamento à resposta (sem passar do limite). */
+static void add_thought(CogAnswer *ans, CogThoughtKind kind,
+                        double confidence, const char *fmt, ...)
+{
+    va_list ap;
+    CogThought *t;
+    if (ans->n_thoughts >= COG_MAX_THOUGHTS)
+        return;
+    t = &ans->thoughts[ans->n_thoughts];
+    t->kind = kind;
+    t->confidence = confidence;
+    va_start(ap, fmt);
+    vsnprintf(t->text, sizeof(t->text), fmt, ap);
+    va_end(ap);
+    ans->n_thoughts++;
+}
+
+/* 1 se `s` é espaço em branco ou pontuação final de pergunta. */
+static int is_sep_byte(unsigned char c)
+{
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' ||
+           c == '?' || c == '.' || c == '!';
+}
+
+/* Tira os separadores das pontas de `s` (no lugar). */
+static void trim_seps(char *s)
+{
+    size_t len = strlen(s), a = 0, b = len;
+    while (a < b && is_sep_byte((unsigned char)s[a]))
+        a++;
+    while (b > a && is_sep_byte((unsigned char)s[b - 1]))
+        b--;
+    if (a > 0)
+        memmove(s, s + a, b - a);
+    s[b - a] = '\0';
+}
+
+/* ---------------- interpretação da pergunta ---------------- */
+
+/* Prefixos de pergunta (dobrados), do mais longo para o mais curto
+ * — a ordem importa ("o que é" antes de "o que"). */
+typedef struct {
+    const char *prefix;
+    CogQType type;
+} CogPrefix;
+
+static const CogPrefix COG_PREFIXES[] = {
+    { "o que significa", COG_O_QUE },
+    { "o que é", COG_O_QUE },
+    { "o que e", COG_O_QUE },
+    { "o que sao", COG_O_QUE },
+    { "quais são", COG_O_QUE },
+    { "quais sao", COG_O_QUE },
+    { "qual é", COG_O_QUE },
+    { "qual e", COG_O_QUE },
+    { "o que", COG_O_QUE },
+    { "qual", COG_O_QUE },
+    { "quem foi", COG_QUEM },
+    { "quem é", COG_QUEM },
+    { "quem e", COG_QUEM },
+    { "quem", COG_QUEM },
+    { "onde está", COG_ONDE },
+    { "onde esta", COG_ONDE },
+    { "onde fica", COG_ONDE },
+    { "onde", COG_ONDE },
+    { "como", COG_COMO },
+    { "por que", COG_PORQUE },
+    { "porque", COG_PORQUE },
+};
+
+/* Palavras que não fazem parte do alvo e são descartadas do começo
+ * dele ("o que é *a* Terra?" -> alvo "Terra"). */
+static const char *COG_STOP_WORDS[] = {
+    "a", "o", "os", "as", "um", "uma",
+    "de", "do", "da", "dos", "das",
+    "é", "e", "são", "sao", "está", "esta", "fica", "tem", "significa",
+    NULL
+};
+
+/* 1 se `s` (dobrado) começa com a palavra `w` seguida de espaço
+ * ou fim. Devolve o tamanho a pular (palavra + espaço) ou 0. */
+static size_t skip_stop_word(const char *s, const char *w)
+{
+    size_t wl = strlen(w);
+    if (strncmp(s, w, wl) != 0)
+        return 0;
+    if (s[wl] == ' ' || s[wl] == '\0')
+        return wl + (s[wl] == ' ' ? 1 : 0);
+    return 0;
+}
+
+CogQType cog_parse_question(const char *question, char *target,
+                            size_t target_size)
+{
+    char *folded, *orig;
+    size_t i, plen = 0;
+    CogQType type = COG_OUTRO;
+    size_t n_prefix = sizeof(COG_PREFIXES) / sizeof(COG_PREFIXES[0]);
+
+    if (target && target_size > 0)
+        target[0] = '\0';
+    if (!question || !*question)
+        return COG_OUTRO;
+
+    /* A dobra preserva o número de bytes: os índices da cópia
+     * dobrada valem para a pergunta original. */
+    folded = lower_dup(question);
+    orig = (char *)malloc(strlen(question) + 1);
+    if (!folded || !orig) {
+        free(folded);
+        free(orig);
+        return COG_OUTRO;
+    }
+    strcpy(orig, question);
+    trim_seps(folded);
+    trim_seps(orig);
+
+    for (i = 0; i < n_prefix; i++) {
+        size_t pl = strlen(COG_PREFIXES[i].prefix);
+        if (strncmp(folded, COG_PREFIXES[i].prefix, pl) == 0 &&
+            (folded[pl] == ' ' || folded[pl] == '\0')) {
+            type = COG_PREFIXES[i].type;
+            plen = pl;
+            break;
+        }
+    }
+
+    /* O alvo é o resto da pergunta (original, com maiúsculas),
+     * sem artigos e sem '?'. */
+    if (plen > 0) {
+        char *r_fold = folded + plen;
+        char *r_orig = orig + plen;
+        int mudou;
+        while (*r_fold == ' ') {
+            r_fold++;
+            r_orig++;
+        }
+        do {
+            size_t skip;
+            mudou = 0;
+            for (i = 0; COG_STOP_WORDS[i]; i++) {
+                skip = skip_stop_word(r_fold, COG_STOP_WORDS[i]);
+                if (skip > 0) {
+                    r_fold += skip;
+                    r_orig += skip;
+                    mudou = 1;
+                    break;
+                }
+            }
+        } while (mudou);
+        trim_seps(r_orig);
+        if (target && target_size > 0)
+            snprintf(target, target_size, "%s", r_orig);
+    } else if (target && target_size > 0) {
+        snprintf(target, target_size, "%s", orig);
+    }
+
+    free(folded);
+    free(orig);
+    return type;
+}
+
+const char *cog_type_name(CogQType type)
+{
+    switch (type) {
+    case COG_O_QUE: return "o que é";
+    case COG_QUEM: return "quem é";
+    case COG_ONDE: return "onde";
+    case COG_COMO: return "como";
+    case COG_PORQUE: return "por que";
+    default: return "outra";
+    }
+}
+
+const char *cog_thought_kind_name(CogThoughtKind kind)
+{
+    switch (kind) {
+    case COG_PENS_FATO: return "fato";
+    case COG_PENS_MEMORIA: return "memória";
+    case COG_PENS_ASSOCIACAO: return "associação";
+    case COG_PENS_INFERENCIA: return "inferência";
+    case COG_PENS_MODELO: return "modelo";
+    default: return "?";
+    }
+}
+
+/* ---------------- identificação do conceito ---------------- */
+
+/* Divide `s` em palavras (separadas por espaço e pontuação).
+ * Escreve até max_words palavras de até 63 bytes. Retorna quantas. */
+static size_t split_words(const char *s, char words[][64], size_t max_words)
+{
+    size_t n = 0, i = 0, len = strlen(s);
+    while (i < len && n < max_words) {
+        unsigned char c = (unsigned char)s[i];
+        size_t wlen = 0;
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r' ||
+            c == '?' || c == '.' || c == '!' || c == ',' || c == ';' ||
+            c == ':' || c == '(' || c == ')' || c == '"' || c == '\'') {
+            i++;
+            continue;
+        }
+        while (i < len && wlen < 63) {
+            c = (unsigned char)s[i];
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r' ||
+                c == '?' || c == '.' || c == '!' || c == ',' || c == ';' ||
+                c == ':' || c == '(' || c == ')' || c == '"' || c == '\'')
+                break;
+            words[n][wlen++] = s[i++];
+        }
+        words[n][wlen] = '\0';
+        if (wlen > 0)
+            n++;
+    }
+    return n;
+}
+
+/* Identifica o conceito perguntado, nesta ordem: o alvo inteiro,
+ * pares de palavras do alvo, palavras soltas e busca por palavra.
+ * Retorna o conceito ou NULL. */
+static const Concept *identify_concept(KnowledgeBase *kb,
+                                       const char *target)
+{
+    char words[32][64];
+    const Concept *found[8];
+    size_t n_words, i;
+    char par[130];
+
+    if (!kb || !target || !*target)
+        return NULL;
+    if (kb_find(kb, target))
+        return kb_find(kb, target);
+
+    n_words = split_words(target, words, 32);
+    /* Pares de palavras ("sistema solar") antes das soltas. */
+    for (i = 0; i + 1 < n_words; i++) {
+        snprintf(par, sizeof(par), "%.63s %.63s", words[i], words[i + 1]);
+        if (kb_find(kb, par))
+            return kb_find(kb, par);
+    }
+    for (i = 0; i < n_words; i++) {
+        if (kb_find(kb, words[i]))
+            return kb_find(kb, words[i]);
+    }
+    /* Busca por palavra (substring na definição/propriedades):
+     * só palavras com 3 ou mais bytes — palavra curta demais casa
+     * dentro de qualquer outra ("oi" casa com "noite", e "oi, tudo
+     * bem?" virava a Lua). */
+    for (i = 0; i < n_words; i++) {
+        if (strlen(words[i]) < 3)
+            continue;
+        if (kb_search(kb, words[i], found, 8) > 0)
+            return found[0];
+    }
+    return NULL;
+}
+
+/* ---------------- sugestão do modelo ---------------- */
+
+/* Pergunta à rede autorregressiva qual a continuação mais provável
+ * do texto (últimos K tokens como contexto). Devolve 1 e escreve
+ * a palavra e a probabilidade, ou 0 (sem modelo, sem texto, ou a
+ * melhor continuação é um token especial). O melhor token
+ * especial (<bos>/<fim>) é pulado: a sugestão é sempre uma palavra
+ * de verdade. */
+static int model_suggest(const AutoregressiveNet *net, Vocabulary *vocab,
+                         const char *text, char *word, size_t word_size,
+                         double *prob_out)
+{
+    int *ids = NULL, *ctx = NULL;
+    float *probs = NULL;
+    size_t cap, n_ids = 0, vsize, i;
+    int best_id = -1;
+    float best_p = 0.0f;
+    int n_ctx, n_enc, rc = 0;
+
+    if (!net || !vocab || !text || !*text)
+        return 0;
+    cap = strlen(text) + 1;
+    ids = (int *)malloc(cap * sizeof(int));
+    ctx = (int *)malloc((size_t)net->context * sizeof(int));
+    if (!ids || !ctx)
+        goto fim;
+    n_enc = tokenizer_encode(vocab, text, ids, cap);
+    if (n_enc <= 0)
+        goto fim;
+    n_ids = (size_t)n_enc;
+    /* O vocabulário pode ter crescido com a codificação: o vetor
+     * de probabilidades é alocado depois dela. */
+    vsize = vocab_size(vocab);
+    probs = (float *)malloc((vsize > 0 ? vsize : 1) * sizeof(float));
+    if (!probs)
+        goto fim;
+    n_ctx = net->context;
+    /* Últimos K ids como contexto (com <bos> à esquerda se o texto
+     * é mais curto que K). */
+    for (i = 0; i < (size_t)n_ctx; i++) {
+        if (n_ids < (size_t)n_ctx && i < (size_t)n_ctx - n_ids)
+            ctx[i] = AR_BOS_ID;
+        else if (n_ids >= (size_t)n_ctx)
+            ctx[i] = ids[n_ids - (size_t)n_ctx + i];
+        else
+            ctx[i] = ids[i - ((size_t)n_ctx - n_ids)];
+    }
+    if (ar_predict(net, vocab, ctx, (size_t)n_ctx, probs) != 0)
+        goto fim;
+    for (i = 0; i < vsize; i++) {
+        int id = (int)i;
+        if (id == AR_BOS_ID || id == AR_FIM_ID)
+            continue;
+        if (best_id < 0 || probs[i] > best_p) {
+            best_id = id;
+            best_p = probs[i];
+        }
+    }
+    if (best_id < 0)
+        goto fim;
+    {
+        const char *w = vocab_word(vocab, (size_t)best_id);
+        if (!w)
+            goto fim;
+        snprintf(word, word_size, "%s", w);
+        *prob_out = (double)best_p;
+        rc = 1;
+    }
+fim:
+    free(ids);
+    free(ctx);
+    free(probs);
+    return rc;
+}
+
+/* ---------------- o fluxo ---------------- */
+
+int cog_init(CogEngine *e, KnowledgeBase *kb, Memory *mem,
+             const AutoregressiveNet *net, Vocabulary *vocab)
+{
+    if (!e || !kb)
+        return -1;
+    e->kb = kb;
+    e->mem = mem;
+    e->net = net;
+    e->vocab = vocab;
+    return 0;
+}
+
+int cog_ask(CogEngine *e, const char *question, CogAnswer *ans)
+{
+    const Concept *c = NULL;
+    const Concept *rel[8];
+    const MemItem *hits[3];
+    CogLink links[16];
+    CogThought inf[16];
+    char lista[1024];
+    size_t n_links, n_inf, n_hits, n_rel, i;
+    size_t pos = 0;
+
+    if (!e || !e->kb || !question || !ans)
+        return -1;
+    memset(ans, 0, sizeof(*ans));
+    ans->type = cog_parse_question(question, ans->target, sizeof(ans->target));
+    ans->confidence = 0.0;
+
+    add_thought(ans, COG_PENS_FATO, ans->target[0] ? 1.0 : 0.5,
+                "pergunta do tipo '%s' sobre '%s'.",
+                cog_type_name(ans->type),
+                ans->target[0] ? ans->target : "(não identificado)");
+
+    /* A pergunta é um estímulo: registra na memória. */
+    if (e->mem)
+        mem_stimulus(e->mem, question);
+
+    /* 2. Identificar o conceito. */
+    c = identify_concept(e->kb, ans->target);
+    if (c) {
+        ans->concept = c;
+        ans->found = 1;
+        if (c->category) {
+            add_thought(ans, COG_PENS_FATO, 1.0,
+                        "conceito '%s' encontrado na base (categoria: %s).",
+                        c->name, c->category);
+        } else {
+            add_thought(ans, COG_PENS_FATO, 1.0,
+                        "conceito '%s' encontrado na base.", c->name);
+        }
+    } else {
+        add_thought(ans, COG_PENS_FATO, 0.0,
+                    "nenhum conceito encontrado para '%s'.",
+                    ans->target[0] ? ans->target : "(vazio)");
+        /* Quem se relaciona com o alvo pode ajudar mesmo sem o
+         * conceito existir. */
+        n_rel = kb_related_to(e->kb, ans->target, rel, 8);
+        if (n_rel > 0) {
+            char nomes[512];
+            size_t p2 = 0;
+            for (i = 0; i < n_rel; i++)
+                append_text(nomes, sizeof(nomes), &p2, "%s%s",
+                            i ? ", " : "", rel[i]->name);
+            add_thought(ans, COG_PENS_ASSOCIACAO, 0.3,
+                        "%s se relaciona(m) com '%s'.", nomes, ans->target);
+        }
+    }
+
+    if (c) {
+        /* 3. Recuperar conhecimentos: definição, propriedades,
+         * relações e o que a memória lembra. */
+        if (c->definition) {
+            add_thought(ans, COG_PENS_FATO, 1.0, "definição: %s",
+                        c->definition);
+            /* Relembrar o fato fortalece a memória dele. */
+            if (e->mem)
+                mem_remember(e->mem, c->definition);
+        }
+        if (c->n_properties > 0 &&
+            join_list(lista, sizeof(lista), c->properties,
+                      c->n_properties) >= 0) {
+            add_thought(ans, COG_PENS_FATO, 1.0, "propriedades: %s.",
+                        lista);
+        }
+        if (c->n_relations > 0 &&
+            join_list(lista, sizeof(lista), c->relations,
+                      c->n_relations) >= 0) {
+            add_thought(ans, COG_PENS_ASSOCIACAO, 0.7, "relações: %s.",
+                        lista);
+        }
+        if (e->mem) {
+            n_hits = mem_recall(e->mem, c->name, hits, 3);
+            for (i = 0; i < n_hits; i++) {
+                add_thought(ans, COG_PENS_MEMORIA, 0.9, "memória: %s",
+                            hits[i]->text);
+            }
+        }
+
+        /* 4. Ativar associações. */
+        n_links = cog_activate(e->kb, e->mem, c->name, links, 16);
+        for (i = 0; i < n_links; i++) {
+            if (links[i].from_memory) {
+                add_thought(ans, COG_PENS_ASSOCIACAO, links[i].confidence,
+                            "memória: %s lembra %s.", c->name, links[i].name);
+            } else if (links[i].depth == 1) {
+                add_thought(ans, COG_PENS_ASSOCIACAO, links[i].confidence,
+                            "%s também se relaciona com %s.",
+                            links[i].name, c->name);
+            } else {
+                add_thought(ans, COG_PENS_ASSOCIACAO, links[i].confidence,
+                            "%s lembra %s (associação indireta).",
+                            c->name, links[i].name);
+            }
+        }
+
+        /* 6. Desenvolver novos pensamentos (inferências). */
+        n_inf = cog_infer(e->kb, c, inf, 16);
+        for (i = 0; i < n_inf; i++)
+            add_thought(ans, inf[i].kind, inf[i].confidence, "%s",
+                        inf[i].text);
+
+        /* Sugestão do modelo (se houver rede): a continuação mais
+         * provável da definição. */
+        if (e->net && e->vocab && c->definition) {
+            char palavra[128];
+            double prob = 0.0;
+            if (model_suggest(e->net, e->vocab, c->definition,
+                              palavra, sizeof(palavra), &prob)) {
+                add_thought(ans, COG_PENS_MODELO, prob,
+                            "o modelo sugere a continuação '%s' (prob. %.2f).",
+                            palavra, prob);
+            }
+        }
+
+        /* 7. Construir a conclusão e responder. */
+        if (c->definition) {
+            append_text(ans->answer, sizeof(ans->answer), &pos, "%s",
+                        c->definition);
+            ans->confidence = 1.0;
+        } else if (c->category) {
+            append_text(ans->answer, sizeof(ans->answer), &pos,
+                        "%s é da categoria %s.", c->name, c->category);
+            ans->confidence = 0.8;
+        } else if (c->n_properties > 0 &&
+                   join_list(lista, sizeof(lista), c->properties,
+                             c->n_properties) >= 0) {
+            append_text(ans->answer, sizeof(ans->answer), &pos,
+                        "%s tem %s.", c->name, lista);
+            ans->confidence = 0.8;
+        } else {
+            append_text(ans->answer, sizeof(ans->answer), &pos,
+                        "%s está na base, mas não tenho definição nem propriedades dele.",
+                        c->name);
+            ans->confidence = 0.5;
+        }
+        if (c->definition && c->n_properties > 0 &&
+            join_list(lista, sizeof(lista), c->properties,
+                      c->n_properties) >= 0) {
+            append_text(ans->answer, sizeof(ans->answer), &pos,
+                        " %s tem %s.", c->name, lista);
+        }
+        if (c->n_relations > 0 &&
+            join_list(lista, sizeof(lista), c->relations,
+                      c->n_relations) >= 0) {
+            append_text(ans->answer, sizeof(ans->answer), &pos,
+                        " %s se relaciona com %s.", c->name, lista);
+        }
+        if (n_inf > 0) {
+            append_text(ans->answer, sizeof(ans->answer), &pos,
+                        " Possível inferência: %s (confiança %.1f — é uma sugestão, não um fato.)",
+                        inf[0].text, inf[0].confidence);
+        }
+    } else {
+        /* Sem conceito: resposta honesta de "não sei". */
+        if (!ans->target[0]) {
+            snprintf(ans->answer, sizeof(ans->answer),
+                     "Não consegui identificar sobre o que é a pergunta.");
+            ans->confidence = 0.0;
+        } else {
+            n_rel = kb_related_to(e->kb, ans->target, rel, 8);
+            if (n_rel > 0) {
+                char nomes[512];
+                size_t p2 = 0;
+                for (i = 0; i < n_rel; i++)
+                    append_text(nomes, sizeof(nomes), &p2, "%s%s",
+                                i ? ", " : "", rel[i]->name);
+                snprintf(ans->answer, sizeof(ans->answer),
+                         "Não encontrei '%s' na base de conhecimento, mas %s se relaciona(m) com %s.",
+                         ans->target, nomes, ans->target);
+                ans->confidence = 0.3;
+            } else {
+                snprintf(ans->answer, sizeof(ans->answer),
+                         "Não encontrei '%s' na base de conhecimento.",
+                         ans->target);
+                ans->confidence = 0.0;
+            }
+        }
+    }
+
+    /* A troca vira um episódio da memória. */
+    if (e->mem) {
+        char episodio[1024];
+        snprintf(episodio, sizeof(episodio), "pergunta: %.1000s", question);
+        mem_episode(e->mem, episodio);
+    }
+    return 0;
+}

@@ -7,13 +7,28 @@ O plano completo está em [PLANO.md](PLANO.md) (v0.5, 15 etapas).
 O modelo matemático está em [MODELO.md](MODELO.md).
 O histórico de versões está em [MELHORIAS-ABR.md](MELHORIAS-ABR.md).
 
-## Versão atual: 0.2.0
+## Versão atual: 0.9.0
 
-Etapas 1–5 do plano: especificação, modelo matemático neural, Núcleo
-Neural, Sistema Neural Vivo e tokenizador + vocabulário (base do Motor
-de Linguagem). Sem rede autorregressiva, treinamento e memória
-persistente ainda — isso vem nas próximas versões (ver "O que falta"
-abaixo).
+Etapas 1–11 do plano: especificação, modelo matemático neural,
+Núcleo Neural, Sistema Neural Vivo, tokenizador + vocabulário,
+rede autorregressiva (previsão do próximo token, treino, geração
+e salvamento dos pesos), treinamento contínuo (continuar treinando
+um modelo salvo com textos novos, sem apagar o que já aprendeu,
+com checkpoints), sistema de conhecimento (aprendizagem por textos
+estruturados `[CONCEITO]`, com propriedades, relações, busca e
+frases de treino para a rede), sistema de memória (seis tipos de
+memória com consolidação, associações, episódios e persistência),
+motor cognitivo (interpretar perguntas, identificar conceitos,
+recuperar conhecimentos, ativar associações, inferir e responder
+em português, mostrando os pensamentos intermediários), conversa
+gerativa (corpus de conversa em pt-BR com 376 linhas, geração
+palavra por palavra com as 3 candidatas visíveis e resposta com
+fato, "não sei" ou texto gerado) e ambiente mental (simular e
+testar pensamentos antes de responder, com hipóteses avaliadas
+por regras, encadeamento de inferências R2–R4 e estados internos
+calmo/curioso/inseguro/confuso). Falta o desenvolvimento neural,
+o runtime e a integração geral — isso vem nas próximas versões
+(ver "O que falta" abaixo).
 
 ## O que o Núcleo Neural faz
 
@@ -52,6 +67,247 @@ abaixo).
   ids e decodifica ids -> texto ("olá, mundo!"). Palavras inteiras,
   sem BPE nesta versão.
 
+## O que a rede autorregressiva faz
+
+- **Rede** (`network/autoregressive.c`): prevê o próximo token sobre
+  o vocabulário. Modelo log-linear (ver `MODELO.md §12`): oculta =
+  média ponderada por recência dos embeddings dos últimos 4 tokens;
+  logits = W·h + b; softmax. Treino por SGD com entropia cruzada
+  (taxa 0.1, pesos iniciais determinísticos). Tokens especiais
+  `<bos>` (id 0) e `<fim>` (id 1). Geração gulosa (argmax), parando
+  em `<fim>`.
+- **Pesos** (weights.bin v2): salva e carrega rede + vocabulário em
+  arquivo binário (magic "ABRW"), base do `weights.bin` do plano §13.
+  A v2 guarda também o registro de hashes dos textos treinados; a v1
+  (da v0.3.0) continua carregando, com o registro vazio.
+- **Treino e geração** (`main.c`): `abr treinar <arquivo.txt>
+  [epocas] [saida]` treina com um texto e salva o modelo (padrão:
+  100 épocas, `abr.bin`); `abr gerar "texto" [n_tokens] [modelo]`
+  gera texto a partir de um prompt (padrão: 20 tokens). O arquivo
+  `data/exemplo.txt` tem 32 frases em português para demonstrar:
+  treinado com 100 épocas, "o gato" gera "o gato dorme no sofá. o
+  gato brinca com a bola." e "o café" gera "o café é forte e quente.
+  o café acorda o senhor de manhã".
+
+## O que o treinamento contínuo faz
+
+- **Continuar** (`training/continuous.c`): carrega um modelo salvo e
+  treina com um texto novo, sem apagar o que já aprendeu (ver
+  `MODELO.md §13`). Taxa de aprendizagem reduzida à metade no
+  contínuo; mistura (replay) opcional de um texto antigo a cada
+  época; o hash (FNV-1a) de cada texto treinado fica registrado no
+  modelo e o `continuar` recusa um texto já treinado (nada feito,
+  saída 2); checkpoints a cada 10 épocas em `<saída>.ckpt`, e
+  `abr retomar <checkpoint> <texto> [epocas] [saida]` continua um
+  treino interrompido.
+- **Comandos**: `abr continuar <modelo> <novo.txt> [epocas] [saida]
+  [replay.txt]` (padrão: 50 épocas, atualiza o modelo); `abr retomar
+  <checkpoint> <texto.txt> [epocas] [saida]` (padrão: 50 épocas);
+  `abr info <modelo>` mostra contexto, dimensão, lr, vocabulário,
+  épocas, tokens e textos treinados.
+- **Exemplo**: `abr continuar abr.bin data/exemplo2.txt 50 abr2.bin
+  data/exemplo.txt` (com replay) aprende o tema novo ("o rio é fundo
+  e calmo.", "o mar é azul e fundo.") e mantém o antigo ("o gato
+  dorme no sofá.", "o café é forte e quente."). Sem replay, o modelo
+  mistura os temas — o replay é o que garante a preservação (ver
+  `MODELO.md §13.6`). O arquivo `data/exemplo2.txt` tem 24 frases
+  sobre rio, mar, praia, pássaro e vento.
+
+## O que o sistema de conhecimento faz
+
+- **Conceitos** (`knowledge/concept.c`): aprendizagem por textos
+  explicativos estruturados no formato `[CONCEITO]` (ver `MODELO.md
+  §14`): Nome (obrigatório), Categoria, Definição, Propriedades e
+  Relações (listas separadas por `,` e o último item por ` e `). O
+  parser é tolerante (espaços em branco, campos ausentes, linhas
+  fora dos blocos ignoradas); reler um conceito com o mesmo nome
+  atualiza (mescla) em vez de duplicar. Nomes não diferenciam
+  maiúsculas/minúsculas nem acentos.
+- **Relações e busca**: relações diretas (Terra —relaciona→ Sol) e
+  reversas (quem relaciona a Terra), e busca por palavra no nome, na
+  definição e nas propriedades.
+- **Persistência**: a base é salva no mesmo formato `[CONCEITO]`
+  (ordem canônica dos campos; ida e volta exata — salvar, carregar e
+  salvar de novo não muda nada).
+- **Frases de treino**: cada conceito gera frases ("A Terra é um
+  planeta do Sistema Solar.", "Terra tem Água, atmosfera e solo.",
+  "Terra se relaciona com Sol, Lua, vida e água.") que alimentam a
+  rede autorregressiva. `abr frases` salva as frases num arquivo
+  (para `abr treinar` / `abr continuar`) e `abr ensinar` treina
+  direto com elas — treino inicial se o modelo não existe, treino
+  contínuo se existe.
+- **Comandos**: `abr aprender <arquivo.txt> [base]` (padrão:
+  `conceitos.txt`); `abr conceito <nome> [base]` mostra o conceito
+  e suas relações; `abr conceitos [base]` lista a base; `abr frases
+  <base> [saida]` (padrão: `conceitos-treino.txt`); `abr ensinar
+  <base> [modelo] [epocas]` (padrão: `abr.bin`, 50 épocas).
+- **Exemplo**: `data/conceitos.txt` tem 5 conceitos (Terra, Sol, Lua,
+  Gato, Café). `abr aprender data/conceitos.txt` aprende os 5;
+  `abr ensinar conceitos.txt conc.bin 100` treina a rede com as 20
+  frases e "a terra" gera "a terra é um planeta do sistema solar." e
+  "o gato" gera "o gato é um animal doméstico que dorme no sofá.".
+
+## O que o sistema de memória faz
+
+- **Seis tipos** (`memory/memory.c`, ver `MODELO.md §15`):
+  sensorial (últimos 8 estímulos, expiram após 5 ticks), curto
+  prazo (16 itens temporários), longo prazo (256 conhecimentos
+  consolidados), associativa (ligações "A lembra B" com força),
+  episódica (64 experiências em ordem, com o tick) e contextual
+  (a atividade atual).
+- **Lembrar**: busca por palavra (substring, sem diferenciar
+  maiúsculas/minúsculas) no curto prazo e depois no longo prazo;
+  cada item lembrado ganha +1 uso (relembrar fortalece).
+- **Consolidação**: itens do curto prazo com 3 ou mais usos vão
+  para o longo prazo (cópia, idempotente).
+- **Associações**: dirigidas ("gato" -> "sofá" não cria "sofá" ->
+  "gato"), força 1.0 na criação e +1.0 a cada reforço, devolvidas
+  por força (maior primeiro).
+- **Importar a base**: cada conceito vira um fato no longo prazo
+  ("Nome: definição") e cada relação vira uma associação.
+- **Persistência**: formato de texto versionado `[MEMORIA ABR 1]`
+  (só longo prazo, episódios e associações; sensorial, curto prazo
+  e contexto são transitórios). Ida e volta exata. Trocar de
+  atividade esvazia os transitórios e mantém os duráveis.
+- **Comandos**: `abr demo-memoria` (demonstração roteirizada);
+  `abr conversar [memoria.txt] [conceitos.txt]` (conversa
+  interativa com memória; comandos `/memoria`, `/consolidar`,
+  `/episodios`, `/associar A B`, `/sair` — salva ao sair);
+  `abr memoria [memoria.txt]` mostra o estado da memória salva.
+- **Exemplo**: `abr conversar memoria.txt data/conceitos.txt`
+  lembra "Gato: O gato é um animal doméstico que dorme no sofá."
+  e "Gato -> Sofá" quando você fala de gato.
+
+## O que o motor cognitivo faz
+
+- **Pensar em passos** (`cognition/thinking.c`, ver
+  `MODELO.md §16`): recebe uma pergunta, detecta o tipo
+  (o que é / quem é / onde / como / por quê), extrai o conceito
+  perguntado, identifica o conceito na base, recupera a definição,
+  as propriedades e as relações, lembra da memória, ativa as
+  associações, infere e compõe a resposta em português — mostrando
+  cada pensamento intermediário com o tipo e a confiança.
+- **Tipos de pensamento**: fato (1.0, da base), memória (0.9),
+  associação (0.4–0.7), inferência (0.5–0.7, sempre marcada como
+  sugestão, nunca como fato) e modelo (probabilidade do token).
+- **Associações** (`cognition/association.c`): reversas
+  (quem se relaciona com o alvo, 0.7), transitivas (o que os
+  relacionados relacionam, 0.4) e da memória associativa (0.6).
+- **Inferências** (`cognition/reasoning.c`): R1 — se A se relaciona
+  com B e B tem a propriedade P, sugere A–P (0.5); R2 — A e B têm
+  a mesma categoria (0.6); R3 — B relaciona A, então A relaciona B
+  (0.8); R4 — A e B têm uma propriedade em comum (0.6); R5 — se a
+  definição de outro conceito menciona A, sugere a ligação (0.7).
+  O encadeamento (nível 2) é o ambiente mental, abaixo.
+- **Sugestão do modelo**: com um modelo treinado, a rede prevê o
+  próximo token depois da definição (o melhor token não especial,
+  com a probabilidade como confiança).
+- **Resposta honesta**: sem conceito, responde "Não encontrei 'X'
+  na base de conhecimento" — e diz quem se relaciona com X, se
+  houver. A pergunta vira estímulo e episódio na memória.
+- **Comandos**: `abr perguntar "pergunta" [base] [memoria.txt]
+  [modelo.bin]` (uma pergunta só, mostra os pensamentos);
+  `abr pensar [base] [memoria.txt] [modelo.bin]` (modo
+  interativo, `/sair` salva a memória); `abr demo-cognicao`
+  (demonstração roteirizada com 7 perguntas sobre os conceitos).
+- **Exemplo**: `abr perguntar "o que é a Terra?"
+  data/conceitos.txt` pensa "pergunta do tipo 'o que é' sobre
+  'Terra' → conceito encontrado → definição → propriedades →
+  relações → Sol e Lua também se relacionam → Terra se relaciona
+  com Luz (por meio de Sol)" e responde "A Terra é um planeta do
+  Sistema Solar. Terra tem Água, atmosfera e solo. Terra se
+  relaciona com Sol, Lua, vida e água. Possível inferência: Terra
+  se relaciona com Luz (por meio de Sol) (confiança 0.5 — é uma
+  sugestão, não um fato.)"
+
+## O que a conversa gerativa faz
+
+- **Corpus de conversa** (`data/conversa.txt`, ver `MODELO.md
+  §17`): 376 linhas, 188 trocas em pt-BR no formato "Senhor:
+  ..." / "ABR: ..." — saudações, despedidas, dia a dia, os
+  conceitos da base, os projetos do Sergio (luna, ABR, Cérebro
+  Neural, Minecraft), tempo, comida, casa, animais, lugares,
+  sentimentos e o "não sei" honesto. As respostas chamam o
+  usuário de "Senhor". Escrito para o projeto, nada copiado.
+- **Treino sem marcadores** (`data/conversa-treino.txt`): o
+  modelo de conversa é treinado do diálogo sem os marcadores
+  "Senhor:" / "ABR:" (derivado com `sed -e 's/^Senhor: //' -e
+  's/^ABR: //'`). Com K=4, os marcadores ocupavam 3 dos 4
+  slots de contexto e a rede quase não via o que foi
+  perguntado; sem eles, a resposta começa direto depois da
+  pergunta ("oi, tudo bem?" → "tudo bem, senhor, e você?",
+  "tchau." → "tchau, senhor, até logo.").
+- **Pensar antes de responder** (`cognition/conversa.c`):
+  cada fala passa pelo motor cognitivo, que mostra os
+  pensamentos — o que entendeu, qual conceito, o que lembrou
+  da memória, que inferência fez. É a "noção do que está
+  processando": pensamentos explícitos, não consciência.
+- **Três tipos de resposta**: fato da base, quando acha o
+  conceito ("o que é a Terra?" → a definição); "não sei"
+  honesto, quando a pergunta é "o que é / quem é" sem conceito
+  ("o que é abacaxi?" → "Não sei o que é 'abacaxi', Senhor.
+  Me ensina?") ou a fala não tem nenhuma palavra conhecida
+  ("morango" → "Não sei o que é 'morango', Senhor."); e texto
+  gerado palavra por palavra com a rede, quando é conversa
+  livre.
+- **Geração verbosa** (`language/generation.c`): cada palavra
+  gerada mostra as 3 candidatas mais prováveis com as
+  probabilidades — dá para VER a rede escolhendo ("tudo"
+  0.39, "oi" 0.26, "<fim>" 0.22). A escolhida é sempre a de
+  maior probabilidade (argmax). Também em `abr gerar "texto"
+  [n] [modelo] -v`.
+- **Limite honesto**: K=4 e geração gulosa — o modelo prevê a
+  próxima palavra a partir das últimas 4, não entende de
+  verdade. A resposta é gramatical e no tema do corpus, mas
+  pode derivar para outro padrão no meio da frase ("o sol
+  dorme no sofá" — combinação nova, 0 ocorrências no corpus
+  — continua ", senhor, o vento sopra na praia."). Mais
+  épocas não ajudam (200 pioram); 100 épocas é o ponto usado.
+- **Comandos**: `abr treinar data/conversa-treino.txt 100
+  conversa.bin` (treina o modelo de conversa, ~4 s); `abr
+  conversar [memoria.txt] [conceitos.txt] [modelo.bin]`
+  (usa `conversa.bin` quando existe; sem modelo, responde só
+  com fatos); `abr gerar "texto" [n] [modelo] -v` (geração
+  verbosa avulsa).
+
+## O que o ambiente mental faz
+
+- **Simular antes de responder** (`mental/simulation.c`, ver
+  `MODELO.md §18`): cada resposta candidata vira uma hipótese —
+  a resposta com fatos da base (sempre aceita, nota 1.0) e a
+  frase do modelo (até 8 tokens, a partir da definição ou da
+  pergunta). A melhor hipótese aceita vira a resposta; se
+  nenhuma passa, a resposta é o "não sei" honesto, com o motivo
+  da rejeição — nunca uma invenção.
+- **Avaliar hipóteses** (`mental/environment.c`): quatro
+  checagens — usa fatos da base? contradiz algum fato conhecido
+  ("a Terra é uma estrela" é rejeitada)? tem confiança
+  suficiente (0.5 estrito, 0.4 conversa livre)? está vazia?
+  Nota = 0.5 + 0.25·usa_fatos + 0.15·confiança − 0.5·contradição
+  − 0.3·vazio; aceita com nota >= 0.7. Pergunta sobre algo que
+  não existe na base nunca passa; conversa livre sem afirmação
+  sobre conceito usa a regra leve.
+- **Encadear inferências**: nível 1 (R1–R5 direto dos fatos) e
+  nível 2 (R1 sobre as ligações derivadas de R2/R3/R4 — ex.:
+  Terra–Marte por R3 + Marte tem poeira → "Terra se relaciona
+  com poeira (por meio de Marte) — encadeado", confiança 0.4).
+- **Estados internos**: calmo (fatos, confiança >= 0.9, nada
+  rejeitado), curioso (usou inferência ou confiança média),
+  inseguro (alguma hipótese rejeitada, mas respondeu) e confuso
+  (nada passou — "não sei"). Derivados do resultado, não
+  guardados — não é fingimento.
+- **Comandos**: `abr perguntar "pergunta" [base] [memoria.txt]
+  [modelo.bin]` e `abr pensar` passam pelo ambiente mental;
+  `abr conversar` testa a resposta gerada antes de dizer (se for
+  rejeitada, responde "não sei responder isso, Senhor." e registra
+  a rejeição na memória); `abr demo-mental` (demonstração
+  roteirizada: Terra, Marte, Sol, abacaxi, senhor, e um teste de
+  contradição com a hipótese inventada "a Terra é uma estrela").
+- **Limite honesto**: a avaliação confere ancoragem nos fatos e
+  contradição de categoria, mas não confere se a frase responde
+  à pergunta — e a contradição só enxerga o padrão "<nome> é
+  <categoria de outro conceito>".
+
 ## Compilar
 
 ```sh
@@ -64,10 +320,29 @@ Compila com `-std=c11 -Wall -Wextra`, 0 erros e 0 warnings.
 ## Rodar
 
 ```sh
-./abr --version   # ABR 0.2.0
+./abr --version   # ABR 0.9.0
 ./abr demo        # demonstra o Núcleo Neural
 ./abr demo-vivo   # demonstra o Sistema Neural Vivo
 ./abr tokens "Olá, mundo!"  # codifica e decodifica um texto
+./abr treinar data/exemplo.txt  # treina a rede e salva abr.bin
+./abr gerar "o gato" 12         # gera 12 tokens a partir do prompt
+./abr gerar "o gato" 12 abr.bin -v  # geração verbosa (3 candidatas por palavra)
+./abr continuar abr.bin data/exemplo2.txt 50 abr2.bin data/exemplo.txt  # continua com replay
+./abr gerar "o rio" 12 abr2.bin  # gera com o modelo continuado
+./abr info abr2.bin  # mostra os dados do modelo
+./abr aprender data/conceitos.txt  # aprende os conceitos em conceitos.txt
+./abr conceito Terra  # mostra o conceito e suas relações
+./abr conceitos  # lista a base de conhecimento
+./abr frases conceitos.txt  # gera as frases de treino em conceitos-treino.txt
+./abr ensinar conceitos.txt conc.bin 100  # treina a rede com os conceitos
+./abr gerar "a terra" 12 conc.bin  # gera com o modelo ensinado
+./abr demo-memoria  # demonstra o sistema de memória
+./abr treinar data/conversa-treino.txt 100 conversa.bin  # treina o modelo de conversa
+./abr conversar memoria.txt data/conceitos.txt conversa.bin  # conversa gerativa (pensa e gera)
+./abr memoria memoria.txt  # mostra o estado da memória salva
+./abr perguntar "o que é a Terra?" data/conceitos.txt  # pensa e responde
+./abr pensar data/conceitos.txt  # modo interativo do motor cognitivo
+./abr demo-cognicao  # demonstra o motor cognitivo
 ./abr test        # lembra de usar `make test`
 ```
 
@@ -81,6 +356,11 @@ nunca é usada: estímulo nos ciclos 1–6 e depois a rede descansa.
 Mostra a energia voltando a 1.00 e a fadiga caindo no repouso, e a
 sinapse sem uso enfraquecendo 10% por ciclo até ser podada (ciclo 19).
 
+A demo-memoria registra estímulos, lembra de "gato", associa "gato
+-> sofá", consolida o fato repetido no longo prazo, mostra o
+sensorial expirando, importa os 5 conceitos, persiste e recarrega,
+e troca de atividade (transitórios esvaziam, duráveis ficam).
+
 ## Testes
 
 ```sh
@@ -91,8 +371,27 @@ Suíte em C sem framework externo (`tests/teste_unidade.c`), com
 checagens contadas: neurônio (ativação/limiar/fadiga/energia),
 sinapse (peso/plasticidade), rede (propagação/regiões), cérebro
 (passo completo/Hebb/regulação), SNL (repouso/manutenção/poda),
-scheduler (ordem das fases/fila) e tokenizador/vocabulário
-(codificação/decodificação/limite). **223 checagens, 0 falhas.**
+scheduler (ordem das fases/fila), tokenizador/vocabulário
+(codificação/decodificação/limite), rede autorregressiva (previsão
+do padrão treinado, perda caindo com as épocas, geração, salvar e
+carregar) e treinamento contínuo (hash, registro, duplicata recusada,
+checkpoint, retomada, v1 antigo carregando, retenção com replay),
+sistema de conhecimento (parser, campos ausentes, atualização sem
+duplicar, relações diretas e reversas, busca, salvar/carregar com ida
+e volta exata, frases de treino) e sistema de memória (sensorial
+com TTL, curto prazo com dedupe, lembrar com usos, consolidação
+idempotente, associações dirigidas e por força, episódios com tick,
+contexto e troca de atividade, importação da base, persistência com
+ida e volta exata), motor cognitivo (tipo da pergunta e alvo,
+identificação do conceito, fluxo completo com
+definição/propriedades/relações, inferências R1 e R5, resposta
+honesta sem conceito, associação transitiva, memória com episódio
+e lembrar na segunda pergunta, sugestão do modelo com
+probabilidade) e conversa gerativa (geração verbosa com as 3
+candidatas de cada passo e corte na primeira frase, prompt só com
+palavras conhecidas, resposta com fato, "não sei" ou texto gerado,
+corpus de conversa com 376 linhas e treino sem marcadores).
+**773 checagens, 0 falhas.**
 
 ## No telefone (Termux)
 
@@ -103,6 +402,19 @@ make
 ./abr demo
 ./abr demo-vivo
 ./abr tokens "Olá, mundo!"
+./abr treinar data/exemplo.txt
+./abr gerar "o gato" 12
+./abr continuar abr.bin data/exemplo2.txt 50 abr2.bin data/exemplo.txt
+./abr gerar "o rio" 12 abr2.bin
+./abr aprender data/conceitos.txt
+./abr ensinar conceitos.txt conc.bin 100
+./abr gerar "a terra" 12 conc.bin
+./abr demo-memoria
+./abr treinar data/conversa-treino.txt 100 conversa.bin
+./abr conversar memoria.txt data/conceitos.txt conversa.bin
+./abr perguntar "o que é a Terra?" data/conceitos.txt
+./abr pensar data/conceitos.txt
+./abr demo-cognicao
 ```
 
 ## Estrutura
@@ -119,10 +431,34 @@ abr/
 │   └── scheduler.c / scheduler.h    Scheduler cooperativo
 ├── language/
 │   ├── tokenizer.c / tokenizer.h    Tokenizador por palavras
-│   └── vocabulary.c / vocabulary.h  Vocabulário
+│   ├── vocabulary.c / vocabulary.h  Vocabulário
+│   └── generation.c / generation.h  Geração verbosa (top-3) (v0.8.0)
+├── network/
+│   └── autoregressive.c / autoregressive.h  Rede autorregressiva
+├── training/
+│   └── continuous.c / continuous.h  Treinamento contínuo (v0.4.0)
+├── knowledge/
+│   └── concept.c / concept.h  Sistema de conhecimento (v0.5.0)
+├── memory/
+│   └── memory.c / memory.h    Sistema de memória (v0.6.0)
+├── cognition/
+│   ├── thinking.c / thinking.h      Motor cognitivo: interpretar, recuperar, compor (v0.7.0)
+│   ├── reasoning.c / reasoning.h    Inferências R1–R5 (v0.7.0, R2–R4 na v0.9.0)
+│   ├── association.c / association.h  Ativação de associações (v0.7.0)
+│   ├── conversa.c / conversa.h      Conversa gerativa: fato, "não sei" ou geração (v0.8.0)
+├── mental/
+│   ├── environment.c / environment.h  Ambiente mental: estados, hipóteses, avaliação (v0.9.0)
+│   └── simulation.c / simulation.h    Simulação: encadeamento, frase do modelo, ment_ask/ment_reply (v0.9.0)
+│   └── conversa.c / conversa.h      Conversa gerativa: fato, "não sei" ou geração (v0.8.0)
+├── data/
+│   ├── exemplo.txt                  Texto de exemplo para treinar
+│   ├── exemplo2.txt                 Texto novo para o treino contínuo
+│   ├── conceitos.txt                Conceitos de exemplo [CONCEITO]
+│   ├── conversa.txt                 Corpus de conversa (diálogo, 376 linhas)
+│   └── conversa-treino.txt          Corpus de conversa sem marcadores (treino)
 ├── tests/
-│   └── teste_unidade.c         Suíte de testes (223 checagens)
-├── main.c                      CLI (--version, demo, demo-vivo, tokens)
+│   └── teste_unidade.c         Suíte de testes (915 checagens)
+├── main.c                      CLI (--version, demo, demo-vivo, tokens, treinar, gerar [-v], continuar, retomar, info, aprender, conceito, conceitos, frases, ensinar, demo-memoria, conversar, memoria, perguntar, pensar, demo-cognicao, demo-mental)
 ├── Makefile
 ├── PLANO.md                    Especificação v0.5 (15 etapas)
 ├── MODELO.md                   Modelo matemático (equações)
@@ -132,8 +468,8 @@ abr/
 
 ## O que falta (próximas versões)
 
-- **v0.3.0** (etapa 6): rede autorregressiva (previsão do próximo
-  token sobre o vocabulário, usando o tokenizador da v0.2.0).
-- Depois: treinamento, sistema de conhecimento, memória, motor
-  cognitivo, ambiente mental, desenvolvimento neural, runtime e
-  integração geral (etapas 7–15).
+- **v1.0.0** (etapas 12–15): desenvolvimento neural
+  (neurogênese, poda, plasticidade), runtime e scheduler,
+  integração geral e testes finais.
+- Depois: transformer com atenção, quando o vocabulário e o
+  corpus forem maiores.

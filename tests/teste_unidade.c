@@ -1,15 +1,25 @@
 /* ABR — Artificial Brain Runtime
- * tests/teste_unidade.c — Suíte de testes da v0.2.0 (sem framework externo)
+ * tests/teste_unidade.c — Suíte de testes da v0.9.0 (sem framework externo)
  *
  * Cada CHECA é uma checagem contada. Roda com `make test`.
  */
+#include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "core/brain.h"
 #include "core/life.h"
 #include "runtime/scheduler.h"
 #include "language/tokenizer.h"
 #include "language/vocabulary.h"
+#include "language/generation.h"
+#include "network/autoregressive.h"
+#include "training/continuous.h"
+#include "knowledge/concept.h"
+#include "memory/memory.h"
+#include "cognition/thinking.h"
+#include "cognition/conversa.h"
+#include "mental/simulation.h"
 
 static int checks_ok = 0;
 static int checks_fail = 0;
@@ -627,9 +637,1690 @@ static void teste_tokenizer(void)
     vocab_free(&v);
 }
 
+/* ---------------- Rede autorregressiva ---------------- */
+
+static int argmax_f(const float *p, size_t n)
+{
+    int best = 0;
+    size_t i;
+    for (i = 1; i < n; i++)
+        if (p[i] > p[best])
+            best = (int)i;
+    return best;
+}
+
+static void teste_autoregressivo(void)
+{
+    AutoregressiveNet net;
+    Vocabulary v;
+    float probs[64];
+    double perda;
+    int ids[32];
+    int i;
+
+    /* Init: padrões e crescimento das matrizes com o vocabulário. */
+    CHECA(ar_init(&net, 0, 0, 0) == 0);
+    CHECA(net.context == AR_CONTEXT);
+    CHECA(net.dim == AR_DIM);
+    CHECA(approx(net.lr, AR_LR_DEFAULT));
+    CHECA(net.trained_tokens == 0);
+    CHECA(net.epochs == 0);
+    CHECA(ar_init(NULL, 0, 0, 0) == -1);
+    CHECA(ar_ensure_vocab(NULL, 4) == -1);
+    CHECA(ar_ensure_vocab(&net, 0) == -1);
+    vocab_init(&v, 0);
+    CHECA(ar_ensure_vocab(&net, 4) == 0);
+    CHECA(net.vocab_cap >= 4);
+
+    /* Treino de um padrão cíclico "a b c a b c ...": depois de "a"
+     * vem "b", depois de "b" vem "c", depois de "c" vem "a". */
+    perda = ar_train_text(&net, &v, "a b c a b c a b c a b c", 100);
+    CHECA(perda > 0.0);
+    CHECA(perda < 0.5);  /* uniforme seria ln(5) = 1.61 */
+    CHECA(vocab_size(&v) == 5);  /* <bos>, <fim>, a, b, c */
+    CHECA(vocab_id(&v, "<bos>") == 0);
+    CHECA(vocab_id(&v, "<fim>") == 1);
+    CHECA(net.epochs == 100);
+    CHECA(net.trained_tokens > 0);
+
+    /* Previsão: o argmax segue o padrão aprendido. */
+    int ctx_a[1] = {2};  /* a */
+    int ctx_b[1] = {3};  /* b */
+    int ctx_c[1] = {4};  /* c */
+    CHECA(ar_predict(&net, &v, ctx_a, 1, probs) == 0);
+    CHECA(argmax_f(probs, 5) == 3);      /* depois de "a" vem "b" */
+    CHECA(probs[3] > 0.5);
+    CHECA(ar_predict(&net, &v, ctx_b, 1, probs) == 0);
+    CHECA(argmax_f(probs, 5) == 4);      /* depois de "b" vem "c" */
+    CHECA(ar_predict(&net, &v, ctx_c, 1, probs) == 0);
+    CHECA(argmax_f(probs, 5) == 2);      /* depois de "c" vem "a" */
+
+    /* As probabilidades somam 1 (tolerância de float32). */
+    double soma = 0.0;
+    for (i = 0; i < 5; i++)
+        soma += probs[i];
+    CHECA(fabs(soma - 1.0) < 1e-6);
+
+    /* Treino muda as previsões: a perda cai com mais épocas. */
+    AutoregressiveNet net2;
+    Vocabulary v2;
+    ar_init(&net2, 0, 0, 0);
+    vocab_init(&v2, 0);
+    double perda1 = ar_train_text(&net2, &v2, "a b c a b c a b c a b c", 1);
+    double perda2 = ar_train_text(&net2, &v2, "a b c a b c a b c a b c", 50);
+    CHECA(perda1 > 0.0);
+    CHECA(perda2 > 0.0);
+    CHECA(perda2 < perda1);
+
+    /* Geração: só produz ids do vocabulário, e para em <fim> ou no
+     * limite. Prompt "a": a rede treinada gera "b c a b c ...". */
+    int prompt[1] = {2};
+    int gerados = ar_generate(&net, &v, prompt, 1, 6, ids);
+    CHECA(gerados > 0);
+    CHECA(gerados <= 6);
+    for (i = 0; i < gerados; i++)
+        CHECA(ids[i] >= 0 && ids[i] < (int)vocab_size(&v));
+    CHECA(ids[0] == 3);  /* primeiro gerado: "b" */
+
+    /* Geração com contexto vazio ou limite inválido falha. */
+    CHECA(ar_generate(&net, &v, prompt, 0, 6, ids) == -1);
+    CHECA(ar_generate(&net, &v, prompt, 1, 0, ids) == -1);
+    CHECA(ar_generate(NULL, &v, prompt, 1, 6, ids) == -1);
+
+    /* Treino de texto vazio falha. */
+    CHECA(ar_train_text(&net, &v, "", 10) < 0.0);
+    CHECA(ar_train_text(NULL, &v, "a b", 10) < 0.0);
+
+    /* Salvar/carregar preserva os pesos: mesmas probabilidades. */
+    const char *tmp = "/tmp/abr_teste_v030.bin";
+    CHECA(ar_save(&net, &v, tmp) == 0);
+    AutoregressiveNet net3;
+    Vocabulary v3;
+    ar_init(&net3, 0, 0, 0);
+    vocab_init(&v3, 0);
+    CHECA(ar_load(&net3, &v3, tmp) == 0);
+    CHECA(vocab_size(&v3) == vocab_size(&v));
+    CHECA(strcmp(vocab_word(&v3, 2), "a") == 0);
+    CHECA(net3.context == net.context);
+    CHECA(net3.dim == net.dim);
+    CHECA(net3.epochs == net.epochs);
+    float probs3[64];
+    CHECA(ar_predict(&net3, &v3, ctx_a, 1, probs3) == 0);
+    CHECA(ar_predict(&net, &v, ctx_a, 1, probs) == 0);
+    int iguais = 1;
+    for (i = 0; i < 5; i++)
+        if (fabsf(probs[i] - probs3[i]) > 1e-5f)
+            iguais = 0;
+    CHECA(iguais);
+    /* Geração idêntica depois da carga. */
+    int ids3[32];
+    int g3 = ar_generate(&net3, &v3, prompt, 1, 6, ids3);
+    CHECA(g3 == gerados);
+    int mesmos = 1;
+    for (i = 0; i < gerados; i++)
+        if (ids[i] != ids3[i])
+            mesmos = 0;
+    CHECA(mesmos);
+
+    /* Carregar arquivo inexistente ou inválido falha. */
+    AutoregressiveNet net4;
+    Vocabulary v4;
+    ar_init(&net4, 0, 0, 0);
+    vocab_init(&v4, 0);
+    CHECA(ar_load(&net4, &v4, "/tmp/abr_nao_existe.bin") == -1);
+    FILE *f = fopen("/tmp/abr_lixo.bin", "wb");
+    if (f) {
+        fwrite("LIXO", 1, 4, f);
+        fclose(f);
+    }
+    CHECA(ar_load(&net4, &v4, "/tmp/abr_lixo.bin") == -1);
+    CHECA(ar_save(&net, &v, "/tmp/caminho/inexistente/x.bin") == -1);
+
+    ar_free(&net);
+    ar_free(&net2);
+    ar_free(&net3);
+    ar_free(&net4);
+    vocab_free(&v);
+    vocab_free(&v2);
+    vocab_free(&v3);
+    vocab_free(&v4);
+}
+
+/* ---------------- Treinamento contínuo ---------------- */
+
+/* 1 se algum dos n ids é igual a id. */
+static int tem_id(const int *ids, int n, int id)
+{
+    int i;
+    for (i = 0; i < n; i++)
+        if (ids[i] == id)
+            return 1;
+    return 0;
+}
+
+static void teste_continuo(void)
+{
+    /* Hash FNV-1a: determinístico, e textos diferentes dão hashes
+     * diferentes (o hash vazio é a base do FNV). */
+    CHECA(cont_hash("abc", 3) == cont_hash("abc", 3));
+    CHECA(cont_hash("abc", 3) != cont_hash("abd", 3));
+    CHECA(cont_hash("o gato", 6) != cont_hash("o cão", 5));
+    CHECA(cont_hash("", 0) == 14695981039346656037ull);
+    CHECA(cont_hash(NULL, 0) == 0);
+
+    /* Registro de hashes no modelo. */
+    AutoregressiveNet net;
+    Vocabulary v;
+    ar_init(&net, 0, 0, 0);
+    vocab_init(&v, 0);
+    CHECA(net.n_text_hashes == 0);
+    CHECA(!ar_hash_has(&net, 12345ull));
+    CHECA(ar_hash_add(&net, 12345ull) == 0);
+    CHECA(ar_hash_has(&net, 12345ull));
+    CHECA(ar_hash_add(&net, 12345ull) == 1);  /* já estava: não duplica */
+    CHECA(net.n_text_hashes == 1);
+    CHECA(ar_hash_add(NULL, 1) == -1);
+    CHECA(!ar_hash_has(NULL, 1));
+
+    /* Codificação com <bos>...<fim> (mesma do treino inicial). */
+    size_t n_ids = 0;
+    int *ids = cont_encode_text(&net, &v, "o gato dorme", &n_ids);
+    CHECA(ids != NULL);
+    CHECA(n_ids == 5);  /* <bos> o gato dorme <fim> */
+    CHECA(ids[0] == AR_BOS_ID);
+    CHECA(ids[n_ids - 1] == AR_FIM_ID);
+    free(ids);
+    CHECA(cont_encode_text(&net, &v, "", &n_ids) == NULL);
+    CHECA(cont_encode_text(NULL, &v, "oi", &n_ids) == NULL);
+    ar_free(&net);
+    vocab_free(&v);
+
+    /* Treino em blocos com checkpoint: 25 épocas salvam o modelo
+     * depois das épocas 10, 20 e 25. */
+    AutoregressiveNet net2;
+    Vocabulary v2;
+    ar_init(&net2, 0, 0, 0);
+    vocab_init(&v2, 0);
+    const char *tmp_ckpt = "/tmp/abr_teste_ckpt.bin";
+    remove(tmp_ckpt);
+    size_t n2 = 0;
+    int *ids2 = cont_encode_text(&net2, &v2, "a b c a b c a b c", &n2);
+    CHECA(ids2 != NULL);
+    double perda = cont_train_ids_chunked(&net2, &v2, ids2, n2, 25, tmp_ckpt);
+    CHECA(perda > 0.0);
+    CHECA(net2.epochs == 25);
+    free(ids2);
+    /* O checkpoint existe e carrega: é o modelo da época 25. */
+    FILE *f = fopen(tmp_ckpt, "rb");
+    CHECA(f != NULL);
+    if (f)
+        fclose(f);
+    AutoregressiveNet net2b;
+    Vocabulary v2b;
+    ar_init(&net2b, 0, 0, 0);
+    vocab_init(&v2b, 0);
+    CHECA(ar_load(&net2b, &v2b, tmp_ckpt) == 0);
+    CHECA(net2b.epochs == 25);
+    CHECA(vocab_size(&v2b) == vocab_size(&v2));
+    CHECA(cont_train_ids_chunked(&net2, &v2, NULL, 0, 5, NULL) < 0.0);
+    CHECA(cont_train_ids_chunked(NULL, &v2, NULL, 1, 5, NULL) < 0.0);
+    ar_free(&net2);
+    ar_free(&net2b);
+    vocab_free(&v2);
+    vocab_free(&v2b);
+
+    /* Treino contínuo: texto A, depois texto B com replay de A. O
+     * modelo aprende B e continua gerando o padrão de A. As frases se
+     * repetem (como nos arquivos data/exemplo*.txt): com corpus muito
+     * pequeno o modelo mistura os ramos do mesmo prefixo. */
+    AutoregressiveNet net3;
+    Vocabulary v3;
+    ar_init(&net3, 0, 0, 0);
+    vocab_init(&v3, 0);
+    const char *textoA = "o gato dorme no sofá. o gato dorme no sofá. "
+                         "o gato brinca com a bola. o gato brinca com a bola.";
+    const char *textoB = "a lua brilha no céu. a lua brilha no céu. "
+                         "a lua é bonita de noite. a lua é bonita de noite.";
+    perda = cont_train_new_text(&net3, &v3, textoA, NULL, 100, NULL);
+    CHECA(perda > 0.0);
+    CHECA(perda < 1.0);
+    CHECA(net3.n_text_hashes == 1);
+    CHECA(ar_hash_has(&net3, cont_hash(textoA, strlen(textoA))));
+    /* Padrão de A aprendido: depois de "o gato" vem "dorme" ou
+     * "brinca" (as duas continuações existem no texto). */
+    int promptA[2];
+    promptA[0] = vocab_id(&v3, "o");
+    promptA[1] = vocab_id(&v3, "gato");
+    int out[16];
+    int g = ar_generate(&net3, &v3, promptA, 2, 4, out);
+    CHECA(g > 0);
+    CHECA(out[0] == vocab_id(&v3, "dorme") || out[0] == vocab_id(&v3, "brinca"));
+
+    /* Texto duplicado: o segundo treino do mesmo texto é recusado. */
+    CHECA(cont_train_new_text(&net3, &v3, textoA, NULL, 10, NULL) == CONT_DUPLICADO);
+    CHECA(net3.n_text_hashes == 1);  /* nada mudou */
+    CHECA(net3.epochs == 100);
+
+    /* Continua com B (com replay de A): aprende B e mantém A. */
+    perda = cont_train_new_text(&net3, &v3, textoB, textoA, 50, NULL);
+    CHECA(perda > 0.0);
+    CHECA(net3.n_text_hashes == 2);
+    CHECA(net3.epochs == 150);
+    /* Padrão novo aprendido: "a lua brilha" -> "no". */
+    int promptB3[3];
+    promptB3[0] = vocab_id(&v3, "a");
+    promptB3[1] = vocab_id(&v3, "lua");
+    promptB3[2] = vocab_id(&v3, "brilha");
+    g = ar_generate(&net3, &v3, promptB3, 3, 4, out);
+    CHECA(g > 0);
+    CHECA(out[0] == vocab_id(&v3, "no"));
+    /* Padrão antigo mantido: "o gato" -> "dorme" ou "brinca". */
+    g = ar_generate(&net3, &v3, promptA, 2, 4, out);
+    CHECA(g > 0);
+    CHECA(out[0] == vocab_id(&v3, "dorme") || out[0] == vocab_id(&v3, "brinca"));
+    /* Sem contaminação entre os temas: a geração de A não usa
+     * palavras só de B, e a de B não usa palavras só de A. */
+    int promptB[2];
+    promptB[0] = vocab_id(&v3, "a");
+    promptB[1] = vocab_id(&v3, "lua");
+    g = ar_generate(&net3, &v3, promptA, 2, 6, out);
+    CHECA(g > 0);
+    CHECA(!tem_id(out, g, vocab_id(&v3, "lua")));
+    CHECA(!tem_id(out, g, vocab_id(&v3, "brilha")));
+    CHECA(!tem_id(out, g, vocab_id(&v3, "céu")));
+    CHECA(!tem_id(out, g, vocab_id(&v3, "bonita")));
+    CHECA(!tem_id(out, g, vocab_id(&v3, "noite")));
+    g = ar_generate(&net3, &v3, promptB, 2, 6, out);
+    CHECA(g > 0);
+    CHECA(!tem_id(out, g, vocab_id(&v3, "gato")));
+    CHECA(!tem_id(out, g, vocab_id(&v3, "dorme")));
+    CHECA(!tem_id(out, g, vocab_id(&v3, "sofá")));
+    CHECA(!tem_id(out, g, vocab_id(&v3, "brinca")));
+    CHECA(!tem_id(out, g, vocab_id(&v3, "bola")));
+
+    /* Retomada: treinar o mesmo texto A de novo é permitido (é o
+     * mesmo treino continuando) e usa a lr original, sem reduzir. */
+    double perda_antes = cont_resume_text(&net3, &v3, textoA, 10, NULL);
+    CHECA(perda_antes > 0.0);
+    CHECA(net3.epochs == 160);
+    CHECA(net3.n_text_hashes == 2);  /* hash já estava: não duplica */
+    CHECA(cont_resume_text(&net3, &v3, "", 10, NULL) < 0.0);
+    CHECA(cont_train_new_text(NULL, &v3, textoB, NULL, 10, NULL) < 0.0);
+    CHECA(cont_train_new_text(&net3, &v3, "", NULL, 10, NULL) < 0.0);
+    ar_free(&net3);
+    vocab_free(&v3);
+
+    /* Formato v1 antigo ainda carrega (sem registro de textos). */
+    const char *tmp_v1 = "/tmp/abr_teste_v1.bin";
+    f = fopen(tmp_v1, "wb");
+    CHECA(f != NULL);
+    if (f) {
+        uint32_t u32;
+        uint64_t u64 = 0;
+        float f32 = 0.1f;
+        fwrite("ABRW", 1, 4, f);
+        u32 = 1; fwrite(&u32, 4, 1, f);        /* versão 1 */
+        u32 = 4; fwrite(&u32, 4, 1, f);        /* K */
+        u32 = 16; fwrite(&u32, 4, 1, f);       /* D */
+        u32 = 3; fwrite(&u32, 4, 1, f);        /* V */
+        fwrite(&u64, 8, 1, f);                 /* tokens treinados */
+        fwrite(&u64, 8, 1, f);                 /* épocas */
+        fwrite(&f32, 4, 1, f);                 /* lr */
+        const char *palavras[3] = {"<bos>", "<fim>", "a"};
+        int wi;
+        for (wi = 0; wi < 3; wi++) {
+            u32 = (uint32_t)strlen(palavras[wi]);
+            fwrite(&u32, 4, 1, f);
+            fwrite(palavras[wi], 1, u32, f);
+        }
+        int k;
+        f32 = 0.0f;
+        for (k = 0; k < 3 * 16; k++)
+            fwrite(&f32, 4, 1, f);             /* embeddings */
+        for (k = 0; k < 3 * 16; k++)
+            fwrite(&f32, 4, 1, f);             /* pesos de saída */
+        for (k = 0; k < 3; k++)
+            fwrite(&f32, 4, 1, f);             /* viés */
+        fclose(f);
+    }
+    AutoregressiveNet net4;
+    Vocabulary v4;
+    ar_init(&net4, 0, 0, 0);
+    vocab_init(&v4, 0);
+    CHECA(ar_load(&net4, &v4, tmp_v1) == 0);
+    CHECA(vocab_size(&v4) == 3);
+    CHECA(strcmp(vocab_word(&v4, 2), "a") == 0);
+    CHECA(net4.n_text_hashes == 0);  /* v1 não tem registro */
+    float probs[8];
+    int ctx1[1] = {2};
+    CHECA(ar_predict(&net4, &v4, ctx1, 1, probs) == 0);
+    /* Salvar um modelo v1 carregado o regrava como v2. */
+    CHECA(ar_save(&net4, &v4, "/tmp/abr_teste_v1_resave.bin") == 0);
+    AutoregressiveNet net5;
+    Vocabulary v5;
+    ar_init(&net5, 0, 0, 0);
+    vocab_init(&v5, 0);
+    CHECA(ar_load(&net5, &v5, "/tmp/abr_teste_v1_resave.bin") == 0);
+    CHECA(vocab_size(&v5) == 3);
+    ar_free(&net4);
+    ar_free(&net5);
+    vocab_free(&v4);
+    vocab_free(&v5);
+}
+
+/* ---------------- Sistema de conhecimento ---------------- */
+
+/* Lê um arquivo inteiro (para comparar dois arquivos byte a byte).
+ * Retorna o buffer alocado ou NULL. */
+static char *ler_texto_teste(const char *path, long *out_len)
+{
+    FILE *f = fopen(path, "rb");
+    char *buf;
+    long len;
+    size_t lido;
+    if (!f)
+        return NULL;
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return NULL;
+    }
+    len = ftell(f);
+    if (len < 0) {
+        fclose(f);
+        return NULL;
+    }
+    rewind(f);
+    buf = (char *)malloc((size_t)len + 1);
+    if (!buf) {
+        fclose(f);
+        return NULL;
+    }
+    lido = fread(buf, 1, (size_t)len, f);
+    fclose(f);
+    if ((long)lido != len) {
+        free(buf);
+        return NULL;
+    }
+    buf[len] = '\0';
+    if (out_len)
+        *out_len = len;
+    return buf;
+}
+
+static void teste_conhecimento(void)
+{
+    KnowledgeBase kb, kb2;
+    const Concept *c;
+    const Concept *hits[16];
+    size_t n;
+    int rc;
+
+    /* Parser: bloco completo do plano §6. */
+    kb_init(&kb);
+    rc = kb_parse(&kb,
+        "[CONCEITO]\n"
+        "Nome: Terra\n"
+        "Categoria: Planeta\n"
+        "Definição: A Terra é um planeta do Sistema Solar.\n"
+        "Propriedades: Água, atmosfera e solo.\n"
+        "Relações: Sol, Lua, vida e água.\n"
+        "[/CONCEITO]\n");
+    CHECA(rc == 1);
+    CHECA(kb_count(&kb) == 1);
+    c = kb_find(&kb, "Terra");
+    CHECA(c != NULL);
+    CHECA(strcmp(c->name, "Terra") == 0);
+    CHECA(c->category && strcmp(c->category, "Planeta") == 0);
+    CHECA(c->definition && strcmp(c->definition, "A Terra é um planeta do Sistema Solar.") == 0);
+    CHECA(c->n_properties == 3);
+    CHECA(strcmp(c->properties[0], "Água") == 0);
+    CHECA(strcmp(c->properties[2], "solo") == 0);
+    CHECA(c->n_relations == 4);
+    CHECA(strcmp(c->relations[0], "Sol") == 0);
+    CHECA(strcmp(c->relations[3], "água") == 0);
+
+    /* Busca pelo nome sem diferenciar maiúsculas/minúsculas e acentos. */
+    CHECA(kb_find(&kb, "terra") == c);
+    CHECA(kb_find(&kb, "TERRA") == c);
+    CHECA(kb_find(&kb, "Marte") == NULL);
+
+    /* Campos ausentes: só o Nome é obrigatório. */
+    rc = kb_parse(&kb,
+        "[CONCEITO]\n"
+        "Nome: Sol\n"
+        "[/CONCEITO]\n");
+    CHECA(rc == 1);
+    CHECA(kb_count(&kb) == 2);
+    c = kb_find(&kb, "Sol");
+    CHECA(c != NULL);
+    CHECA(c->category == NULL);
+    CHECA(c->definition == NULL);
+    CHECA(c->n_properties == 0);
+    CHECA(c->n_relations == 0);
+
+    /* Tolerância a espaços, linhas em branco, campo em minúsculas e
+     * texto fora dos blocos. */
+    rc = kb_parse(&kb,
+        "isto aqui fora do bloco é ignorado\n"
+        "\n"
+        "[CONCEITO]\n"
+        "  Nome:   Lua  \n"
+        "  categoria : Satélite\n"
+        "Definição:A Lua é um satélite natural da Terra.\n"
+        "Propriedades: Fases , marés e noite.\n"
+        "[/CONCEITO]\n");
+    CHECA(rc == 1);
+    CHECA(kb_count(&kb) == 3);
+    c = kb_find(&kb, "Lua");
+    CHECA(c != NULL);
+    CHECA(c->category && strcmp(c->category, "Satélite") == 0);
+    CHECA(c->definition && strcmp(c->definition, "A Lua é um satélite natural da Terra.") == 0);
+    CHECA(c->n_properties == 3);
+    CHECA(strcmp(c->properties[1], "marés") == 0);
+
+    /* Bloco sem Nome é ignorado; fim de arquivo sem [/CONCEITO]
+     * ainda aproveita o bloco se tem Nome. */
+    rc = kb_parse(&kb,
+        "[CONCEITO]\n"
+        "Categoria: Planeta\n"
+        "[/CONCEITO]\n"
+        "[CONCEITO]\n"
+        "Nome: Café\n"
+        "Definição: O café é uma bebida forte e quente.\n");
+    CHECA(rc == 1);
+    CHECA(kb_count(&kb) == 4);
+    CHECA(kb_find(&kb, "Café") != NULL);
+
+    /* Atualização sem duplicar: reler o mesmo nome atualiza. */
+    rc = kb_parse(&kb,
+        "[CONCEITO]\n"
+        "Nome: Terra\n"
+        "Definição: A Terra é o terceiro planeta do Sol.\n"
+        "[/CONCEITO]\n");
+    CHECA(rc == 1);
+    CHECA(kb_count(&kb) == 4);
+    c = kb_find(&kb, "Terra");
+    CHECA(c->definition && strcmp(c->definition, "A Terra é o terceiro planeta do Sol.") == 0);
+    CHECA(c->category && strcmp(c->category, "Planeta") == 0);  /* o resto fica */
+    CHECA(c->n_properties == 3);
+
+    /* Relações: adicionar, duplicata, origem inexistente. */
+    CHECA(kb_add_relation(&kb, "Terra", "Sol") == 1);   /* já existia */
+    CHECA(kb_add_relation(&kb, "Sol", "Terra") == 0);
+    CHECA(kb_add_relation(&kb, "Sol", "Terra") == 1);
+    CHECA(kb_add_relation(&kb, "Marte", "Terra") == -1);
+    CHECA(kb_add_relation(&kb, "Sol", "") == -1);
+
+    /* Relações diretas (só as que existem na base) e reversas. */
+    n = kb_related(&kb, "Terra", hits, 16);
+    CHECA(n == 2);  /* Sol e Lua existem; vida e água não */
+    CHECA(hits[0] == kb_find(&kb, "Sol"));
+    CHECA(hits[1] == kb_find(&kb, "Lua"));
+    n = kb_related_to(&kb, "Terra", hits, 16);
+    CHECA(n == 1);  /* só o Sol relaciona a Terra */
+    CHECA(hits[0] == kb_find(&kb, "Sol"));
+    n = kb_related_to(&kb, "Café", hits, 16);
+    CHECA(n == 0);
+
+    /* Busca por palavra: nome, definição e propriedades. */
+    n = kb_search(&kb, "terra", hits, 16);
+    CHECA(n == 2);  /* Terra (nome) e Lua (definição menciona a Terra) */
+    n = kb_search(&kb, "TERRA", hits, 16);
+    CHECA(n == 2);
+    n = kb_search(&kb, "atmosfera", hits, 16);
+    CHECA(n == 1);
+    CHECA(hits[0] == kb_find(&kb, "Terra"));
+    n = kb_search(&kb, "xyz", hits, 16);
+    CHECA(n == 0);
+
+    /* Persistência: salvar, carregar e salvar de novo dá o mesmo
+     * texto, byte a byte (ida e volta exata). */
+    CHECA(kb_save(&kb, "/tmp/abr_teste_conceitos.txt") == 0);
+    kb_init(&kb2);
+    rc = kb_load(&kb2, "/tmp/abr_teste_conceitos.txt");
+    CHECA(rc == 4);
+    CHECA(kb_count(&kb2) == 4);
+    c = kb_find(&kb2, "Terra");
+    CHECA(c != NULL);
+    CHECA(c->definition && strcmp(c->definition, "A Terra é o terceiro planeta do Sol.") == 0);
+    CHECA(c->n_properties == 3);
+    CHECA(c->n_relations == 4);
+    CHECA(kb_save(&kb2, "/tmp/abr_teste_conceitos2.txt") == 0);
+    {
+        long l1 = 0, l2 = 0;
+        char *t1 = ler_texto_teste("/tmp/abr_teste_conceitos.txt", &l1);
+        char *t2 = ler_texto_teste("/tmp/abr_teste_conceitos2.txt", &l2);
+        CHECA(t1 != NULL && t2 != NULL);
+        CHECA(l1 == l2);
+        CHECA(t1 && t2 && strcmp(t1, t2) == 0);
+        free(t1);
+        free(t2);
+    }
+    kb_free(&kb2);
+
+    /* Frases de treino: definição, categoria, propriedades e
+     * relações, uma por linha. */
+    {
+        char *texto;
+        /* Terra: definição + categoria + propriedades + relações = 4;
+         * Sol: relações = 1; Lua: categoria + definição + propriedades = 3;
+         * Café: definição = 1. Total: 9. */
+        CHECA(kb_training_sentence_count(&kb) == 9);
+        texto = kb_training_text(&kb);
+        CHECA(texto != NULL);
+        CHECA(strstr(texto, "A Terra é o terceiro planeta do Sol.") != NULL);
+        CHECA(strstr(texto, "A categoria de Terra é Planeta.") != NULL);
+        CHECA(strstr(texto, "Terra tem Água, atmosfera e solo.") != NULL);
+        CHECA(strstr(texto, "Terra se relaciona com Sol, Lua, vida e água.") != NULL);
+        CHECA(strstr(texto, "Sol se relaciona com Terra.") != NULL);
+        CHECA(strstr(texto, "Lua tem Fases, marés e noite.") != NULL);
+        CHECA(strstr(texto, "O café é uma bebida forte e quente.") != NULL);
+        free(texto);
+    }
+
+    /* kb_parse com CRLF. */
+    kb_init(&kb2);
+    rc = kb_parse(&kb2,
+        "[CONCEITO]\r\n"
+        "Nome: Rio\r\n"
+        "Definição: O rio corre para o mar.\r\n"
+        "[/CONCEITO]\r\n");
+    CHECA(rc == 1);
+    c = kb_find(&kb2, "Rio");
+    CHECA(c != NULL);
+    CHECA(c->definition && strcmp(c->definition, "O rio corre para o mar.") == 0);
+    kb_free(&kb2);
+
+    kb_free(&kb);
+}
+
+/* ---------------- Memória ---------------- */
+
+static void teste_memoria(void)
+{
+    Memory m, m2;
+    KnowledgeBase kb;
+    const MemItem *achados[8];
+    const MemAssoc *assoc[8];
+    size_t n;
+    int i, rc;
+
+    mem_init(&m);
+    CHECA(m.tick == 0);
+    CHECA(mem_count(&m, MEM_SENSORIAL) == 0);
+    CHECA(mem_count(&m, MEM_CURTO_PRAZO) == 0);
+    CHECA(mem_count(&m, MEM_LONGO_PRAZO) == 0);
+    CHECA(mem_count(&m, MEM_ASSOCIATIVA) == 0);
+    CHECA(mem_count(&m, MEM_EPISODICA) == 0);
+    CHECA(mem_count(&m, MEM_CONTEXTUAL) == 0);
+    CHECA(mem_context(&m) == NULL);
+    CHECA(mem_stimulus(&m, NULL) == -1);
+    CHECA(mem_stimulus(&m, "") == -1);
+    CHECA(mem_stimulus(&m, "   ") == -1);
+    CHECA(mem_remember(&m, NULL) == -1);
+    CHECA(mem_episode(&m, "") == -1);
+
+    /* Sensorial: registra, expira por TTL (5 ticks). */
+    CHECA(mem_stimulus(&m, "o gato dorme") == 0);
+    CHECA(mem_stimulus(&m, "o café é forte") == 0);
+    CHECA(mem_count(&m, MEM_SENSORIAL) == 2);
+    CHECA(mem_get(&m, MEM_SENSORIAL, 0) != NULL);
+    CHECA(strcmp(mem_get(&m, MEM_SENSORIAL, 0)->text, "o gato dorme") == 0);
+    CHECA(mem_get(&m, MEM_SENSORIAL, 2) == NULL);
+    for (i = 0; i < 5; i++)
+        mem_tick(&m);
+    CHECA(m.tick == 5);
+    CHECA(mem_count(&m, MEM_SENSORIAL) == 2); /* 5 - 0 = 5, ainda não expirou */
+    mem_tick(&m);
+    CHECA(mem_count(&m, MEM_SENSORIAL) == 0); /* 6 - 0 = 6 > 5, expirou */
+
+    /* Sensorial cheio (8): o mais antigo sai. */
+    mem_init(&m);
+    for (i = 0; i < 10; i++) {
+        char buf[32];
+        snprintf(buf, sizeof(buf), "estímulo %d", i);
+        CHECA(mem_stimulus(&m, buf) == 0);
+    }
+    CHECA(mem_count(&m, MEM_SENSORIAL) == 8);
+    CHECA(strcmp(mem_get(&m, MEM_SENSORIAL, 0)->text, "estímulo 2") == 0);
+    CHECA(strcmp(mem_get(&m, MEM_SENSORIAL, 7)->text, "estímulo 9") == 0);
+
+    /* Curto prazo: texto igual conta como uso, não duplica. */
+    mem_init(&m);
+    CHECA(mem_remember(&m, "o gato dorme no sofá") == 0);
+    CHECA(mem_remember(&m, "o gato dorme no sofá") == 0);
+    CHECA(mem_count(&m, MEM_CURTO_PRAZO) == 1);
+    CHECA(mem_get(&m, MEM_CURTO_PRAZO, 0)->uses == 2);
+    /* Sem diferenciar maiúsculas/minúsculas: mesmo item. */
+    CHECA(mem_remember(&m, "O GATO DORME NO SOFÁ") == 0);
+    CHECA(mem_count(&m, MEM_CURTO_PRAZO) == 1);
+    CHECA(mem_get(&m, MEM_CURTO_PRAZO, 0)->uses == 3);
+    /* Curto prazo cheio (16): o mais antigo sai. */
+    for (i = 0; i < 17; i++) {
+        char buf[32];
+        snprintf(buf, sizeof(buf), "fato %d", i);
+        CHECA(mem_remember(&m, buf) == 0);
+    }
+    CHECA(mem_count(&m, MEM_CURTO_PRAZO) == 16);
+    CHECA(strcmp(mem_get(&m, MEM_CURTO_PRAZO, 0)->text, "fato 1") == 0);
+
+    /* Lembrar: busca sem diferenciar maiúsculas e fortalece (+1 uso). */
+    mem_init(&m);
+    mem_remember(&m, "o gato dorme no sofá");
+    mem_remember(&m, "o café é forte");
+    mem_remember(&m, "o gato brinca com a bola");
+    n = mem_recall(&m, "GATO", achados, 8);
+    CHECA(n == 2);
+    CHECA(strcmp(achados[0]->text, "o gato dorme no sofá") == 0);
+    CHECA(achados[0]->uses == 2); /* 1 do registro + 1 do lembrar */
+    CHECA(achados[1]->uses == 2);
+    n = mem_recall(&m, "banana", achados, 8);
+    CHECA(n == 0);
+    n = mem_recall(&m, "", achados, 8);
+    CHECA(n == 0);
+    CHECA(mem_recall(&m, "gato", NULL, 8) == 0);
+    CHECA(mem_recall(&m, "gato", achados, 0) == 0);
+
+    /* Consolidação: 3 usos vão para o longo prazo; 1 uso não vai. */
+    mem_init(&m);
+    mem_remember(&m, "o gato dorme no sofá");
+    mem_remember(&m, "o gato dorme no sofá");
+    mem_remember(&m, "o gato dorme no sofá");
+    mem_remember(&m, "o café é forte");
+    CHECA(mem_consolidate(&m) == 1);
+    CHECA(mem_count(&m, MEM_LONGO_PRAZO) == 1);
+    CHECA(strcmp(mem_get(&m, MEM_LONGO_PRAZO, 0)->text,
+                 "o gato dorme no sofá") == 0);
+    CHECA(mem_get(&m, MEM_LONGO_PRAZO, 0)->uses == 3);
+    CHECA(mem_consolidate(&m) == 0); /* já estava lá, não conta de novo */
+    CHECA(mem_count(&m, MEM_LONGO_PRAZO) == 1);
+    /* Lembrar também acha no longo prazo. */
+    n = mem_recall(&m, "sofá", achados, 8);
+    CHECA(n == 2); /* curto prazo + longo prazo */
+    CHECA(mem_get(&m, MEM_LONGO_PRAZO, 0)->uses == 4);
+
+    /* Associações: dirigida, reforça, ordena por força. */
+    mem_init(&m);
+    CHECA(mem_associate(&m, "gato", "sofá") == 0);
+    CHECA(mem_associate(&m, "gato", "sofá") == 1);
+    CHECA(mem_associate(&m, "gato", "bola") == 0);
+    CHECA(mem_associate(&m, "gato", "bola") == 1);
+    CHECA(mem_associate(&m, "gato", "bola") == 1);
+    CHECA(mem_count(&m, MEM_ASSOCIATIVA) == 2);
+    CHECA(mem_assoc_get(&m, 0) != NULL);
+    CHECA(mem_assoc_get(&m, 2) == NULL);
+    n = mem_recall_assoc(&m, "gato", assoc, 8);
+    CHECA(n == 2);
+    CHECA(strcmp(assoc[0]->to, "bola") == 0); /* força 3, primeiro */
+    CHECA(strcmp(assoc[1]->to, "sofá") == 0); /* força 2, depois */
+    CHECA(assoc[0]->strength == 3.0);
+    /* Dirigida: B->A não existe. */
+    n = mem_recall_assoc(&m, "sofá", assoc, 8);
+    CHECA(n == 0);
+    /* Sem diferenciar maiúsculas na chave. */
+    n = mem_recall_assoc(&m, "GATO", assoc, 8);
+    CHECA(n == 2);
+    CHECA(mem_associate(&m, "", "x") == -1);
+    CHECA(mem_associate(&m, "x", NULL) == -1);
+
+    /* Episódios: em ordem, com tick. */
+    mem_init(&m);
+    mem_episode(&m, "o usuário perguntou sobre o gato");
+    mem_tick(&m);
+    mem_tick(&m);
+    mem_episode(&m, "o usuário disse tchau");
+    CHECA(mem_count(&m, MEM_EPISODICA) == 2);
+    CHECA(mem_episode_get(&m, 0)->tick == 0);
+    CHECA(strcmp(mem_episode_get(&m, 0)->text,
+                 "o usuário perguntou sobre o gato") == 0);
+    CHECA(mem_episode_get(&m, 1)->tick == 2);
+    CHECA(mem_episode_get(&m, 2) == NULL);
+
+    /* Contexto e troca de atividade. */
+    mem_init(&m);
+    CHECA(mem_set_context(&m, "conversando sobre o gato") == 0);
+    CHECA(mem_context(&m) != NULL);
+    CHECA(strcmp(mem_context(&m), "conversando sobre o gato") == 0);
+    CHECA(mem_count(&m, MEM_CONTEXTUAL) == 1);
+    mem_remember(&m, "fato temporário");
+    mem_remember(&m, "fato temporário");
+    mem_remember(&m, "fato temporário");
+    mem_consolidate(&m);
+    mem_episode(&m, "episódio que fica");
+    mem_associate(&m, "gato", "sofá");
+    mem_new_activity(&m);
+    CHECA(mem_count(&m, MEM_CURTO_PRAZO) == 0);
+    CHECA(mem_count(&m, MEM_SENSORIAL) == 0);
+    CHECA(mem_context(&m) == NULL);
+    CHECA(mem_count(&m, MEM_CONTEXTUAL) == 0);
+    CHECA(mem_count(&m, MEM_LONGO_PRAZO) == 1); /* durável fica */
+    CHECA(mem_count(&m, MEM_EPISODICA) == 1);
+    CHECA(mem_count(&m, MEM_ASSOCIATIVA) == 1);
+    CHECA(mem_set_context(&m, NULL) == 0);
+    CHECA(mem_context(&m) == NULL);
+
+    /* Importar a base de conhecimento para o longo prazo. */
+    mem_init(&m);
+    kb_init(&kb);
+    rc = kb_parse(&kb,
+        "[CONCEITO]\n"
+        "Nome: Terra\n"
+        "Categoria: Planeta\n"
+        "Definição: A Terra é um planeta do Sistema Solar.\n"
+        "Propriedades: Água, atmosfera e solo.\n"
+        "Relações: Sol, Lua.\n"
+        "[/CONCEITO]\n"
+        "[CONCEITO]\n"
+        "Nome: Sol\n"
+        "Definição: O Sol é uma estrela.\n"
+        "[/CONCEITO]\n");
+    CHECA(rc == 2);
+    CHECA(mem_import_kb(&m, &kb) == 2);
+    CHECA(mem_count(&m, MEM_LONGO_PRAZO) == 2);
+    CHECA(strcmp(mem_get(&m, MEM_LONGO_PRAZO, 0)->text,
+                 "Terra: A Terra é um planeta do Sistema Solar.") == 0);
+    CHECA(strcmp(mem_get(&m, MEM_LONGO_PRAZO, 1)->text,
+                 "Sol: O Sol é uma estrela.") == 0);
+    n = mem_recall_assoc(&m, "Terra", assoc, 8);
+    CHECA(n == 2);
+    CHECA(strcmp(assoc[0]->to, "Sol") == 0);
+    /* Importar de novo não duplica. */
+    CHECA(mem_import_kb(&m, &kb) == 2);
+    CHECA(mem_count(&m, MEM_LONGO_PRAZO) == 2);
+    CHECA(mem_count(&m, MEM_ASSOCIATIVA) == 2);
+    kb_free(&kb);
+
+    /* Persistência: salvar, carregar e salvar de novo é byte a byte
+     * igual; carregar arquivo inexistente ou sem cabeçalho falha. */
+    mem_init(&m);
+    mem_remember(&m, "o gato dorme no sofá");
+    mem_remember(&m, "o gato dorme no sofá");
+    mem_remember(&m, "o gato dorme no sofá");
+    mem_consolidate(&m);
+    mem_episode(&m, "primeiro episódio");
+    mem_tick(&m);
+    mem_episode(&m, "segundo episódio");
+    mem_associate(&m, "gato", "sofá");
+    mem_associate(&m, "gato", "sofá");
+    CHECA(mem_save(&m, "/tmp/abr_teste_memoria.txt") == 0);
+    mem_init(&m2);
+    CHECA(mem_load(&m2, "/tmp/abr_teste_memoria.txt") == 0);
+    CHECA(mem_count(&m2, MEM_LONGO_PRAZO) == 1);
+    CHECA(mem_count(&m2, MEM_EPISODICA) == 2);
+    CHECA(mem_count(&m2, MEM_ASSOCIATIVA) == 1);
+    CHECA(mem_count(&m2, MEM_CURTO_PRAZO) == 0); /* transitório não persiste */
+    CHECA(mem_count(&m2, MEM_SENSORIAL) == 0);
+    CHECA(strcmp(mem_get(&m2, MEM_LONGO_PRAZO, 0)->text,
+                 "o gato dorme no sofá") == 0);
+    CHECA(mem_get(&m2, MEM_LONGO_PRAZO, 0)->uses == 3);
+    CHECA(mem_episode_get(&m2, 0)->tick == 0);
+    CHECA(mem_episode_get(&m2, 1)->tick == 1);
+    CHECA(strcmp(mem_episode_get(&m2, 1)->text, "segundo episódio") == 0);
+    CHECA(mem_assoc_get(&m2, 0)->strength == 2.0);
+    CHECA(mem_save(&m2, "/tmp/abr_teste_memoria2.txt") == 0);
+    {
+        long l1 = 0, l2 = 0;
+        char *t1 = ler_texto_teste("/tmp/abr_teste_memoria.txt", &l1);
+        char *t2 = ler_texto_teste("/tmp/abr_teste_memoria2.txt", &l2);
+        CHECA(t1 != NULL && t2 != NULL);
+        CHECA(l1 == l2);
+        CHECA(t1 && t2 && strcmp(t1, t2) == 0);
+        free(t1);
+        free(t2);
+    }
+    mem_free(&m2);
+    mem_init(&m2);
+    CHECA(mem_load(&m2, "/tmp/abr_teste_inexistente.txt") == -1);
+    mem_free(&m2);
+    {
+        FILE *f = fopen("/tmp/abr_teste_memoria_ruim.txt", "w");
+        fputs("sem cabecalho\n[LONGO]\nx | 1\n", f);
+        fclose(f);
+    }
+    mem_init(&m2);
+    CHECA(mem_load(&m2, "/tmp/abr_teste_memoria_ruim.txt") == -1);
+    mem_free(&m2);
+
+    mem_free(&m);
+}
+
+/* ---------------- Motor cognitivo ---------------- */
+
+/* 1 se algum pensamento da resposta é do tipo `kind` e contém
+ * `trecho` no texto. */
+static int tem_pensamento(const CogAnswer *a, CogThoughtKind kind,
+                          const char *trecho)
+{
+    size_t i;
+    for (i = 0; i < a->n_thoughts; i++) {
+        if (a->thoughts[i].kind == kind &&
+            strstr(a->thoughts[i].text, trecho) != NULL)
+            return 1;
+    }
+    return 0;
+}
+
+/* 1 se algum pensamento da resposta (de qualquer tipo) contém
+ * `trecho` no texto. */
+static int tem_pensamento_qualquer(const CogAnswer *a, const char *trecho)
+{
+    size_t i;
+    for (i = 0; i < a->n_thoughts; i++) {
+        if (strstr(a->thoughts[i].text, trecho) != NULL)
+            return 1;
+    }
+    return 0;
+}
+
+static void teste_cognicao(void)
+{
+    static const char *texto_kb =
+        "[CONCEITO]\n"
+        "Nome: Terra\n"
+        "Categoria: Planeta\n"
+        "Definição: A Terra é um planeta do Sistema Solar.\n"
+        "Propriedades: Água, atmosfera e solo.\n"
+        "Relações: Sol, Lua, vida e água.\n"
+        "[/CONCEITO]\n"
+        "\n"
+        "[CONCEITO]\n"
+        "Nome: Sol\n"
+        "Categoria: Estrela\n"
+        "Definição: O Sol é uma estrela no centro do Sistema Solar.\n"
+        "Propriedades: Luz, calor e energia.\n"
+        "Relações: Terra, Lua.\n"
+        "[/CONCEITO]\n"
+        "\n"
+        "[CONCEITO]\n"
+        "Nome: Lua\n"
+        "Categoria: Satélite\n"
+        "Definição: A Lua é um satélite natural da Terra.\n"
+        "Propriedades: Fases, marés e noite.\n"
+        "Relações: Terra, Sol.\n"
+        "[/CONCEITO]\n"
+        "\n"
+        "[CONCEITO]\n"
+        "Nome: Gato\n"
+        "Categoria: Animal\n"
+        "Definição: O gato é um animal doméstico que dorme no sofá.\n"
+        "Propriedades: Pelo, bigode e rabo.\n"
+        "Relações: Sofá, casa, senhor.\n"
+        "[/CONCEITO]\n"
+        "\n"
+        "[CONCEITO]\n"
+        "Nome: Café\n"
+        "Categoria: Bebida\n"
+        "Definição: O café é uma bebida forte e quente.\n"
+        "Propriedades: Cafeína, aroma e sabor.\n"
+        "Relações: Senhor, manhã.\n"
+        "[/CONCEITO]\n";
+    KnowledgeBase kb;
+    CogEngine eng;
+    CogAnswer ans;
+    char alvo[128];
+
+    kb_init(&kb);
+    CHECA(kb_parse(&kb, texto_kb) == 5);
+    CHECA(cog_init(&eng, &kb, NULL, NULL, NULL) == 0);
+    CHECA(cog_init(NULL, &kb, NULL, NULL, NULL) == -1);
+    CHECA(cog_init(&eng, NULL, NULL, NULL, NULL) == -1);
+
+    /* Interpretação da pergunta: tipo + alvo. */
+    CHECA(cog_parse_question("o que é a Terra?", alvo, sizeof(alvo)) == COG_O_QUE);
+    CHECA(strcmp(alvo, "Terra") == 0);
+    CHECA(cog_parse_question("quem é o gato?", alvo, sizeof(alvo)) == COG_QUEM);
+    CHECA(strcmp(alvo, "gato") == 0);
+    CHECA(cog_parse_question("onde está a Lua?", alvo, sizeof(alvo)) == COG_ONDE);
+    CHECA(strcmp(alvo, "Lua") == 0);
+    CHECA(cog_parse_question("como funciona o ABR?", alvo, sizeof(alvo)) == COG_COMO);
+    CHECA(cog_parse_question("por que a Terra tem água?", alvo, sizeof(alvo)) == COG_PORQUE);
+    CHECA(strstr(alvo, "Terra") != NULL);
+    CHECA(cog_parse_question("qual é a categoria da Terra?", alvo, sizeof(alvo)) == COG_O_QUE);
+    CHECA(cog_parse_question("o que é?", alvo, sizeof(alvo)) == COG_O_QUE);
+    CHECA(alvo[0] == '\0');
+    CHECA(cog_parse_question("", alvo, sizeof(alvo)) == COG_OUTRO);
+    CHECA(strcmp(cog_type_name(COG_O_QUE), "o que é") == 0);
+    CHECA(strcmp(cog_type_name(COG_PORQUE), "por que") == 0);
+    CHECA(strcmp(cog_thought_kind_name(COG_PENS_FATO), "fato") == 0);
+    CHECA(strcmp(cog_thought_kind_name(COG_PENS_INFERENCIA), "inferência") == 0);
+
+    /* Pergunta com conceito: o fluxo completo. */
+    CHECA(cog_ask(&eng, "o que é a Terra?", &ans) == 0);
+    CHECA(ans.type == COG_O_QUE);
+    CHECA(ans.found == 1);
+    CHECA(ans.concept != NULL && strcmp(ans.concept->name, "Terra") == 0);
+    CHECA(ans.confidence == 1.0);
+    CHECA(strstr(ans.answer, "planeta do Sistema Solar") != NULL);
+    CHECA(strstr(ans.answer, "Terra tem") != NULL);
+    CHECA(strstr(ans.answer, "se relaciona com") != NULL);
+    CHECA(tem_pensamento(&ans, COG_PENS_FATO, "definição: A Terra é um planeta"));
+    CHECA(tem_pensamento(&ans, COG_PENS_FATO, "propriedades:"));
+    CHECA(tem_pensamento(&ans, COG_PENS_ASSOCIACAO, "relações:"));
+    CHECA(tem_pensamento(&ans, COG_PENS_ASSOCIACAO, "Sol também se relaciona"));
+    /* R1: Terra relaciona Sol, Sol tem Luz -> inferência. */
+    CHECA(tem_pensamento(&ans, COG_PENS_INFERENCIA, "Luz (por meio de Sol)"));
+    /* R5: a definição da Lua menciona a Terra. */
+    CHECA(tem_pensamento(&ans, COG_PENS_INFERENCIA, "Lua menciona Terra"));
+    /* A inferência vai marcada na resposta, não como fato. */
+    CHECA(strstr(ans.answer, "Possível inferência:") != NULL);
+    CHECA(strstr(ans.answer, "não um fato") != NULL);
+
+    /* Outras perguntas sobre a mesma base. */
+    CHECA(cog_ask(&eng, "o que é o Sol?", &ans) == 0);
+    CHECA(ans.found == 1);
+    CHECA(strstr(ans.answer, "estrela no centro do Sistema Solar") != NULL);
+    CHECA(cog_ask(&eng, "onde está a Lua?", &ans) == 0);
+    CHECA(ans.type == COG_ONDE);
+    CHECA(strstr(ans.answer, "satélite natural da Terra") != NULL);
+    CHECA(cog_ask(&eng, "quem é o gato?", &ans) == 0);
+    CHECA(ans.type == COG_QUEM);
+    CHECA(strstr(ans.answer, "animal doméstico") != NULL);
+    CHECA(cog_ask(&eng, "por que a Terra tem água?", &ans) == 0);
+    CHECA(ans.type == COG_PORQUE);
+    CHECA(ans.found == 1);
+    CHECA(strstr(ans.answer, "planeta do Sistema Solar") != NULL);
+
+    /* Sem conceito: resposta honesta de "não sei", mas com quem se
+     * relaciona com o alvo (Gato e Café relacionam "senhor"). */
+    CHECA(cog_ask(&eng, "o que é o senhor?", &ans) == 0);
+    CHECA(ans.found == 0);
+    CHECA(ans.confidence == 0.3);
+    CHECA(strstr(ans.answer, "Não encontrei") != NULL);
+    CHECA(strstr(ans.answer, "Gato") != NULL);
+    CHECA(strstr(ans.answer, "Café") != NULL);
+    CHECA(cog_ask(&eng, "como vai?", &ans) == 0);
+    CHECA(ans.found == 0);
+    CHECA(ans.confidence == 0.0);
+    CHECA(strstr(ans.answer, "Não encontrei") != NULL);
+    CHECA(cog_ask(NULL, "o que é a Terra?", &ans) == -1);
+    CHECA(cog_ask(&eng, NULL, &ans) == -1);
+
+    /* Associação transitiva (profundidade 2): Alfa -> Beta -> Gama. */
+    {
+        static const char *texto_cadeia =
+            "[CONCEITO]\n"
+            "Nome: Alfa\n"
+            "Categoria: Teste\n"
+            "Definição: Alfa é o começo.\n"
+            "Relações: Beta.\n"
+            "[/CONCEITO]\n"
+            "\n"
+            "[CONCEITO]\n"
+            "Nome: Beta\n"
+            "Categoria: Teste\n"
+            "Definição: Beta é o meio.\n"
+            "Relações: Gama.\n"
+            "[/CONCEITO]\n"
+            "\n"
+            "[CONCEITO]\n"
+            "Nome: Gama\n"
+            "Categoria: Teste\n"
+            "Definição: Gama é o fim.\n"
+            "[/CONCEITO]\n";
+        KnowledgeBase kb2;
+        CogEngine eng2;
+        kb_init(&kb2);
+        CHECA(kb_parse(&kb2, texto_cadeia) == 3);
+        CHECA(cog_init(&eng2, &kb2, NULL, NULL, NULL) == 0);
+        CHECA(cog_ask(&eng2, "o que é Alfa?", &ans) == 0);
+        CHECA(ans.found == 1);
+        CHECA(tem_pensamento(&ans, COG_PENS_ASSOCIACAO, "Gama"));
+        CHECA(tem_pensamento_qualquer(&ans, "associação indireta"));
+        kb_free(&kb2);
+    }
+
+    /* Memória: a pergunta vira estímulo e episódio, e a definição
+     * lembrada fica recuperável na pergunta seguinte. */
+    {
+        Memory m;
+        const MemItem *hits[8];
+        CogEngine eng3;
+        mem_init(&m);
+        CHECA(cog_init(&eng3, &kb, &m, NULL, NULL) == 0);
+        CHECA(cog_ask(&eng3, "o que é a Terra?", &ans) == 0);
+        CHECA(mem_count(&m, MEM_EPISODICA) == 1);
+        CHECA(mem_recall(&m, "terra", hits, 8) >= 1);
+        CHECA(cog_ask(&eng3, "o que é a Terra?", &ans) == 0);
+        CHECA(tem_pensamento(&ans, COG_PENS_MEMORIA, "memória:"));
+        CHECA(mem_count(&m, MEM_EPISODICA) == 2);
+        mem_free(&m);
+    }
+
+    /* Sugestão do modelo: rede treinada com a definição da Terra
+     * sugere a continuação dela. */
+    {
+        AutoregressiveNet net;
+        Vocabulary v;
+        CogEngine eng4;
+        CHECA(ar_init(&net, 0, 0, 0) == 0);
+        CHECA(vocab_init(&v, 0) == 0);
+        CHECA(ar_train_text(&net, &v,
+              "a terra é um planeta do sistema solar . "
+              "a terra é um planeta do sistema solar .", 100) >= 0.0);
+        CHECA(cog_init(&eng4, &kb, NULL, &net, &v) == 0);
+        CHECA(cog_ask(&eng4, "o que é a Terra?", &ans) == 0);
+        CHECA(tem_pensamento(&ans, COG_PENS_MODELO, "o modelo sugere"));
+        {
+            size_t i;
+            int achou = 0;
+            for (i = 0; i < ans.n_thoughts; i++) {
+                if (ans.thoughts[i].kind == COG_PENS_MODELO &&
+                    ans.thoughts[i].confidence > 0.0 &&
+                    ans.thoughts[i].confidence <= 1.0)
+                    achou = 1;
+            }
+            CHECA(achou == 1);
+        }
+        ar_free(&net);
+        vocab_free(&v);
+    }
+
+    kb_free(&kb);
+}
+
+static void teste_geracao(void)
+{
+    AutoregressiveNet net;
+    Vocabulary v;
+    int prompt[64], out[32];
+    GenStep steps[32];
+    size_t n_steps = 0, i;
+    int n_prompt, n_ger;
+    double perda;
+
+    /* Treina um diálogo pequeno em memória (3 trocas de cada). */
+    CHECA(ar_init(&net, 0, 0, 0) == 0);
+    vocab_init(&v, 0);
+    perda = ar_train_text(&net, &v,
+        "Senhor: oi. ABR: oi, Senhor. Senhor: tchau. ABR: tchau, Senhor. "
+        "Senhor: oi. ABR: oi, Senhor. Senhor: tchau. ABR: tchau, Senhor. "
+        "Senhor: oi. ABR: oi, Senhor. Senhor: tchau. ABR: tchau, Senhor.",
+        100);
+    CHECA(perda > 0.0);
+
+    /* gen_encode_prompt: só palavras do vocabulário; palavra nova
+     * é ignorada e NÃO entra no vocabulário. */
+    {
+        size_t antes = vocab_size(&v);
+        n_prompt = gen_encode_prompt(&v, "Senhor: oi abacaxi ABR:",
+                                     prompt, 64);
+        CHECA(n_prompt == 5);  /* senhor : oi abr : (abacaxi fora) */
+        CHECA(prompt[0] == vocab_id(&v, "senhor"));
+        CHECA(prompt[1] == vocab_id(&v, ":"));
+        CHECA(prompt[2] == vocab_id(&v, "oi"));
+        CHECA(prompt[3] == vocab_id(&v, "abr"));
+        CHECA(prompt[4] == vocab_id(&v, ":"));
+        CHECA(vocab_size(&v) == antes);
+        CHECA(gen_encode_prompt(&v, "abacaxi banana", prompt, 64) == 0);
+        CHECA(gen_encode_prompt(NULL, "oi", prompt, 64) == -1);
+        CHECA(gen_encode_prompt(&v, NULL, prompt, 64) == -1);
+        CHECA(gen_encode_prompt(&v, "oi", NULL, 64) == -1);
+    }
+
+    /* gen_generate_top3: gera como a geração normal, mas com as
+     * candidatas de cada passo. */
+    n_prompt = gen_encode_prompt(&v, "Senhor: oi ABR:", prompt, 64);
+    CHECA(n_prompt == 5);
+    n_ger = gen_generate_top3(&net, &v, prompt, (size_t)n_prompt, 8,
+                              out, steps, 32, &n_steps);
+    CHECA(n_ger > 0);
+    CHECA(n_steps == (size_t)n_ger);
+    CHECA(out[0] == vocab_id(&v, "oi"));  /* depois de "ABR:" vem "oi" */
+    for (i = 0; i < n_steps; i++) {
+        CHECA(steps[i].n_cand >= 1 && steps[i].n_cand <= 3);
+        CHECA(strcmp(steps[i].chosen, steps[i].cand_word[0]) == 0);
+        CHECA(steps[i].prob_chosen > 0.0f);
+        CHECA(steps[i].prob_chosen <= 1.0f);
+        CHECA(steps[i].prob_chosen == steps[i].cand_prob[0]);
+        if (steps[i].n_cand >= 2)
+            CHECA(steps[i].cand_prob[0] >= steps[i].cand_prob[1]);
+        if (steps[i].n_cand >= 3)
+            CHECA(steps[i].cand_prob[1] >= steps[i].cand_prob[2]);
+    }
+    CHECA(gen_generate_top3(NULL, &v, prompt, 5, 8, out, steps, 32,
+                            &n_steps) == -1);
+    CHECA(gen_generate_top3(&net, &v, NULL, 5, 8, out, steps, 32,
+                            &n_steps) == -1);
+
+    /* gen_cut_sentence: corta na primeira frase completa, ou antes
+     * do próximo turno ("senhor :" / "abr :"). */
+    {
+        int ids1[] = { vocab_id(&v, "oi"), vocab_id(&v, ","),
+                       vocab_id(&v, "senhor"), vocab_id(&v, "."),
+                       vocab_id(&v, "senhor"), vocab_id(&v, ":"),
+                       vocab_id(&v, "tchau") };
+        int ids2[] = { vocab_id(&v, "oi"), vocab_id(&v, "senhor"),
+                       vocab_id(&v, ":"), vocab_id(&v, "tchau") };
+        int ids3[] = { vocab_id(&v, "oi"), vocab_id(&v, "tchau") };
+        CHECA(gen_cut_sentence(&v, ids1, 7) == 4);
+        CHECA(gen_cut_sentence(&v, ids2, 4) == 1);
+        CHECA(gen_cut_sentence(&v, ids3, 2) == 2);
+        CHECA(gen_cut_sentence(&v, NULL, 0) == 0);
+        CHECA(gen_cut_sentence(NULL, ids3, 2) == 0);
+    }
+
+    ar_free(&net);
+    vocab_free(&v);
+}
+
+static void teste_conversa(void)
+{
+    static const char *texto_kb =
+        "[CONCEITO]\n"
+        "Nome: Gato\n"
+        "Categoria: Animal\n"
+        "Definição: O gato é um animal doméstico que dorme no sofá.\n"
+        "Propriedades: Pelo, bigode e rabo.\n"
+        "Relações: Sofá, casa, senhor.\n"
+        "[/CONCEITO]\n"
+        "\n"
+        "[CONCEITO]\n"
+        "Nome: Lua\n"
+        "Categoria: Satélite\n"
+        "Definição: A Lua é um satélite natural da Terra.\n"
+        "Propriedades: Fases, marés e noite.\n"
+        "Relações: Terra, Sol.\n"
+        "[/CONCEITO]\n";
+    KnowledgeBase kb;
+    Memory mem;
+    CogEngine eng;
+    AutoregressiveNet net;
+    Vocabulary v;
+    ChatReply r;
+    double perda;
+
+    kb_init(&kb);
+    CHECA(kb_parse(&kb, texto_kb) >= 0);
+    CHECA(kb_count(&kb) == 2);
+    mem_init(&mem);
+    CHECA(ar_init(&net, 0, 0, 0) == 0);
+    vocab_init(&v, 0);
+    perda = ar_train_text(&net, &v,
+        "oi. oi, senhor. tchau. tchau, senhor. "
+        "oi. oi, senhor. tchau. tchau, senhor. "
+        "oi. oi, senhor. tchau. tchau, senhor.",
+        100);
+    CHECA(perda > 0.0);
+    CHECA(cog_init(&eng, &kb, &mem, &net, &v) == 0);
+
+    /* Pergunta sobre conceito: responde com o fato da base. */
+    CHECA(chat_reply(&eng, "quem é o gato?", &r) == 0);
+    CHECA(r.from_fact == 1);
+    CHECA(strstr(r.answer, "animal doméstico") != NULL);
+    CHECA(r.n_steps == 0);
+    CHECA(r.cog.n_thoughts > 0);
+
+    /* Saudação: não há conceito, gera com a rede, palavra por
+     * palavra, com as candidatas visíveis. ("oi" não pode casar
+     * com a Lua por causa de "noite" — regressão da v0.8.0.) */
+    CHECA(chat_reply(&eng, "oi, tudo bem?", &r) == 0);
+    CHECA(r.from_fact == 0);
+    CHECA(r.answer[0] != '\0');
+    CHECA(r.n_steps > 0);
+    CHECA(r.n_steps <= CHAT_MAX_STEPS);
+    CHECA(strcmp(r.steps[0].chosen, r.steps[0].cand_word[0]) == 0);
+    CHECA(r.steps[0].prob_chosen > 0.0f);
+
+    /* Pergunta sobre o desconhecido: "não sei" com o alvo, em vez
+     * de gerar uma resposta qualquer. */
+    CHECA(chat_reply(&eng, "o que é abacaxi?", &r) == 0);
+    CHECA(r.nao_sei == 1);
+    CHECA(r.from_fact == 0);
+    CHECA(strstr(r.answer, "abacaxi") != NULL);
+    CHECA(strstr(r.answer, "Não sei") != NULL);
+
+    /* Palavra nova sozinha: nenhuma palavra conhecida — "não sei". */
+    CHECA(chat_reply(&eng, "abacaxi", &r) == 0);
+    CHECA(r.nao_sei == 1);
+    CHECA(strstr(r.answer, "abacaxi") != NULL);
+
+    /* Saudação conhecida: gera com a rede. */
+    CHECA(chat_reply(&eng, "oi", &r) == 0);
+    CHECA(r.from_fact == 0);
+    CHECA(r.nao_sei == 0);
+    CHECA(r.n_steps > 0);
+    CHECA(r.answer[0] != '\0');
+
+    /* A troca virou episódio na memória (pergunta + resposta, nas
+     * duas falas). */
+    CHECA(mem_count(&mem, MEM_EPISODICA) >= 4);
+
+    /* Sem rede: pergunta livre volta a resposta honesta do motor. */
+    {
+        CogEngine eng2;
+        ChatReply r2;
+        CHECA(cog_init(&eng2, &kb, &mem, NULL, NULL) == 0);
+        CHECA(chat_reply(&eng2, "oi, tudo bem?", &r2) == 0);
+        CHECA(r2.from_fact == 0);
+        CHECA(strstr(r2.answer, "Não encontrei") != NULL);
+    }
+
+    /* Argumentos inválidos. */
+    CHECA(chat_reply(NULL, "oi", &r) == -1);
+    CHECA(chat_reply(&eng, NULL, &r) == -1);
+    CHECA(chat_reply(&eng, "oi", NULL) == -1);
+
+    /* Corpus de conversa: existe, tem centenas de linhas e os dois
+     * turnos do diálogo. */
+    {
+        FILE *f = fopen("data/conversa.txt", "rb");
+        if (f) {
+            int linhas = 0, tem_senhor = 0, tem_abr = 0;
+            char buf[1024];
+            while (fgets(buf, sizeof(buf), f)) {
+                linhas++;
+                if (strstr(buf, "Senhor:"))
+                    tem_senhor = 1;
+                if (strstr(buf, "ABR:"))
+                    tem_abr = 1;
+            }
+            fclose(f);
+            CHECA(linhas >= 300);
+            CHECA(tem_senhor == 1);
+            CHECA(tem_abr == 1);
+        }
+    }
+
+    /* Treino da conversa: derivado do diálogo, sem os marcadores
+     * de turno ("Senhor:" / "ABR:") — a resposta começa direto
+     * depois da pergunta. */
+    {
+        FILE *f = fopen("data/conversa-treino.txt", "rb");
+        if (f) {
+            int linhas = 0, tem_marcador = 0;
+            char buf[1024];
+            while (fgets(buf, sizeof(buf), f)) {
+                linhas++;
+                if (strstr(buf, "Senhor:") || strstr(buf, "ABR:"))
+                    tem_marcador = 1;
+            }
+            fclose(f);
+            CHECA(linhas >= 300);
+            CHECA(tem_marcador == 0);
+        }
+    }
+
+    ar_free(&net);
+    vocab_free(&v);
+    mem_free(&mem);
+    kb_free(&kb);
+}
+
+/* ---------------- Ambiente mental ---------------- */
+
+static void teste_mental(void)
+{
+    static const char *texto_kb =
+        "[CONCEITO]\n"
+        "Nome: Terra\n"
+        "Categoria: Planeta\n"
+        "Definição: A Terra é um planeta do Sistema Solar.\n"
+        "Propriedades: Água, atmosfera e solo.\n"
+        "Relações: Sol, Lua, vida e água.\n"
+        "[/CONCEITO]\n"
+        "\n"
+        "[CONCEITO]\n"
+        "Nome: Sol\n"
+        "Categoria: Estrela\n"
+        "Definição: O Sol é uma estrela no centro do Sistema Solar.\n"
+        "Propriedades: Luz, calor e energia.\n"
+        "Relações: Terra, Lua.\n"
+        "[/CONCEITO]\n"
+        "\n"
+        "[CONCEITO]\n"
+        "Nome: Lua\n"
+        "Categoria: Satélite\n"
+        "Definição: A Lua é um satélite natural da Terra.\n"
+        "Propriedades: Fases, marés e noite.\n"
+        "Relações: Terra, Sol.\n"
+        "[/CONCEITO]\n"
+        "\n"
+        "[CONCEITO]\n"
+        "Nome: Marte\n"
+        "Categoria: Planeta\n"
+        "Definição: Marte é um planeta vizinho da Terra.\n"
+        "Propriedades: Solo, poeira e crateras.\n"
+        "Relações: Terra.\n"
+        "[/CONCEITO]\n"
+        "\n"
+        "[CONCEITO]\n"
+        "Nome: Gato\n"
+        "Categoria: Animal\n"
+        "Definição: O gato é um animal doméstico que dorme no sofá.\n"
+        "Propriedades: Pelo, bigode e rabo.\n"
+        "Relações: Sofá, casa, senhor.\n"
+        "[/CONCEITO]\n"
+        "\n"
+        "[CONCEITO]\n"
+        "Nome: Café\n"
+        "Categoria: Bebida\n"
+        "Definição: O café é uma bebida forte e quente.\n"
+        "Propriedades: Cafeína, aroma e sabor.\n"
+        "Relações: Senhor, manhã.\n"
+        "[/CONCEITO]\n";
+    KnowledgeBase kb;
+    Memory mem;
+    CogEngine eng;
+    CogAnswer ans;
+    MentResult sim;
+    MentEval ev;
+    MentInference chain[MENT_MAX_INF];
+    CogThought inf[16];
+    const Concept *terra, *gato;
+    size_t n_chain, n_inf, i;
+    int tem_r1 = 0, tem_r2 = 0, tem_r3 = 0, tem_r4 = 0, tem_r5 = 0;
+    int tem_nivel2 = 0, tem_poeira = 0;
+
+    kb_init(&kb);
+    CHECA(kb_parse(&kb, texto_kb) >= 0);
+    CHECA(kb_count(&kb) == 6);
+    terra = kb_find(&kb, "Terra");
+    gato = kb_find(&kb, "Gato");
+    CHECA(terra != NULL);
+    CHECA(gato != NULL);
+    mem_init(&mem);
+    CHECA(cog_init(&eng, &kb, &mem, NULL, NULL) == 0);
+
+    /* R2, R3 e R4 (novas na v0.9.0), junto com R1 e R5. */
+    n_inf = cog_infer(&kb, terra, inf, 16);
+    CHECA(n_inf > 0);
+    for (i = 0; i < n_inf; i++) {
+        if (strstr(inf[i].text, "por meio de Sol") ||
+            strstr(inf[i].text, "por meio de Lua"))
+            tem_r1 = 1;
+        if (strstr(inf[i].text, "mesma categoria (Planeta)"))
+            tem_r2 = 1;
+        if (strstr(inf[i].text, "Marte também se relaciona com Terra"))
+            tem_r3 = 1;
+        if (strstr(inf[i].text, "têm Solo em comum") ||
+            strstr(inf[i].text, "têm solo em comum"))
+            tem_r4 = 1;
+        if (strstr(inf[i].text, "menciona Terra na definição"))
+            tem_r5 = 1;
+    }
+    CHECA(tem_r1 == 1);
+    CHECA(tem_r2 == 1);
+    CHECA(tem_r3 == 1);
+    CHECA(tem_r4 == 1);
+    CHECA(tem_r5 == 1);
+
+    /* Encadeamento: nível 2 via Marte (R3) — "poeira" e "crateras"
+     * não são propriedades da Terra; "solo" é, então não gera. */
+    n_chain = ment_infer_chain(&kb, terra, chain, MENT_MAX_INF);
+    CHECA(n_chain > n_inf);
+    for (i = 0; i < n_chain; i++) {
+        if (chain[i].level == 2) {
+            tem_nivel2 = 1;
+            CHECA(chain[i].thought.confidence < 0.5);
+            if (strstr(chain[i].thought.text,
+                       "poeira (por meio de Marte)"))
+                tem_poeira = 1;
+            CHECA(strstr(chain[i].thought.text, "encadeado") != NULL);
+        } else {
+            CHECA(chain[i].level == 1);
+        }
+    }
+    CHECA(tem_nivel2 == 1);
+    CHECA(tem_poeira == 1);
+
+    /* Gato não tem inferência nenhuma (relações não são conceitos,
+     * categoria e propriedades únicas): o encadeamento não inventa. */
+    CHECA(ment_infer_chain(&kb, gato, chain, MENT_MAX_INF) == 0);
+
+    /* Argumentos inválidos. */
+    CHECA(ment_infer_chain(NULL, terra, chain, MENT_MAX_INF) == 0);
+    CHECA(ment_infer_chain(&kb, NULL, chain, MENT_MAX_INF) == 0);
+    CHECA(ment_infer_chain(&kb, terra, NULL, MENT_MAX_INF) == 0);
+
+    /* Avaliação: fato sempre aceito. */
+    CHECA(ment_eval_hypothesis(&kb, terra, "Terra",
+                               "A Terra é um planeta do Sistema Solar.",
+                               1.0, MENT_HIP_FATO, &ev) == 1);
+    CHECA(ev.accepted == 1);
+    CHECA(approx(ev.score, 1.0));
+
+    /* Avaliação: frase do modelo com fatos, confiança boa — aceita. */
+    CHECA(ment_eval_hypothesis(&kb, terra, "Terra",
+                               "o gato dorme no sofá.", 0.8,
+                               MENT_HIP_MODELO, &ev) == 0);
+    CHECA(ev.accepted == 0);
+    CHECA(ev.usa_fatos == 0);
+    CHECA(ment_eval_hypothesis(&kb, terra, "Terra",
+                               "a terra tem água e solo.", 0.8,
+                               MENT_HIP_MODELO, &ev) == 1);
+    CHECA(ev.accepted == 1);
+    CHECA(ev.usa_fatos == 1);
+    CHECA(ev.sem_contradicao == 1);
+
+    /* Avaliação: contradição com a base — rejeitada, mesmo falando
+     * da Terra e com confiança alta. */
+    CHECA(ment_eval_hypothesis(&kb, terra, "Terra",
+                               "a Terra é uma estrela", 0.9,
+                               MENT_HIP_MODELO, &ev) == 0);
+    CHECA(ev.accepted == 0);
+    CHECA(ev.sem_contradicao == 0);
+    CHECA(strstr(ev.motivo, "estrela") != NULL);
+
+    /* Avaliação: pergunta sobre algo desconhecido — nenhuma frase
+     * sobre outra coisa responde, mesmo com fatos de outro conceito. */
+    CHECA(ment_eval_hypothesis(&kb, NULL, "abacaxi",
+                               "o gato dorme no sofá.", 0.9,
+                               MENT_HIP_MODELO, &ev) == 0);
+    CHECA(ev.accepted == 0);
+    CHECA(ev.usa_fatos == 0);
+
+    /* Avaliação: vazia e com confiança baixa — rejeitadas. */
+    CHECA(ment_eval_hypothesis(&kb, terra, "Terra", "", 0.9,
+                               MENT_HIP_MODELO, &ev) == 0);
+    CHECA(ev.nao_vazio == 0);
+    CHECA(ment_eval_hypothesis(&kb, terra, "Terra",
+                               "a terra tem água e solo.", 0.2,
+                               MENT_HIP_MODELO, &ev) == 0);
+    CHECA(ev.confianca_ok == 0);
+
+    /* Avaliação leve (conversa livre, sem conceito): basta não
+     * estar vazia e ter confiança. */
+    CHECA(ment_eval_hypothesis(&kb, NULL, NULL,
+                               "tudo bem, senhor.", 0.6,
+                               MENT_HIP_MODELO, &ev) == 1);
+    CHECA(ment_eval_hypothesis(&kb, NULL, NULL,
+                               "tudo bem, senhor.", 0.2,
+                               MENT_HIP_MODELO, &ev) == 0);
+
+    /* Estados internos. */
+    CHECA(ment_state_for(1.0, 0, 0, 1) == MENT_CALMO);
+    CHECA(ment_state_for(1.0, 0, 1, 1) == MENT_CURIOSO);
+    CHECA(ment_state_for(0.6, 0, 0, 1) == MENT_CURIOSO);
+    CHECA(ment_state_for(1.0, 1, 0, 1) == MENT_INSEGURO);
+    CHECA(ment_state_for(0.0, 1, 0, 0) == MENT_CONFUSO);
+    CHECA(strcmp(ment_state_name(MENT_CALMO), "calmo") == 0);
+    CHECA(strcmp(ment_state_name(MENT_CONFUSO), "confuso") == 0);
+    CHECA(strcmp(ment_hyp_kind_name(MENT_HIP_MODELO), "modelo") == 0);
+
+    /* ment_ask sem modelo: Terra responde com fato e fica curioso
+     * (a resposta usa uma inferência); Gato responde com fato e
+     * fica calmo (sem inferência, nada rejeitado). */
+    CHECA(ment_ask(&eng, "o que é a Terra?", &ans, &sim) == 0);
+    CHECA(sim.chosen == 0);
+    CHECA(sim.n_hyps == 1);
+    CHECA(sim.hyps[0].kind == MENT_HIP_FATO);
+    CHECA(sim.state == MENT_CURIOSO);
+    CHECA(strstr(sim.answer, "planeta do Sistema Solar") != NULL);
+    CHECA(ans.n_thoughts > 0);
+    {
+        int tem_encadeado = 0;
+        for (i = 0; i < ans.n_thoughts; i++) {
+            if (strstr(ans.thoughts[i].text, "encadeado") != NULL)
+                tem_encadeado = 1;
+        }
+        CHECA(tem_encadeado == 1);
+    }
+    CHECA(ment_ask(&eng, "quem é o gato?", &ans, &sim) == 0);
+    CHECA(sim.chosen == 0);
+    CHECA(sim.state == MENT_CALMO);
+    CHECA(strstr(sim.answer, "animal doméstico") != NULL);
+
+    /* ment_ask sem modelo e sem conceito: rejeição honesta — nenhuma
+     * hipótese, estado confuso, resposta "não encontrei". */
+    CHECA(ment_ask(&eng, "o que é abacaxi?", &ans, &sim) == 0);
+    CHECA(sim.chosen == -1);
+    CHECA(sim.n_hyps == 0);
+    CHECA(sim.rejeitou_tudo == 0);
+    CHECA(sim.state == MENT_CONFUSO);
+    CHECA(strstr(sim.answer, "Não encontrei") != NULL);
+    CHECA(strstr(sim.answer, "abacaxi") != NULL);
+
+    /* Argumentos inválidos. */
+    CHECA(ment_ask(NULL, "o que é a Terra?", &ans, &sim) == -1);
+    CHECA(ment_ask(&eng, NULL, &ans, &sim) == -1);
+    CHECA(ment_ask(&eng, "o que é a Terra?", NULL, &sim) == -1);
+    CHECA(ment_ask(&eng, "o que é a Terra?", &ans, NULL) == -1);
+
+    /* Frase do modelo e simulação com rede: treino mínimo com os
+     * fatos da Terra, repetidos para a rede aprender a continuação. */
+    {
+        AutoregressiveNet net;
+        Vocabulary v;
+        CogEngine eng2;
+        ChatReply r;
+        char frase[512];
+        double avg = 0.0, perda;
+
+        CHECA(ar_init(&net, 0, 0, 0) == 0);
+        vocab_init(&v, 0);
+        perda = ar_train_text(&net, &v,
+            "a terra é um planeta do sistema solar. "
+            "a terra tem água, atmosfera e solo. "
+            "a terra é um planeta do sistema solar. "
+            "a terra tem água, atmosfera e solo. "
+            "a terra é um planeta do sistema solar. "
+            "a terra tem água, atmosfera e solo. "
+            "oi. oi, senhor. tchau. tchau, senhor. "
+            "oi. oi, senhor. tchau. tchau, senhor. "
+            "oi. oi, senhor. tchau. tchau, senhor.",
+            100);
+        CHECA(perda > 0.0);
+        CHECA(ment_model_phrase(&net, &v,
+                                "A Terra é um planeta do Sistema Solar.",
+                                frase, sizeof(frase), &avg) == 1);
+        CHECA(frase[0] != '\0');
+        CHECA(avg > 0.0 && avg <= 1.0);
+
+        /* Sem contexto conhecido, não há frase. */
+        CHECA(ment_model_phrase(&net, &v, "abacaxi", frase,
+                                sizeof(frase), &avg) == 0);
+        CHECA(ment_model_phrase(NULL, &v, "a terra", frase,
+                                sizeof(frase), &avg) == 0);
+        CHECA(ment_model_phrase(&net, NULL, "a terra", frase,
+                                sizeof(frase), &avg) == 0);
+        CHECA(ment_model_phrase(&net, &v, NULL, frase,
+                                sizeof(frase), &avg) == 0);
+
+        /* ment_ask com modelo: fato + frase do modelo testada. */
+        CHECA(cog_init(&eng2, &kb, &mem, &net, &v) == 0);
+        CHECA(ment_ask(&eng2, "o que é a Terra?", &ans, &sim) == 0);
+        CHECA(sim.n_hyps == 2);
+        CHECA(sim.chosen == 0);
+        CHECA(sim.hyps[0].kind == MENT_HIP_FATO);
+        CHECA(sim.hyps[1].kind == MENT_HIP_MODELO);
+        CHECA(sim.hyps[1].eval.motivo[0] != '\0');
+        /* A frase do modelo entra como pensamento. */
+        {
+            int tem_frase = 0;
+            for (i = 0; i < ans.n_thoughts; i++) {
+                if (strstr(ans.thoughts[i].text,
+                           "o modelo sugere a frase") != NULL)
+                    tem_frase = 1;
+            }
+            CHECA(tem_frase == 1);
+        }
+
+        /* ment_ask com modelo e sem conceito: a frase é testada e
+         * rejeitada — a resposta continua o "não sei" honesto. */
+        CHECA(ment_ask(&eng2, "o que é abacaxi?", &ans, &sim) == 0);
+        CHECA(sim.chosen == -1);
+        CHECA(sim.rejeitou_tudo == 1);
+        CHECA(sim.state == MENT_CONFUSO);
+        CHECA(strstr(sim.answer, "Não encontrei") != NULL);
+        CHECA(sim.n_hyps == 1);
+        CHECA(sim.hyps[0].kind == MENT_HIP_MODELO);
+        CHECA(sim.hyps[0].eval.accepted == 0);
+
+        /* ment_reply: saudação gera com a rede e passa na regra
+         * leve; "não sei" continua "não sei". */
+        CHECA(ment_reply(&eng2, "oi", &r, &sim) == 0);
+        CHECA(r.from_fact == 0);
+        CHECA(r.nao_sei == 0);
+        CHECA(sim.rejeitou_tudo == 0);
+        CHECA(sim.answer[0] != '\0');
+        CHECA(ment_reply(&eng2, "o que é abacaxi?", &r, &sim) == 0);
+        CHECA(r.nao_sei == 1);
+        CHECA(sim.state == MENT_CONFUSO);
+        CHECA(strstr(sim.answer, "Não sei") != NULL);
+
+        /* ment_reply sem modelo: não há geração para testar — a
+         * resposta honesta do motor é a final, sem hipótese. */
+        {
+            CogEngine eng3;
+            CHECA(cog_init(&eng3, &kb, &mem, NULL, NULL) == 0);
+            CHECA(ment_reply(&eng3, "oi", &r, &sim) == 0);
+            CHECA(sim.n_hyps == 0);
+            CHECA(sim.state == MENT_CONFUSO);
+            CHECA(strstr(sim.answer, "Não encontrei") != NULL);
+        }
+
+        /* ment_reply com modelo que só sabe uma frase contraditória:
+         * a geração é testada e rejeitada de ponta a ponta. */
+        {
+            AutoregressiveNet net2;
+            Vocabulary v2;
+            CogEngine eng4;
+            ChatReply r2;
+            MentResult sim2;
+            double perda2;
+            CHECA(ar_init(&net2, 0, 0, 0) == 0);
+            vocab_init(&v2, 0);
+            perda2 = ar_train_text(&net2, &v2,
+                "a terra é uma estrela. "
+                "a terra é uma estrela. "
+                "a terra é uma estrela. "
+                "a terra é uma estrela. "
+                "a terra é uma estrela. "
+                "a terra é uma estrela.",
+                100);
+            CHECA(perda2 > 0.0);
+            CHECA(cog_init(&eng4, &kb, &mem, &net2, &v2) == 0);
+            /* A fala "a" não acha conceito (palavra curta demais
+             * para a busca) mas é conhecida da rede — e a rede só
+             * sabe gerar a frase contraditória. */
+            CHECA(ment_reply(&eng4, "a", &r2, &sim2) == 0);
+            CHECA(r2.from_fact == 0);
+            CHECA(r2.nao_sei == 0);
+            CHECA(sim2.rejeitou_tudo == 1);
+            CHECA(sim2.state == MENT_CONFUSO);
+            CHECA(strcmp(sim2.answer, CHAT_FALLBACK) == 0);
+            CHECA(strstr(sim2.motivo, "contradiz") != NULL);
+            ar_free(&net2);
+            vocab_free(&v2);
+        }
+
+        /* Argumentos inválidos. */
+        CHECA(ment_reply(NULL, "oi", &r, &sim) == -1);
+        CHECA(ment_reply(&eng2, NULL, &r, &sim) == -1);
+        CHECA(ment_reply(&eng2, "oi", NULL, &sim) == -1);
+        CHECA(ment_reply(&eng2, "oi", &r, NULL) == -1);
+
+        ar_free(&net);
+        vocab_free(&v);
+    }
+
+    mem_free(&mem);
+    kb_free(&kb);
+}
+
 int main(void)
 {
-    printf("ABR — testes da v0.2.0\n\n");
+    printf("ABR — testes da v0.9.0\n\n");
     teste_neuron();
     teste_synapse();
     teste_web();
@@ -638,6 +2329,14 @@ int main(void)
     teste_scheduler();
     teste_vocab();
     teste_tokenizer();
+    teste_autoregressivo();
+    teste_continuo();
+    teste_conhecimento();
+    teste_memoria();
+    teste_cognicao();
+    teste_geracao();
+    teste_conversa();
+    teste_mental();
     printf("\n%d ok, %d falharam\n", checks_ok, checks_fail);
     if (checks_fail == 0) {
         printf("todos os testes passaram\n");

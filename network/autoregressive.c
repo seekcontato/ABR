@@ -1,0 +1,689 @@
+/* ABR — Artificial Brain Runtime
+ * network/autoregressive.c — Rede autorregressiva (PLANO.md §5, etapa 6)
+ *
+ * Modelo log-linear (ver MODELO.md §12): média dos embeddings dos
+ * últimos K tokens -> camada linear -> softmax. Treino por SGD com
+ * entropia cruzada. Pesos salvos em formato weights.bin v1.
+ *
+ * Por que este modelo (e não contagem de n-gramas nem transformer):
+ * é uma rede neural de verdade (embeddings + pesos treináveis), cabe
+ * na memória do telefone, treina em segundos na CPU e é determinística
+ * (semente fixa). O transformer com atenção fica para depois, quando
+ * o vocabulário e o corpus forem maiores.
+ */
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "autoregressive.h"
+#include "language/tokenizer.h"
+
+/* PRNG determinístico (xorshift32): pesos iniciais reproduzíveis. */
+static uint32_t ar_rng_state = 123456789u;
+
+static float ar_rand_sym(void)
+{
+    uint32_t x = ar_rng_state;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    ar_rng_state = x;
+    /* uniforme em [-0.1, 0.1) */
+    return ((float)(x % 1000000u) / 1000000.0f) * 0.2f - 0.1f;
+}
+
+static void ar_reset_rng(void)
+{
+    ar_rng_state = 123456789u;
+}
+
+int ar_init(AutoregressiveNet *net, int context, int dim, float lr)
+{
+    if (!net)
+        return -1;
+    net->context = context > 0 ? context : AR_CONTEXT;
+    net->dim = dim > 0 ? dim : AR_DIM;
+    net->lr = lr > 0.0f ? lr : AR_LR_DEFAULT;
+    net->vocab_cap = 0;
+    net->emb = NULL;
+    net->w = NULL;
+    net->bias = NULL;
+    net->trained_tokens = 0;
+    net->epochs = 0;
+    net->text_hashes = NULL;
+    net->n_text_hashes = 0;
+    net->cap_text_hashes = 0;
+    ar_reset_rng();
+    return 0;
+}
+
+void ar_free(AutoregressiveNet *net)
+{
+    if (!net)
+        return;
+    free(net->emb);
+    free(net->w);
+    free(net->bias);
+    free(net->text_hashes);
+    net->emb = NULL;
+    net->w = NULL;
+    net->bias = NULL;
+    net->text_hashes = NULL;
+    net->vocab_cap = 0;
+    net->n_text_hashes = 0;
+    net->cap_text_hashes = 0;
+}
+
+int ar_ensure_vocab(AutoregressiveNet *net, size_t vocab_size)
+{
+    size_t need, i, j;
+    float *nemb, *nw, *nbias;
+
+    if (!net || vocab_size == 0)
+        return -1;
+    if ((int)vocab_size <= net->vocab_cap)
+        return 0;
+    /* Cresce dobrando (mínimo 16) para não realocar a cada palavra. */
+    need = net->vocab_cap ? (size_t)net->vocab_cap * 2 : 16;
+    while (need < vocab_size)
+        need *= 2;
+    nemb = (float *)realloc(net->emb, need * (size_t)net->dim * sizeof(float));
+    nw = (float *)realloc(net->w, need * (size_t)net->dim * sizeof(float));
+    nbias = (float *)realloc(net->bias, need * sizeof(float));
+    if (!nemb || !nw || !nbias) {
+        /* Não perde os ponteiros antigos em caso de falha parcial. */
+        if (nemb)
+            net->emb = nemb;
+        if (nw)
+            net->w = nw;
+        if (nbias)
+            net->bias = nbias;
+        return -1;
+    }
+    net->emb = nemb;
+    net->w = nw;
+    net->bias = nbias;
+    /* Inicializa as linhas novas com valores pequenos. */
+    for (i = (size_t)net->vocab_cap; i < need; i++) {
+        for (j = 0; j < (size_t)net->dim; j++) {
+            net->emb[i * (size_t)net->dim + j] = ar_rand_sym();
+            net->w[i * (size_t)net->dim + j] = ar_rand_sym();
+        }
+        net->bias[i] = 0.0f;
+    }
+    net->vocab_cap = (int)need;
+    return 0;
+}
+
+/* Monta a oculta h (média ponderada dos embeddings dos últimos K
+ * tokens, com peso maior para os mais recentes) e os logits; preenche
+ * probs com o softmax. `ctx` já vem com os últimos K ids (com <bos>
+ * à esquerda se o contexto for curto). */
+static int ar_forward(const AutoregressiveNet *net, const Vocabulary *v,
+                      const int *ctx, float *hidden, float *probs)
+{
+    size_t vs = vocab_size(v);
+    size_t j, d, i;
+    float mx, sum, z;
+    /* Pesos de recência: o token mais recente vale mais.
+     * w_i = (i+1) / (1+2+...+K); soma dos pesos = 1. */
+    float wsum = (float)(net->context * (net->context + 1)) / 2.0f;
+
+    if (!net || !v || !ctx || !hidden || !probs || vs == 0)
+        return -1;
+    for (d = 0; d < (size_t)net->dim; d++)
+        hidden[d] = 0.0f;
+    for (i = 0; i < (size_t)net->context; i++) {
+        int id = ctx[i];
+        float wi;
+        if (id < 0 || (size_t)id >= vs)
+            return -1;
+        wi = (float)(i + 1) / wsum;
+        for (d = 0; d < (size_t)net->dim; d++)
+            hidden[d] += wi * net->emb[(size_t)id * (size_t)net->dim + d];
+    }
+
+    mx = -1e30f;
+    for (j = 0; j < vs; j++) {
+        z = net->bias[j];
+        for (d = 0; d < (size_t)net->dim; d++)
+            z += net->w[j * (size_t)net->dim + d] * hidden[d];
+        probs[j] = z;
+        if (z > mx)
+            mx = z;
+    }
+    sum = 0.0f;
+    for (j = 0; j < vs; j++) {
+        probs[j] = expf(probs[j] - mx);
+        sum += probs[j];
+    }
+    if (sum <= 0.0f)
+        return -1;
+    for (j = 0; j < vs; j++)
+        probs[j] /= sum;
+    return 0;
+}
+
+/* Contexto efetivo: os últimos K ids, preenchidos com <bos> à
+ * esquerda quando há menos que K. Escreve em `out` (K posições). */
+static void ar_make_context(const int *ids, size_t n_ids, int context, int *out)
+{
+    size_t i;
+    int k;
+    for (k = 0; k < context; k++)
+        out[k] = AR_BOS_ID;
+    for (i = 0; i < n_ids && i < (size_t)context; i++)
+        out[context - 1 - (int)i] = ids[n_ids - 1 - i];
+}
+
+int ar_predict(const AutoregressiveNet *net, const Vocabulary *v,
+               const int *context_ids, size_t n_ctx, float *probs)
+{
+    int *ctx;
+    int rc;
+
+    if (!net || !v || !probs || vocab_size(v) == 0)
+        return -1;
+    if (ar_ensure_vocab((AutoregressiveNet *)net, vocab_size(v)) != 0)
+        return -1;
+    ctx = (int *)malloc((size_t)net->context * sizeof(int));
+    if (!ctx)
+        return -1;
+    ar_make_context(context_ids ? context_ids : NULL, n_ctx, net->context, ctx);
+    float *hidden = (float *)malloc((size_t)net->dim * sizeof(float));
+    if (!hidden) {
+        free(ctx);
+        return -1;
+    }
+    rc = ar_forward(net, v, ctx, hidden, probs);
+    free(ctx);
+    free(hidden);
+    return rc;
+}
+
+/* Um passo SGD com buffers já alocados (hidden, probs). */
+static double ar_step_bufs(AutoregressiveNet *net, const Vocabulary *v,
+                           const int *ctx, int target,
+                           float *hidden, float *probs)
+{
+    size_t vs = vocab_size(v);
+    size_t j, d, i;
+    double loss;
+    float g, lr = net->lr;
+
+    if (ar_forward(net, v, ctx, hidden, probs) != 0)
+        return -1.0;
+    if (target < 0 || (size_t)target >= vs || probs[target] <= 0.0f)
+        return -1.0;
+    loss = -log((double)probs[target]);
+
+    /* Gradiente da oculta (com os pesos ANTES da atualização): soma
+     * dos gradientes dos logits ponderados pela linha de saída. */
+    float *dh = (float *)malloc((size_t)net->dim * sizeof(float));
+    if (!dh)
+        return -1.0;
+    for (d = 0; d < (size_t)net->dim; d++) {
+        dh[d] = 0.0f;
+        for (j = 0; j < vs; j++) {
+            g = probs[j] - ((int)j == target ? 1.0f : 0.0f);
+            dh[d] += g * net->w[j * (size_t)net->dim + d];
+        }
+    }
+    /* Gradiente dos logits: p - onehot(alvo). Atualiza W e o viés. */
+    for (j = 0; j < vs; j++) {
+        g = probs[j] - ((int)j == target ? 1.0f : 0.0f);
+        if (g == 0.0f)
+            continue;
+        for (d = 0; d < (size_t)net->dim; d++)
+            net->w[j * (size_t)net->dim + d] -= lr * g * hidden[d];
+        net->bias[j] -= lr * g;
+    }
+    /* O gradiente da oculta é repartido entre os embeddings do
+     * contexto, com os mesmos pesos de recência do forward. */
+    float wsum = (float)(net->context * (net->context + 1)) / 2.0f;
+    for (i = 0; i < (size_t)net->context; i++) {
+        int id = ctx[i];
+        float wi = (float)(i + 1) / wsum;
+        for (d = 0; d < (size_t)net->dim; d++)
+            net->emb[(size_t)id * (size_t)net->dim + d] -=
+                lr * wi * dh[d];
+    }
+    free(dh);
+    net->trained_tokens++;
+    return loss;
+}
+
+double ar_train_step(AutoregressiveNet *net, Vocabulary *v,
+                     const int *context_ids, size_t n_ctx, int target)
+{
+    int *ctx;
+    float *hidden, *probs;
+    double loss;
+
+    if (!net || !v || target < 0 || (size_t)target >= vocab_size(v))
+        return -1.0;
+    if (ar_ensure_vocab(net, vocab_size(v)) != 0)
+        return -1.0;
+    ctx = (int *)malloc((size_t)net->context * sizeof(int));
+    hidden = (float *)malloc((size_t)net->dim * sizeof(float));
+    probs = (float *)malloc(vocab_size(v) * sizeof(float));
+    if (!ctx || !hidden || !probs) {
+        free(ctx);
+        free(hidden);
+        free(probs);
+        return -1.0;
+    }
+    ar_make_context(context_ids, n_ctx, net->context, ctx);
+    loss = ar_step_bufs(net, v, ctx, target, hidden, probs);
+    free(ctx);
+    free(hidden);
+    free(probs);
+    return loss;
+}
+
+double ar_train_ids(AutoregressiveNet *net, Vocabulary *v,
+                    const int *ids, size_t n_ids, int epochs)
+{
+    int *ctx;
+    float *hidden, *probs;
+    double epoch_loss = -1.0;
+    int e;
+    size_t i;
+
+    if (!net || !v || !ids || n_ids < 2 || epochs < 1)
+        return -1.0;
+    if (ar_ensure_vocab(net, vocab_size(v)) != 0)
+        return -1.0;
+    ctx = (int *)malloc((size_t)net->context * sizeof(int));
+    hidden = (float *)malloc((size_t)net->dim * sizeof(float));
+    probs = (float *)malloc(vocab_size(v) * sizeof(float));
+    if (!ctx || !hidden || !probs) {
+        free(ctx);
+        free(hidden);
+        free(probs);
+        return -1.0;
+    }
+    for (e = 0; e < epochs; e++) {
+        double total = 0.0;
+        size_t steps = 0;
+        /* Posição i: contexto = ids[i-K..i-1], alvo = ids[i]. */
+        for (i = 1; i < n_ids; i++) {
+            size_t start = i >= (size_t)net->context ? i - (size_t)net->context : 0;
+            ar_make_context(ids + start, i - start, net->context, ctx);
+            double l = ar_step_bufs(net, v, ctx, ids[i], hidden, probs);
+            if (l < 0.0) {
+                free(ctx);
+                free(hidden);
+                free(probs);
+                return -1.0;
+            }
+            total += l;
+            steps++;
+        }
+        epoch_loss = steps ? total / (double)steps : -1.0;
+        net->epochs++;
+    }
+    free(ctx);
+    free(hidden);
+    free(probs);
+    return epoch_loss;
+}
+
+double ar_train_text(AutoregressiveNet *net, Vocabulary *v,
+                     const char *text, int epochs)
+{
+    int *ids;
+    size_t cap, n = 0;
+    double loss;
+    int r;
+
+    if (!net || !v || !text || !*text || epochs < 1)
+        return -1.0;
+    /* Reserva os tokens especiais primeiro: ids fixos 0 e 1. */
+    if (vocab_add(v, AR_BOS) != AR_BOS_ID)
+        return -1.0;
+    if (vocab_add(v, AR_FIM) != AR_FIM_ID)
+        return -1.0;
+    /* O texto pode ter, no pior caso, 1 token por byte. */
+    cap = strlen(text) + 3;
+    ids = (int *)malloc(cap * sizeof(int));
+    if (!ids)
+        return -1.0;
+    ids[n++] = AR_BOS_ID;
+    r = tokenizer_encode(v, text, ids + 1, cap - 2);
+    if (r < 0) {
+        free(ids);
+        return -1.0;
+    }
+    n += (size_t)r;
+    if (n >= cap) {
+        free(ids);
+        return -1.0;
+    }
+    ids[n++] = AR_FIM_ID;
+    if (ar_ensure_vocab(net, vocab_size(v)) != 0) {
+        free(ids);
+        return -1.0;
+    }
+    loss = ar_train_ids(net, v, ids, n, epochs);
+    free(ids);
+    return loss;
+}
+
+int ar_generate(const AutoregressiveNet *net, const Vocabulary *v,
+                const int *prompt_ids, size_t n_prompt,
+                int max_tokens, int *out_ids)
+{
+    int *ctx;
+    float *hidden, *probs;
+    int generated = 0;
+    int t;
+
+    if (!net || !v || !prompt_ids || n_prompt == 0 || max_tokens < 1 || !out_ids)
+        return -1;
+    if (ar_ensure_vocab((AutoregressiveNet *)net, vocab_size(v)) != 0)
+        return -1;
+    ctx = (int *)malloc((size_t)net->context * sizeof(int));
+    hidden = (float *)malloc((size_t)net->dim * sizeof(float));
+    probs = (float *)malloc(vocab_size(v) * sizeof(float));
+    if (!ctx || !hidden || !probs) {
+        free(ctx);
+        free(hidden);
+        free(probs);
+        return -1;
+    }
+    /* Contexto deslizante: últimos K ids (prompt + gerados). */
+    int *window = (int *)malloc((n_prompt + (size_t)max_tokens) * sizeof(int));
+    if (!window) {
+        free(ctx);
+        free(hidden);
+        free(probs);
+        return -1;
+    }
+    size_t wlen = 0;
+    for (size_t i = 0; i < n_prompt; i++)
+        window[wlen++] = prompt_ids[i];
+
+    for (t = 0; t < max_tokens; t++) {
+        size_t start = wlen >= (size_t)net->context ? wlen - (size_t)net->context : 0;
+        ar_make_context(window + start, wlen - start, net->context, ctx);
+        if (ar_forward(net, v, ctx, hidden, probs) != 0)
+            break;
+        /* Argmax, sem o <bos> (ele nunca é alvo no treino). */
+        int best = -1;
+        float bestp = -1.0f;
+        for (size_t j = 1; j < vocab_size(v); j++) {
+            if (probs[j] > bestp) {
+                bestp = probs[j];
+                best = (int)j;
+            }
+        }
+        if (best < 0)
+            break;
+        if (best == AR_FIM_ID)
+            break;  /* fim da sequência: não entra na saída */
+        out_ids[generated++] = best;
+        window[wlen++] = best;
+    }
+    free(ctx);
+    free(hidden);
+    free(probs);
+    free(window);
+    return generated;
+}
+
+/* Registro de textos treinados (v0.4.0): hashes FNV-1a guardados no
+ * modelo e persistidos no arquivo (v2). */
+int ar_hash_has(const AutoregressiveNet *net, uint64_t hash)
+{
+    size_t i;
+
+    if (!net)
+        return 0;
+    for (i = 0; i < net->n_text_hashes; i++)
+        if (net->text_hashes[i] == hash)
+            return 1;
+    return 0;
+}
+
+int ar_hash_add(AutoregressiveNet *net, uint64_t hash)
+{
+    uint64_t *novo;
+    size_t need;
+
+    if (!net)
+        return -1;
+    if (ar_hash_has(net, hash))
+        return 1;
+    if (net->n_text_hashes >= net->cap_text_hashes) {
+        need = net->cap_text_hashes ? net->cap_text_hashes * 2 : 16;
+        novo = (uint64_t *)realloc(net->text_hashes, need * sizeof(uint64_t));
+        if (!novo)
+            return -1;
+        net->text_hashes = novo;
+        net->cap_text_hashes = need;
+    }
+    net->text_hashes[net->n_text_hashes++] = hash;
+    return 0;
+}
+
+/* ---- Formato weights.bin v1 (ver MODELO.md §12.5) ---- */
+
+#define AR_MAGIC "ABRW"
+
+static int write_u32(FILE *f, uint32_t x)
+{
+    return fwrite(&x, sizeof(x), 1, f) == 1 ? 0 : -1;
+}
+
+static int write_u64(FILE *f, uint64_t x)
+{
+    return fwrite(&x, sizeof(x), 1, f) == 1 ? 0 : -1;
+}
+
+static int write_f32(FILE *f, float x)
+{
+    return fwrite(&x, sizeof(x), 1, f) == 1 ? 0 : -1;
+}
+
+static int read_u32(FILE *f, uint32_t *x)
+{
+    return fread(x, sizeof(*x), 1, f) == 1 ? 0 : -1;
+}
+
+static int read_u64(FILE *f, uint64_t *x)
+{
+    return fread(x, sizeof(*x), 1, f) == 1 ? 0 : -1;
+}
+
+static int read_f32(FILE *f, float *x)
+{
+    return fread(x, sizeof(*x), 1, f) == 1 ? 0 : -1;
+}
+
+int ar_save(const AutoregressiveNet *net, const Vocabulary *v, const char *path)
+{
+    FILE *f;
+    size_t vs, i, d;
+
+    if (!net || !v || !path)
+        return -1;
+    vs = vocab_size(v);
+    if (vs == 0)
+        return -1;
+    f = fopen(path, "wb");
+    if (!f)
+        return -1;
+    int rc = 0;
+    if (fwrite(AR_MAGIC, 1, 4, f) != 4)
+        rc = -1;
+    if (rc == 0 && write_u32(f, AR_FORMAT_VERSION) != 0)
+        rc = -1;
+    if (rc == 0 && write_u32(f, (uint32_t)net->context) != 0)
+        rc = -1;
+    if (rc == 0 && write_u32(f, (uint32_t)net->dim) != 0)
+        rc = -1;
+    if (rc == 0 && write_u32(f, (uint32_t)vs) != 0)
+        rc = -1;
+    if (rc == 0 && write_u64(f, net->trained_tokens) != 0)
+        rc = -1;
+    if (rc == 0 && write_u64(f, net->epochs) != 0)
+        rc = -1;
+    if (rc == 0 && write_f32(f, net->lr) != 0)
+        rc = -1;
+    /* Vocabulário: tamanho + bytes de cada palavra, em ordem de id. */
+    for (i = 0; rc == 0 && i < vs; i++) {
+        const char *w = vocab_word(v, (int)i);
+        uint32_t len = w ? (uint32_t)strlen(w) : 0;
+        if (write_u32(f, len) != 0)
+            rc = -1;
+        else if (len > 0 && fwrite(w, 1, len, f) != len)
+            rc = -1;
+    }
+    /* Embeddings, pesos de saída e viés (float32). */
+    for (i = 0; rc == 0 && i < vs; i++)
+        for (d = 0; d < (size_t)net->dim; d++)
+            if (write_f32(f, net->emb[i * (size_t)net->dim + d]) != 0)
+                rc = -1;
+    for (i = 0; rc == 0 && i < vs; i++)
+        for (d = 0; d < (size_t)net->dim; d++)
+            if (write_f32(f, net->w[i * (size_t)net->dim + d]) != 0)
+                rc = -1;
+    for (i = 0; rc == 0 && i < vs; i++)
+        if (write_f32(f, net->bias[i]) != 0)
+            rc = -1;
+    /* Registro de textos treinados (v2): quantos hashes + os hashes. */
+    if (rc == 0 && write_u32(f, (uint32_t)net->n_text_hashes) != 0)
+        rc = -1;
+    for (i = 0; rc == 0 && i < net->n_text_hashes; i++)
+        if (write_u64(f, net->text_hashes[i]) != 0)
+            rc = -1;
+    if (fclose(f) != 0)
+        rc = -1;
+    return rc;
+}
+
+int ar_load(AutoregressiveNet *net, Vocabulary *v, const char *path)
+{
+    FILE *f;
+    char magic[4];
+    uint32_t version, context, dim, vs;
+    uint64_t trained_tokens, epochs;
+    float lr;
+    size_t i, d;
+    int rc = 0;
+
+    if (!net || !v || !path)
+        return -1;
+    f = fopen(path, "rb");
+    if (!f)
+        return -1;
+    if (fread(magic, 1, 4, f) != 4 || memcmp(magic, AR_MAGIC, 4) != 0)
+        rc = -1;
+    if (rc == 0 && read_u32(f, &version) != 0)
+        rc = -1;
+    /* v1 e v2 são legíveis; v1 não tem o registro de textos (fica vazio). */
+    if (rc == 0 && version != AR_FORMAT_VERSION && version != AR_FORMAT_VERSION_MIN)
+        rc = -1;
+    if (rc == 0 && read_u32(f, &context) != 0)
+        rc = -1;
+    if (rc == 0 && read_u32(f, &dim) != 0)
+        rc = -1;
+    if (rc == 0 && read_u32(f, &vs) != 0)
+        rc = -1;
+    if (rc == 0 && (context == 0 || context > 64 || dim == 0 || dim > 1024 ||
+                    vs == 0 || vs > 1000000))
+        rc = -1;
+    if (rc == 0 && read_u64(f, &trained_tokens) != 0)
+        rc = -1;
+    if (rc == 0 && read_u64(f, &epochs) != 0)
+        rc = -1;
+    if (rc == 0 && read_f32(f, &lr) != 0)
+        rc = -1;
+    if (rc != 0) {
+        fclose(f);
+        return -1;
+    }
+    /* Reconstrói a rede e o vocabulário do zero. */
+    ar_free(net);
+    vocab_free(v);
+    if (ar_init(net, (int)context, (int)dim, lr) != 0) {
+        fclose(f);
+        return -1;
+    }
+    if (vocab_init(v, 0) != 0) {
+        fclose(f);
+        ar_free(net);
+        return -1;
+    }
+    if (ar_ensure_vocab(net, vs) != 0) {
+        fclose(f);
+        ar_free(net);
+        vocab_free(v);
+        return -1;
+    }
+    net->trained_tokens = trained_tokens;
+    net->epochs = epochs;
+    /* Vocabulário: as palavras entram em ordem e ganham os mesmos ids. */
+    for (i = 0; rc == 0 && i < vs; i++) {
+        uint32_t len;
+        char *word;
+        if (read_u32(f, &len) != 0 || len > 10000) {
+            rc = -1;
+            break;
+        }
+        word = (char *)malloc((size_t)len + 1);
+        if (!word) {
+            rc = -1;
+            break;
+        }
+        if (len > 0 && fread(word, 1, len, f) != len) {
+            free(word);
+            rc = -1;
+            break;
+        }
+        word[len] = '\0';
+        if (vocab_add(v, word) != (int)i) {
+            free(word);
+            rc = -1;
+            break;
+        }
+        free(word);
+    }
+    for (i = 0; rc == 0 && i < vs; i++)
+        for (d = 0; d < (size_t)dim; d++)
+            if (read_f32(f, &net->emb[i * (size_t)dim + d]) != 0)
+                rc = -1;
+    for (i = 0; rc == 0 && i < vs; i++)
+        for (d = 0; d < (size_t)dim; d++)
+            if (read_f32(f, &net->w[i * (size_t)dim + d]) != 0)
+                rc = -1;
+    for (i = 0; rc == 0 && i < vs; i++)
+        if (read_f32(f, &net->bias[i]) != 0)
+            rc = -1;
+    /* Registro de textos treinados (v2). v1 não tem: fica vazio. */
+    if (rc == 0 && version == AR_FORMAT_VERSION) {
+        uint32_t n_hashes = 0;
+        if (read_u32(f, &n_hashes) != 0 || n_hashes > 100000) {
+            rc = -1;
+        } else {
+            for (i = 0; rc == 0 && i < n_hashes; i++) {
+                uint64_t h;
+                if (read_u64(f, &h) != 0) {
+                    rc = -1;
+                    break;
+                }
+                if (ar_hash_add(net, h) < 0)
+                    rc = -1;
+            }
+        }
+    }
+    if (fclose(f) != 0)
+        rc = -1;
+    if (rc != 0) {
+        ar_free(net);
+        vocab_free(v);
+        return -1;
+    }
+    return 0;
+}

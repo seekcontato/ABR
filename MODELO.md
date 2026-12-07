@@ -6,8 +6,18 @@ não faça, nada no código que o doc não descreva.
 
 Implementação: `core/neuron.c`, `core/synapse.c`, `core/neural_web.c`,
 `core/brain.c`, `core/life.c`, `runtime/scheduler.c`,
-`language/tokenizer.c`, `language/vocabulary.c`. Constantes em
-`core/neuron.h`, `core/synapse.h`, `core/life.h` e `language/vocabulary.h`.
+`language/tokenizer.c`, `language/vocabulary.c`,
+`language/generation.c`, `network/autoregressive.c`,
+`training/continuous.c`, `knowledge/concept.c`, `memory/memory.c`,
+`cognition/thinking.c`, `cognition/reasoning.c`,
+`cognition/association.c`, `cognition/conversa.c`,
+`mental/environment.c`, `mental/simulation.c`. Constantes em
+`core/neuron.h`, `core/synapse.h`, `core/life.h`,
+`language/vocabulary.h`, `network/autoregressive.h`,
+`training/continuous.h`, `knowledge/concept.h`, `memory/memory.h`,
+`cognition/thinking.h`, `cognition/reasoning.h`,
+`cognition/conversa.h`, `mental/environment.h` e
+`mental/simulation.h`.
 
 ## 1. Integração do potencial (neurônio)
 
@@ -245,3 +255,993 @@ Ex.: `"Olá, MUNDO!"` -> `["olá", ",", "mundo", "!"]`.
 Ex.: ids de `["olá", ",", "mundo", "!"]` -> `"olá, mundo!"`.
 Decodificar um id inválido retorna erro (-1), assim como um texto
 que não cabe no buffer de saída.
+
+## 12. Rede autorregressiva (Etapa 6)
+
+Modelo log-linear com embeddings treináveis: prevê o próximo token
+a partir dos últimos `K` tokens. Implementação:
+`network/autoregressive.c`.
+
+### 12.1 Por que este modelo
+
+É uma rede neural de verdade (embeddings + pesos de saída treináveis
+por gradiente), mas pequena o bastante para treinar em segundos na
+CPU do telefone e caber na memória (ver §12.6). Uma contagem de
+n-gramas aprenderia as mesmas transições, mas sem embeddings e sem
+generalizar entre contextos parecidos; um transformer com atenção
+(`network/transformer.c`, `attention.c`) fica para depois, quando o
+vocabulário e o corpus forem maiores. A geração é gulosa (argmax).
+
+### 12.2 Forward
+
+Contexto: os últimos `K = 4` tokens (`AR_CONTEXT`). Se o contexto
+tem menos que `K` tokens, o começo é preenchido com `<bos>`.
+
+A oculta é a média ponderada por recência dos embeddings do contexto
+(o token mais recente vale mais — sem isso, o modelo vira
+saco-de-palavras e confunde "o café" com "o gato"):
+
+```
+w_i = (i+1) / (1 + 2 + ... + K)     (i = 0 é o token mais antigo)
+h   = Σ_i w_i * E[ctx_i]            (E: embedding, dimensão D = 16)
+```
+
+Logits e softmax (com subtração do máximo, para estabilidade):
+
+```
+z_j = Σ_d W[j][d] * h[d] + b[j]
+p_j = exp(z_j - max z) / Σ_k exp(z_k - max z)
+```
+
+- `E` (embeddings de entrada) e `W` (pesos de saída) têm uma linha
+  por token do vocabulário, de dimensão `D = 16` (`AR_DIM`).
+- Pesos iniciais: uniforme em `[-0.1, 0.1]`, PRNG determinístico
+  (xorshift32, semente fixa) — o treino é reproduzível.
+- `<bos>` = id 0 e `<fim>` = id 1, reservados pelo treino. Eles nunca
+  saem do tokenizador (o "<" e o ">" virariam pontuação), então os
+  ids são estáveis entre treino, salvamento e carga.
+
+### 12.3 Perda e treino (SGD)
+
+Perda por posição (entropia cruzada):
+
+```
+L = -log p(alvo)
+```
+
+Gradientes (um passo SGD por posição, taxa `lr = 0.1`):
+
+```
+g_j = p_j - [j == alvo]
+dW[j] = g_j * h ;  db[j] = g_j
+dh    = Σ_j g_j * W[j]
+dE[ctx_i] = w_i * dh
+θ -= lr * gradiente
+```
+
+O gradiente da oculta usa os pesos `W` de antes da atualização do
+passo. `trained_tokens` conta os passos de treino; `epochs` conta as
+épocas completas.
+
+### 12.4 Sequência de treino
+
+O texto é codificado e envolto em marcadores:
+
+```
+[<bos>] + ids do texto + [<fim>]
+```
+
+Para cada posição `i` (a partir de 1): contexto = os `K` ids
+anteriores a `i` (com `<bos>` à esquerda no começo), alvo = `ids[i]`.
+A geração para quando o modelo prevê `<fim>` (que não entra na saída)
+ou quando acaba o limite de tokens.
+
+### 12.5 Formato de pesos (weights.bin v1)
+
+Base do `weights.bin` do PLANO.md §13. Tudo little-endian:
+
+```
+"ABRW" (4 bytes)
+u32 versão (= 1)
+u32 contexto (K) | u32 dimensão (D) | u32 nº de palavras (V)
+u64 tokens treinados | u64 épocas
+f32 taxa de aprendizagem
+V palavras: u32 tamanho + bytes (sem '\0'), em ordem de id
+V*D f32: embeddings E (linha por token)
+V*D f32: pesos de saída W (linha por token)
+V f32: viés b
+```
+
+A carga valida o magic, a versão e os limites (K ≤ 64, D ≤ 1024,
+V ≤ 1000000) e reconstrói a rede e o vocabulário com os mesmos ids.
+
+### 12.6 Limites desta versão
+
+- Contexto curto (`K = 4`): o modelo só vê os últimos 4 tokens —
+  sem memória de longo alcance e sem atenção.
+- Geração gulosa: pode repetir trechos ("o gato dorme no sofá. o
+  gato dorme no sofá.") e não tem amostragem por temperatura.
+- Memória: com `D = 16`, cada token custa `2 * 16 * 4 + 4 = 132`
+  bytes de pesos. Com o vocabulário padrão de 10000 palavras, o
+  modelo inteiro tem ~1,3 MB. O arquivo de treino do CLI é limitado
+  a 1 MB de texto.
+- O vocabulário cresce durante o treino (palavras novas entram); as
+  matrizes crescem junto e as linhas novas começam aleatórias.
+- Palavras do prompt de geração que não estão no modelo salvo
+  entram no vocabulário da sessão (com pesos aleatórios) — o modelo
+  não é salvo de novo, então isso não contamina o arquivo.
+
+## 13. Treinamento contínuo (Etapa 7)
+
+O treino inicial (`abr treinar`) sempre começa do zero. O treino
+contínuo (`abr continuar`) carrega um modelo salvo e continua
+aprendendo com textos novos. Implementação:
+`training/continuous.c`.
+
+### 13.1 Taxa de aprendizagem reduzida
+
+No treino contínuo, a taxa é reduzida durante o treino e restaurada
+depois (a taxa salva no arquivo não muda):
+
+```
+lr_contínuo = 0.5 * lr_do_modelo
+```
+
+- `CONT_LR_FACTOR = 0.5`.
+- A taxa menor move pouco os pesos antigos — mas, sozinha, ela NÃO
+  basta: sem replay, o modelo mistura os temas (ver §13.6). Ela é o
+  freio; o replay é o que segura o conhecimento antigo.
+
+### 13.2 Replay: mistura do texto antigo
+
+Quando um texto de replay é passado, cada época treina a sequência
+combinada (o replay vem primeiro: o conhecimento antigo é reforçado
+antes do novo):
+
+```
+sequência da época = replay + "\n" + texto novo
+```
+
+- A mistura é por concatenação dos textos, com `<bos>` no começo e
+  `<fim>` no fim da sequência combinada (a mesma codificação do
+  treino inicial, §12.4).
+- Palavras novas do texto novo entram no vocabulário e as matrizes
+  crescem junto, com linhas novas aleatórias — os pesos antigos não
+  são zerados (`ar_ensure_vocab`, MODELO.md §12.6).
+
+### 13.3 Registro de textos treinados (anti-duplicata)
+
+O hash (FNV-1a, 64 bits) de cada texto treinado fica guardado no
+modelo e é salvo no arquivo (weights.bin v2, §13.5):
+
+```
+h = 14695981039346656037
+para cada byte b do texto: h = (h XOR b) * 1099511628211
+```
+
+- `abr treinar` registra o hash do texto no modelo que salva;
+  `abr continuar` registra o do texto novo.
+- `abr continuar` RECUSA um texto cujo hash já está registrado
+  (retorna `CONT_DUPLICADO`, saída 2 no CLI): nada é treinado e
+  nada muda no modelo.
+- `abr retomar` NÃO recusa: é o mesmo treino continuando, então o
+  texto pode já estar registrado — ele só registra se ainda não
+  estiver.
+- O hash é dos bytes exatos do arquivo: o mesmo conteúdo com outra
+  formatação (espaços, quebras de linha) é outro hash e não é
+  detectado como duplicata.
+
+### 13.4 Checkpoints
+
+O treino (inicial e contínuo) é feito em blocos de 10 épocas, e o
+modelo é salvo em `<saída>.ckpt` depois de cada bloco:
+
+```
+CONT_CHECKPOINT_EVERY = 10
+treinar N épocas = blocos de 10 (o último pode ser menor)
+```
+
+- `abr retomar <checkpoint> <texto> [epocas] [saida]` carrega o
+  checkpoint e treina mais N épocas com a lr do modelo (sem reduzir
+  — é o mesmo treino, não um treino novo) e salva em `saida`
+  (padrão: o próprio checkpoint).
+- Se o treino é interrompido, o checkpoint mais recente tem o modelo
+  até o fim do último bloco completo.
+
+### 13.5 Formato de pesos (weights.bin v2)
+
+A v2 é a v1 (§12.5) mais o registro de hashes, no fim do arquivo.
+Tudo little-endian:
+
+```
+"ABRW" (4 bytes)
+u32 versão (= 2)
+u32 contexto (K) | u32 dimensão (D) | u32 nº de palavras (V)
+u64 tokens treinados | u64 épocas
+f32 taxa de aprendizagem
+V palavras: u32 tamanho + bytes (sem '\0'), em ordem de id
+V*D f32: embeddings E (linha por token)
+V*D f32: pesos de saída W (linha por token)
+V f32: viés b
+u32 nº de hashes de textos treinados
+n_hashes x u64: hashes FNV-1a dos textos (ordem de treino)
+```
+
+A carga aceita v1 e v2: um arquivo v1 carrega normalmente, com o
+registro vazio (0 textos). Salvar um modelo v1 carregado o regrava
+como v2.
+
+### 13.6 Preservação do conhecimento anterior
+
+O que garante que o treino contínuo não apaga o que já foi
+aprendido:
+
+1. **Taxa reduzida** (§13.1): os pesos antigos se movem pouco.
+2. **Replay** (§13.2): os padrões antigos são treinados de novo a
+   cada época, junto com o novo.
+3. **Expansão sem zerar**: palavras novas ganham linhas novas nas
+   matrizes; as linhas antigas continuam como estavam.
+
+Limite honesto, verificado: a taxa reduzida SOZINHA não basta. Sem
+replay, depois de continuar com `data/exemplo2.txt`, o modelo
+misturou os temas ("o gato" gerou "o gato no mar. a chuva cai no
+rio." e "o café" gerou "o café é azul e fundo."). COM replay
+(`exemplo.txt` como replay), os dois temas ficam: "o gato dorme no
+sofá.", "o café é forte e quente.", "o rio é fundo e calmo." e "o
+mar é azul e fundo.". A recomendação é sempre passar o texto antigo
+como replay no `continuar`.
+
+Outros limites: com corpus muito pequeno (2 frases por tema), o
+modelo pode misturar os ramos do mesmo prefixo ("a lua" gerou
+"bonita" em vez de "brilha" ou "é") — com os arquivos
+`data/exemplo*.txt` (padrões repetidos) a geração fica coerente;
+o hash detecta só o arquivo byte a byte idêntico; o checkpoint é um
+único arquivo (cada bloco sobrescreve o anterior).
+
+- Contexto curto (`K = 4`): o modelo só vê os últimos 4 tokens —
+  sem memória de longo alcance e sem atenção.
+- Geração gulosa: pode repetir trechos ("o gato dorme no sofá. o
+  gato dorme no sofá.") e não tem amostragem por temperatura.
+- Memória: com `D = 16`, cada token custa `2 * 16 * 4 + 4 = 132`
+  bytes de pesos. Com o vocabulário padrão de 10000 palavras, o
+  modelo inteiro tem ~1,3 MB. O arquivo de treino do CLI é limitado
+  a 1 MB de texto.
+- O vocabulário cresce durante o treino (palavras novas entram); as
+  matrizes crescem junto e as linhas novas começam aleatórias.
+- Palavras do prompt de geração que não estão no modelo salvo
+  entram no vocabulário da sessão (com pesos aleatórios) — o modelo
+  não é salvo de novo, então isso não contamina o arquivo.
+## 14. Sistema de conhecimento (Etapa 8)
+
+Aprendizagem por textos explicativos estruturados no formato
+`[CONCEITO]` (PLANO.md §6). Implementação: `knowledge/concept.c`.
+
+### 14.1 Modelo de dados
+
+```
+Conceito:
+  nome        (obrigatório; ex.: "Terra")
+  categoria   (opcional; ex.: "Planeta")
+  definição   (opcional; ex.: "A Terra é um planeta do Sistema Solar.")
+  propriedades (lista; ex.: Água, atmosfera, solo)
+  relações    (lista de nomes; ex.: Sol, Lua, vida, água)
+
+Base: conceitos em ordem de chegada.
+```
+
+### 14.2 Parser do formato [CONCEITO]
+
+```
+- o texto é lido linha a linha; linhas fora dos blocos são ignoradas;
+- "[CONCEITO]" abre um bloco, "[/CONCEITO]" fecha (sem diferenciar
+  maiúsculas/minúsculas; espaços em branco nas pontas são ignorados);
+- faltando o fechamento, o fim do arquivo fecha o bloco;
+- dentro do bloco, cada linha é "Campo: valor" (o nome do campo não
+  diferencia maiúsculas/minúsculas e aceita "Definição" ou "Definicao",
+  "Relações" ou "Relacoes"; espaços ao redor do ':' são ignorados);
+- campos desconhecidos e linhas sem ':' são ignorados;
+- campos ausentes são opcionais — só o Nome é obrigatório (bloco sem
+  Nome é descartado);
+- valores maiores que 1024 bytes são recusados (o bloco é descartado);
+- linhas maiores que 4096 bytes são ignoradas.
+```
+
+Listas (Propriedades e Relações): os itens são separados por `,` e
+o último por ` e ` (o formato do plano: `"Água, atmosfera e solo."`).
+Um ponto final no fim do valor é o ponto da frase, não parte do
+último item, e é descartado. Itens repetidos (sem diferenciar
+maiúsculas/minúsculas e acentos) entram uma só vez; no máximo 64
+itens por lista.
+
+### 14.3 Comparação de nomes e atualização por mesclagem
+
+```
+- nomes não diferenciam maiúsculas/minúsculas nem acentos latinos
+  (mesma regra do tokenizador, §11.2): "Terra", "terra" e "TERRA"
+  são o mesmo conceito;
+- reler um conceito com o mesmo nome ATUALIZA (mescla) em vez de
+  duplicar: os campos presentes no novo bloco substituem os antigos;
+  os ausentes são mantidos (reler um bloco só com Nome e Definição
+  não apaga a categoria, as propriedades nem as relações que já
+  estavam lá). Listas presentes substituem a lista inteira; listas
+  ausentes mantêm a antiga.
+```
+
+### 14.4 Relações e busca
+
+```
+- relação direta: Terra —relaciona→ Sol (o destino é só um nome e
+  não precisa existir na base);
+- relação reversa: os conceitos que relacionam um nome (associação
+  entre conhecimentos — ex.: Sol e Lua relacionam a Terra);
+- busca por palavra: substring, sem diferenciar maiúsculas/
+  minúsculas e acentos, no nome, na definição e nas propriedades.
+```
+
+### 14.5 Frases de treino (integração com a rede autorregressiva)
+
+Para cada conceito, na ordem em que foi aprendido, uma frase por
+linha:
+
+```
+1. definição (se houver): a definição como está, garantindo '.'
+   no fim ("A Terra é um planeta do Sistema Solar.");
+2. categoria (se houver): "A categoria de {nome} é {categoria}."
+   ("A categoria de Terra é Planeta.");
+3. propriedades (se houver): "{nome} tem {lista}."
+   ("Terra tem Água, atmosfera e solo.");
+4. relações (se houver): "{nome} se relaciona com {lista}."
+   ("Terra se relaciona com Sol, Lua, vida e água.");
+```
+
+A lista é juntada com ", " e " e " antes do último item ("a",
+"a e b", "a, b e c"). O nome usado é o nome como foi guardado
+("Terra"). O texto gerado alimenta a rede autorregressiva: `abr
+frases` salva as frases num arquivo (para `abr treinar` /
+`abr continuar`) e `abr ensinar` treina direto com elas — treino
+inicial se o modelo não existe, treino contínuo se existe (com o
+registro de hash da v0.4.0: ensinar duas vezes com a mesma base não
+treina de novo, retorna 2).
+
+### 14.6 Persistência (formato canônico)
+
+A base é salva no mesmo formato `[CONCEITO]`, com os campos na
+ordem canônica (Nome, Categoria, Definição, Propriedades, Relações)
+e os campos vazios omitidos; um bloco por vez, com uma linha em
+branco depois de cada um. Salvar duas vezes seguidas produz o mesmo
+texto, byte a byte (ida e volta exata: salvar → carregar → salvar
+não muda nada). O arquivo de conceitos é limitado a 1 MB.
+
+### 14.7 Limites desta versão
+
+- As frases de treino são fixas por conceito (definição + categoria
+  + propriedades + relações): o modelo aprende os fatos, mas não
+  aprende a responder perguntas sobre eles — isso é o motor
+  cognitivo (etapa 10).
+- A qualidade do que o modelo aprende com os conceitos depende do
+  treino autorregressivo (contexto K = 4, geração gulosa — ver
+  §12.6): com poucos conceitos, a geração mistura os temas.
+- Um item de lista não pode conter " e " como parte do item (é
+  tratado como separador) nem ',' (é o outro separador).
+- Uma frase de treino por conceito é limitada a ~2 KB (definição
+  longa ou muitas propriedades podem fazer a geração falhar — nesse
+  caso `kb_training_text` retorna NULL).
+- Os conceitos vivem só na base em arquivo (`conceitos.txt`); não
+  há ainda memória de longo prazo nem associação automática entre
+  conceitos novos e antigos (etapa 9).
+
+## 15. Sistema de memória (Etapa 9)
+
+Seis tipos de memória (PLANO.md §10). Implementação:
+`memory/memory.c`. O tempo é um contador de ticks (`mem_tick`),
+não o relógio do sistema: cada estímulo, episódio e expiração
+usa o tick atual. Isso deixa o comportamento determinístico e
+testável.
+
+### 15.1 Os seis tipos
+
+```
+Sensorial   — últimos estímulos (MEM_SENSORIAL_MAX = 8), com TTL.
+Curto prazo — informações temporárias (MEM_SHORT_MAX = 16).
+Longo prazo — conhecimentos consolidados (MEM_LONG_MAX = 256).
+Associativa — ligações "A lembra B" com força (MEM_ASSOC_MAX = 128).
+Episódica   — experiências em ordem (MEM_EPISODE_MAX = 64).
+Contextual  — a atividade atual (um texto só, ou nenhum).
+```
+
+### 15.2 Estímulo e expiração (sensorial)
+
+```
+mem_stimulus(m, texto)  -> guarda o estímulo com o tick atual
+mem_tick(m)             -> tick += 1; expira os estímulos com
+                           tick_atual - tick_do_estímulo > 5
+```
+
+- `MEM_SENSORIAL_TTL = 5` ticks: um estímulo registrado no tick 0
+  ainda existe no tick 5 e some no tick 6.
+- Quando o sensorial está cheio (8), o estímulo mais antigo sai.
+- O sensorial não entra na busca (`mem_recall` procura só no curto
+  prazo e no longo prazo): ele guarda o que acabou de chegar, não
+  o que já foi guardado.
+
+### 15.3 Curto prazo e usos
+
+```
+mem_remember(m, texto)  -> guarda no curto prazo (ou conta como
+                           mais um uso, se o texto já existe)
+```
+
+- Texto igual não duplica: a comparação não diferencia
+  maiúsculas/minúsculas nem acentos (mesma dobra do tokenizador,
+  §11.2). Registrar de novo soma +1 uso.
+- Quando cheio (16), o item mais antigo sai.
+- Cada item guarda `uses` (quantas vezes foi usado) e o tick do
+  registro.
+
+### 15.4 Lembrar (recuperação)
+
+```
+mem_recall(m, palavra, out, max)  -> itens do curto prazo e depois
+    do longo prazo cujo texto contém a palavra (substring, sem
+    diferenciar maiúsculas/minúsculas e acentos). Cada item
+    devolvido ganha +1 uso (relembrar fortalece).
+```
+
+- A busca é por palavra (substring): "gato" acha "o gato dorme no
+  sofá" e "Gato: O gato é um animal doméstico...".
+- Relembrar fortalece: o uso sobe a cada recuperação — é o que
+  alimenta a consolidação (§15.5).
+- No `abr conversar`, só palavras com 3 ou mais bytes entram no
+  lembrar ("o", "a", "de", "é" batem em quase tudo e só fazem
+  barulho) e o mesmo item não é mostrado duas vezes na mesma fala.
+
+### 15.5 Consolidação (curto prazo -> longo prazo)
+
+```
+mem_consolidate(m)  -> para cada item do curto prazo com
+    uses >= MEM_CONSOLIDATE_USES (3), copia para o longo prazo.
+    Retorna quantos foram consolidados agora.
+```
+
+- A consolidação é idempotente: consolidar de novo um item que já
+  está no longo prazo não conta como uso nem consolida de novo.
+- O item continua no curto prazo depois de consolidado (a cópia é
+  que vai para o longo prazo); ele só sai de lá quando o curto
+  prazo enche ou a atividade muda (§15.8).
+- O longo prazo guarda os usos do item no momento da consolidação
+  (um item consolidado com 3 usos chega lá com usos = 3).
+
+### 15.6 Associações ("A lembra B")
+
+```
+mem_associate(m, de, para)  -> 0 se é nova, 1 se já existia
+    (força +1.0), -1 em erro. Força inicial 1.0.
+mem_recall_assoc(m, chave, out, max)  -> o que `chave` lembra,
+    por força (maior primeiro).
+```
+
+- A associação é dirigida: associar "gato" -> "sofá" não cria
+  "sofá" -> "gato".
+- A força começa em 1.0 e soma +1.0 a cada reforço (associar de
+  novo o mesmo par).
+- A busca da chave não diferencia maiúsculas/minúsculas e acentos.
+- Importar a base de conhecimento cria as associações dos
+  conceitos (§15.7).
+
+### 15.7 Importar a base de conhecimento
+
+```
+mem_import_kb(m, kb)  -> cada conceito vira um fato no longo prazo
+    ("Nome: definição", ou "Nome (Categoria)" sem definição) e cada
+    relação vira uma associação (nome -> relação). Retorna quantos
+    conceitos foram importados.
+```
+
+- Importar de novo não duplica os fatos (o texto igual conta como
+  uso do fato que já existe — relembrar fortalece, §15.4).
+- As associações importadas também não duplicam: importar de novo
+  reforça a força (+1.0 por par).
+
+### 15.8 Episódios e contexto
+
+```
+mem_episode(m, texto)       -> registra o que aconteceu agora,
+    com o tick atual, em ordem (quando cheio, o mais antigo sai).
+mem_set_context(m, texto)   -> define a atividade atual
+    (NULL limpa). mem_context(m) devolve o contexto ou NULL.
+mem_new_activity(m)         -> troca de atividade: esvazia o
+    sensorial, o curto prazo e o contexto. Longo prazo,
+    associações e episódios são mantidos.
+```
+
+- O episódio é a memória do que aconteceu ("o usuário perguntou
+  sobre o gato"), com o tick em que aconteceu.
+- O contexto é o que está acontecendo agora ("conversando sobre
+  o gato") — o `abr conversar` define "conversa com o usuário".
+
+### 15.9 Persistência (formato de texto)
+
+Só o longo prazo, os episódios e as associações são persistidos
+(sensorial, curto prazo e contexto são transitórios por desenho).
+Formato de texto versionado, uma linha por item:
+
+```
+[MEMORIA ABR 1]
+[LONGO]
+<texto> | <usos>
+[/LONGO]
+[EPISODIO]
+<tick> | <texto>
+[/EPISODIO]
+[ASSOCIACAO]
+<de> | <para> | <força com 4 casas>
+[/ASSOCIACAO]
+```
+
+- `mem_save` escreve o arquivo; `mem_load` soma ao que já existe
+  (sem duplicar: fato igual conta como uso, associação igual
+  recebe a força do arquivo). O arquivo é limitado a 1 MB.
+- Salvar duas vezes seguidas produz o mesmo texto, byte a byte
+  (ida e volta exata: salvar → carregar → salvar não muda nada).
+- Carregar um arquivo sem o cabeçalho `[MEMORIA ABR 1]` falha.
+- Textos guardados não podem ter quebra de linha nem `|` (na
+  hora de registrar, `'\n'`, `'\r'` e `'|'` viram espaço) e são
+  truncados em 512 bytes (`MEM_TEXT_MAX`).
+
+### 15.10 Limites desta versão
+
+- O relógio é um contador de ticks, não data/hora: não dá para
+  saber quando (no relógio) uma memória foi registrada, só em
+  que ordem e há quantos ticks.
+- As associações são dirigidas e explícitas: nada cria
+  associações sozinho a partir do texto (só `mem_associate` e a
+  importação da base). Associar conceitos novos com antigos
+  automaticamente é trabalho futuro (etapa 10, motor cognitivo).
+- A busca é por substring, sem stemming: "gato" acha "gatos"? Não
+  — acha "gato" dentro de "gatos" (substring), mas "dormir" não
+  acha "dorme".
+- Capacidades fixas: sensorial 8, curto prazo 16, longo prazo
+  256, associações 128, episódios 64. Quando cheios, os itens
+  mais antigos saem (exceto o longo prazo, que só cresce até o
+  limite — acima dele, consolidar falha silenciosamente para os
+  itens novos).
+- Um item de memória é um texto só: não há memória de números,
+  imagens ou estados da rede (isso é o ambiente mental, etapa 11).
+- A memória não alimenta a rede autorregressiva ainda: lembrar
+  um fato não muda o que o modelo gera — isso é o motor
+  cognitivo (etapa 10).
+
+## 16. Motor cognitivo (Etapa 10)
+
+O motor cognitivo (`cognition/`) é o fluxo de pensamento
+sequencial do ABR: ele recebe uma pergunta em português, usa a
+base de conhecimento (etapa 8), a memória (etapa 9) e a rede
+autorregressiva (etapa 6) — sem reescrevê-las — e produz uma
+resposta em português, mostrando os passos do raciocínio. O
+motor não "sabe" nada por si só: tudo o que ele afirma vem da
+base, da memória ou do modelo, e cada passo carrega uma
+confiança.
+
+### 16.1 Tipos de pergunta
+
+`cog_parse_question` detecta o tipo pelo prefixo da pergunta
+(o mais longo primeiro) e extrai o alvo (o resto da pergunta,
+sem as palavras de abertura "o", "a", "de" e sem pontuação
+final):
+
+| Tipo | Prefixos | Exemplo |
+|------|----------|---------|
+| `COG_O_QUE` | o que é, o que são, qual é, qual são, o que, qual | "o que é a Terra?" |
+| `COG_QUEM` | quem é, quem são, quem | "quem é o gato?" |
+| `COG_ONDE` | onde está, onde fica, onde | "onde está a Lua?" |
+| `COG_COMO` | como | "como funciona o ABR?" |
+| `COG_PORQUE` | por que, porque | "por que a Terra tem água?" |
+| `COG_OUTRO` | (nenhum prefixo casa) | "oi" |
+
+A comparação ignora maiúsculas/minúsculas e acentos (mesma
+dobra do tokenizador, §11.2), mas o alvo guarda o texto
+original — "a Terra" extrai `Terra`, não `terra`.
+
+### 16.2 Identificação do conceito
+
+`identify_concept` tenta, nesta ordem:
+
+1. o alvo inteiro (`kb_find`);
+2. pares de palavras do alvo (`kb_find` — "sistema solar");
+3. palavras soltas (`kb_find`);
+4. busca por substring na base (`kb_search`) — só com palavras
+   de 3 ou mais bytes: palavra curta demais casa dentro de
+   qualquer outra ("oi" casa com "noite", e "oi, tudo bem?"
+   virava a Lua — corrigido na v0.8.0).
+
+O primeiro acerto vence. Se nada casar, o conceito é `NULL` e
+a resposta é honesta (ver §16.7).
+
+### 16.3 Tipos de pensamento
+
+Cada passo do fluxo é um `CogThought`: um tipo, um texto (até
+512 bytes) e uma confiança em [0, 1]:
+
+| Tipo | Confiança | Significado |
+|------|-----------|-------------|
+| `COG_PENS_FATO` | 1.0 | fato da base (definição, propriedades, categoria) |
+| `COG_PENS_MEMORIA` | 0.9 | fato lembrado da memória |
+| `COG_PENS_ASSOCIACAO` | 0.4–0.7 | conceito relacionado (ver §16.5) |
+| `COG_PENS_INFERENCIA` | 0.5–0.7 | conclusão nova, marcada como tal (ver §16.6) |
+| `COG_PENS_MODELO` | prob. do token | sugestão da rede autorregressiva |
+
+### 16.4 O fluxo (`cog_ask`)
+
+1. **Interpretar**: tipo + alvo (§16.1) — pensamento de fato.
+2. **Identificar**: conceito na base (§16.2) — pensamento de
+   fato (ou de fato com confiança 0.0 quando não há conceito).
+3. **Recuperar**: definição e propriedades do conceito
+   (pensamentos de fato); as relações do conceito (pensamento
+   de associação); `mem_recall` no nome do conceito
+   (pensamentos de memória, 0.9). A definição é lembrada com
+   `mem_remember`, então relembrar fortalece — a segunda
+   pergunta sobre o mesmo conceito já acha a definição na
+   memória.
+4. **Ativar associações**: `cog_activate` (§16.5) — um
+   pensamento por ligação (o alvo nunca aparece como ligação
+   de si mesmo).
+5. **Inferir**: `cog_infer` (§16.6) — pensamentos de
+   inferência.
+6. **Sugestão do modelo** (se houver rede): `model_suggest`
+   — o modelo recebe a definição como contexto e prevê o
+   próximo token; o melhor token que não seja especial vira
+   um pensamento de modelo, com a probabilidade como
+   confiança. Tokens especiais (`<bos>`, `<fim>`) são
+   ignorados.
+7. **Compor a resposta** (§16.7) e **registrar**: a pergunta
+   vira estímulo (`mem_stimulus`) e episódio
+   (`mem_episode`, "pergunta: ..."), para a conversa ficar na
+   memória episódica.
+
+### 16.5 Associações (`cog_activate`)
+
+Dado o alvo, devolve ligações (`CogLink`: nome, confiança,
+profundidade, origem) em três camadas:
+
+- **Reversas** (profundidade 1, confiança 0.7): conceitos que
+  se relacionam com o alvo (`kb_related_to`).
+- **Transitivas** (profundidade 2, confiança 0.4): o que os
+  relacionados relacionam — passa pelas relações do alvo e
+  pelas relações dos que relacionam o alvo.
+- **Da memória associativa** (profundidade 1, confiança 0.6):
+  `mem_recall_assoc` no alvo.
+
+Nomes repetidos entram uma só vez, na menor profundidade
+(uma ligação reversa vale mais que uma transitiva para o mesmo
+nome).
+
+### 16.6 Inferências (`cog_infer`)
+
+Cinco regras simples e documentadas:
+
+- **R1 — propriedade transitiva** (confiança 0.5): se A se
+  relaciona com B e B tem a propriedade P, sugere A–P. Ex.:
+  "Terra se relaciona com Luz (por meio de Sol)" — a Terra
+  relaciona o Sol, e o Sol tem a propriedade Luz. Propriedades
+  que A já tem são ignoradas (não é novidade).
+- **R2 — categoria compartilhada** (confiança 0.6): se A e B têm
+  a mesma categoria C, sugere a ligação. Ex.: "Terra e Marte são
+  da mesma categoria (Planeta)".
+- **R3 — relação reversa como fato** (confiança 0.8): se B
+  relaciona A, sugere A–B. Ex.: "Terra se relaciona com Marte
+  (Marte também se relaciona com Terra)". A confiança é a maior
+  entre as inferências porque a relação está escrita na base —
+  só é lida ao contrário.
+- **R4 — propriedade comum** (confiança 0.6): se A e B têm a
+  propriedade P, sugere a ligação. Ex.: "Terra e Marte têm solo
+  em comum".
+- **R5 — menção na definição** (confiança 0.7): se a definição
+  de outro conceito D menciona A, sugere a ligação. Ex.: "Lua
+  menciona Terra na definição" — a definição da Lua é "um
+  satélite natural da Terra".
+
+Toda inferência vai para a resposta marcada como sugestão,
+com a confiança, nunca como fato. O encadeamento (inferência
+sobre inferência) vive no ambiente mental (§18.2): R1 aplicado
+sobre as ligações derivadas de R2/R3/R4, no nível 2.
+
+### 16.7 Composição da resposta e confiança
+
+A resposta é montada em frases, nesta ordem: definição;
+propriedades ("Terra tem Água, atmosfera e solo."); relações
+("Terra se relaciona com Sol, Lua, vida e água."); e, se
+houver, a primeira inferência ("Possível inferência: ... —
+é uma sugestão, não um fato."). Sem definição, a resposta
+usa categoria, propriedades e relações, se existirem.
+
+A confiança da resposta é:
+
+| Situação | Confiança |
+|----------|-----------|
+| com definição | 1.0 |
+| sem definição, mas com categoria/propriedades/relações | 0.8 |
+| conceito achado, sem nada disso | 0.5 |
+| sem conceito, mas outros conceitos se relacionam com o alvo | 0.3 |
+| sem conceito e sem nada | 0.0 |
+
+Sem conceito, a resposta é honesta: "Não encontrei 'X' na
+base de conhecimento" — e, quando houver, completa com quem
+se relaciona com X ("mas Gato, Café se relaciona(m) com
+senhor.").
+
+### 16.8 Limites desta versão
+
+- O encadeamento existe, mas para no nível 2 (ver §18.2): não há
+  negação, comparação nem contagem.
+- O tipo da pergunta não muda a resposta: "onde está a Lua?"
+  responde com a definição da Lua, como "o que é a Lua?" —
+  o tipo só aparece no pensamento inicial.
+- A sugestão do modelo no `cog_ask` é um token só, não uma
+  frase: ela mostra o que a rede prevê depois da definição, mas
+  não entra na resposta. A frase do modelo (vários tokens) é o
+  ambiente mental que gera (§18.1).
+- A pergunta é interpretada por prefixo, não por gramática:
+  perguntas fora do padrão ("a Terra é um planeta?") caem
+  em `COG_OUTRO` e o alvo vira a pergunta inteira.
+- Capacidades fixas: 64 pensamentos por resposta, 64
+  ligações por ativação, 8 inferências por pergunta, 4
+  conceitos por menção no "não encontrei".
+- O motor não escreve na base de conhecimento: aprender
+  continua sendo `abr aprender` (etapa 8).
+
+## 17. Corpus conversacional e conversa gerativa (Etapa 11 da v0.8.0)
+
+A v0.8.0 junta o que já existia — rede autorregressiva (§12),
+motor cognitivo (§16) e memória (§15) — num modo de conversa
+que mostra o que está acontecendo por dentro: os pensamentos
+do motor cognitivo e, palavra por palavra, as 3 candidatas
+mais prováveis da rede.
+
+### 17.1 O corpus (`data/conversa.txt`, 376 linhas)
+
+376 linhas, 188 trocas no formato de diálogo ("Senhor: ..."
+/ "ABR: ..."), escritas para este projeto (nada copiado):
+saudações e despedidas, perguntas e respostas do dia a dia,
+"quem te criou" (Sergio), o que o ABR faz (aprende, lembra,
+pensa, gera), os conceitos da base (Terra, Sol, Lua, gato,
+café), os projetos do Sergio (luna, ABR, Cérebro Neural,
+Minecraft), tempo, comida, casa, dia a dia, animais, lugares,
+sentimentos, pedidos e o "não sei" honesto. As respostas do
+ABR chamam o usuário de "Senhor". Os padrões principais são
+repetidos 2–4 vezes com variações (como em `data/exemplo.txt`),
+para o modelo generalizar em vez de decorar uma frase só.
+
+### 17.2 Treino sem marcadores (`data/conversa-treino.txt`)
+
+O modelo de conversa é treinado do arquivo derivado
+`data/conversa-treino.txt` — o diálogo sem os marcadores
+"Senhor:" / "ABR:" (gerado com `sed -e 's/^Senhor: //' -e
+'s/^ABR: //'`), 376 linhas. O motivo é o contexto K=4: com
+os marcadores, o prompt "Senhor: <fala> ABR:" deixa só 1
+slot de contexto para o conteúdo da fala — os marcadores
+"abr" ":" e "?" ocupam os outros 3, com peso 0,9, e a rede
+quase não vê o que foi perguntado (toda saudação virava
+"sim, senhor, o vento sopra na praia"). Sem os marcadores,
+a resposta começa direto depois da pergunta, e a primeira
+palavra é prevista a partir das últimas palavras da fala:
+"oi, tudo bem?" -> "tudo bem, senhor, e você?" e "tchau."
+-> "tchau, senhor, até logo.". O arquivo com marcadores
+continua sendo a fonte legível do diálogo; o sem marcadores
+é só o formato de treino.
+
+### 17.3 Geração verbosa (`language/generation.c`)
+
+`gen_generate_top3` é a geração gulosa da v0.3.0
+(`ar_generate`), mas cada passo guarda as 3 palavras mais
+prováveis com as probabilidades (`GenStep`: escolhida,
+probabilidade, 3 candidatas). A escolhida é sempre a de
+maior probabilidade (argmax) — o que muda é que dá para VER
+a escolha acontecendo, em vez de só receber o texto pronto.
+`gen_encode_prompt` codifica o prompt só com palavras do
+vocabulário do modelo (busca com `vocab_id`); palavra nova
+é ignorada, não entra no vocabulário nem mexe nos pesos.
+`gen_cut_sentence` corta os ids gerados na primeira frase
+completa (primeiro ".", "?" ou "!" — incluído — ou antes de
+"senhor" ":" / "abr" ":", o próximo turno).
+
+### 17.4 A conversa (`cognition/conversa.c`)
+
+`chat_reply` (motor cognitivo + rede) decide a resposta
+nesta ordem:
+
+1. achou conceito na base -> responde com o fato (como o
+   `perguntar` da v0.7.0);
+2. pergunta "o que é / quem é" sem conceito -> "Não sei o
+   que é '<alvo>', Senhor. Me ensina?" (a rede, com K=4,
+   não vê a palavra perguntada: ela fica fora do contexto
+   e, se é nova, nem está no vocabulário — gerar seria
+   inventar);
+3. fala sem nenhuma palavra conhecida -> "Não sei o que
+   é '<fala>', Senhor.";
+4. senão, gera palavra por palavra com a rede, a partir
+   da fala (terminada com ponto, como no treino: sem
+   sinal final, põe um "." — sem ele, o contexto fica
+   sem o marcador de fim de frase e a rede cai num beco);
+5. sem rede, fica a resposta honesta do motor cognitivo.
+
+A pergunta já vira estímulo e episódio na memória dentro
+do `cog_ask`; a resposta (fato, "não sei" ou gerada) vira
+episódio aqui. O `abr conversar` mostra os pensamentos do
+motor, depois a resposta: fato, "não sei" ou a geração
+palavra por palavra com as 3 candidatas de cada passo.
+
+### 17.5 Limites desta versão
+
+- Contexto K=4 e geração gulosa: o corpus maior dá mais
+  variedade e cobertura, mas o modelo NÃO entende de
+  verdade como um modelo grande — ele prevê a próxima
+  palavra a partir das últimas 4. A "noção do que está
+  fazendo" são os pensamentos explícitos do motor
+  cognitivo (o que processou), não consciência.
+- A resposta gerada é gramatical e no tema do corpus, mas
+  pode derivar para outro padrão no meio da frase: "o sol
+  dorme no sofá" (combinação nova, 0 ocorrências no
+  corpus) continua ", senhor, o vento sopra na praia." —
+  é geração de verdade (a frase não existe no treino),
+  mas a continuação mistura temas. Frases longas derivam
+  mais; a resposta é cortada na primeira frase completa.
+- Mais épocas não ajudam: com 200 épocas o modelo afina
+  os padrões genéricos mais frequentes ("bom dia") e
+  piora as respostas específicas. 100 épocas é o ponto
+  usado (perda 0.73, vocabulário 317 palavras).
+- A sugestão do modelo no `perguntar` (§16.4), com o
+  modelo de conversa, aponta muitas vezes para o marcador
+  de turno ("o", "abr"): a definição não está no corpus
+  de diálogo, então a sugestão é ruído — ela não entra na
+  resposta.
+- O "não sei" das regras 2 e 3 é um texto fixo (modelo),
+  não gerado: é a resposta certa quando o ABR não sabe,
+  e o corpus ensina a mesma frase ("não sei, Senhor, me
+  ensina o que é.").
+
+## 18. Ambiente mental (Etapa 11)
+
+O ambiente mental (`mental/`) é onde o ABR testa pensamentos
+ANTES de responder: gera respostas candidatas (hipóteses),
+avalia cada uma por regras simples e documentadas, e só então
+responde — ou descarta e tenta outra. Se nenhuma passa, a
+resposta é o "não sei" honesto, nunca uma invenção.
+
+### 18.1 As hipóteses (`ment_ask`, `ment_reply`)
+
+Uma simulação testa, nesta ordem, até 8 hipóteses:
+
+| # | Origem | Quando existe | Confiança |
+|---|--------|---------------|-----------|
+| 1 | fato da base | o motor achou o conceito | a da resposta (1.0 com definição) |
+| 2 | frase do modelo | há rede (definição como contexto, ou a pergunta quando não há conceito) | prob. média dos tokens gerados |
+
+No `perguntar`/`pensar`, as hipóteses são a resposta com fatos
+e a frase do modelo. No `conversar`, a hipótese é a resposta do
+`chat_reply` (fato ou texto gerado). A melhor hipótese aceita
+vira a resposta (maior nota; empate fica com a primeira — o
+fato). A frase do modelo é gerada com `gen_generate_top3` (até
+8 tokens, cortada na primeira frase — `ment_model_phrase`): é
+a sugestão do modelo virando frase, não só 1 token (o `cog_ask`
+continua sugerindo 1 token, §16.4).
+
+### 18.2 Encadeamento de inferências (`ment_infer_chain`)
+
+O encadeamento é R1 aplicado sobre ligações derivadas:
+
+```
+nível 1: R1–R5 direto dos fatos (cog_infer, §16.6)
+nível 2: R1 sobre as ligações de R2/R3/R4
+```
+
+Ligações derivadas: reversas (`kb_related_to`), mesma categoria
+(R2) e propriedade comum (R4), sem repetir o mesmo conceito.
+Ligação que já é relação direta do conceito não gera nível 2
+(R1 já a cobre no nível 1). Ex. (base com Marte): R3 dá
+Terra–Marte (Marte relaciona a Terra); Marte tem poeira, que a
+Terra não tem -> nível 2: "Terra se relaciona com poeira (por
+meio de Marte) — encadeado", confiança 0.4 (menor que R1, 0.5:
+é um palpite construído sobre outro palpite). Os pensamentos
+do nível 2 entram na lista do motor, marcados "encadeado".
+
+O nível 2 para por construção: as ligações dele apontam para
+propriedades, que não têm propriedades — não há nível 3 com
+estas regras.
+
+### 18.3 Avaliação de hipóteses (`ment_eval_hypothesis`)
+
+Quatro checagens, todas por substring (sem diferenciar
+maiúsculas/minúsculas e acentos — mesma dobra do tokenizador,
+§11.2):
+
+```
+usa_fatos       — o texto contém o nome do conceito ou uma
+                  palavra (3+ bytes) da definição, das
+                  propriedades ou das relações dele.
+sem_contradição — o texto não diz "<nome> é <categoria de
+                  outro conceito>" (só o padrão "é <artigo?>
+                  <palavra>" depois do nome; a categoria do
+                  próprio conceito não é contradição: "a Terra
+                  é um planeta" é fato, mesmo que Marte também
+                  seja Planeta).
+confiança_ok    — confiança >= 0.5 (regra estrita) ou >= 0.4
+                  (regra leve, conversa livre).
+não_vazio       — o texto tem ao menos uma palavra.
+```
+
+Nota:
+
+```
+nota = 0.5 + 0.25*usa_fatos + 0.15*confiança_ok
+       - 0.5*contradição - 0.3*vazio        (limitada a [0, 1])
+```
+
+Aceita se: não vazia, sem contradição, usa fatos, confiança ok
+e nota >= 0.7. Fato da base é sempre aceito (nota 1.0, motivo
+"fato da base — confiável").
+
+Três casos:
+
+- **Conceito perguntado existe** (regra estrita): a hipótese é
+  conferida contra ele. Ex.: "a terra tem água e solo."
+  (conf. 0.8) é aceita; "a Terra é uma estrela" (conf. 0.9)
+  é rejeitada — contradiz a base.
+- **Perguntou por algo que não existe na base**: usa_fatos é
+  sempre 0 — nenhuma frase sobre outra coisa responde. Ex.:
+  "o que é abacaxi?" com a frase "não sei, senhor, tudo bem?"
+  (conf. 0.87) é rejeitada.
+- **Conversa livre** (sem alvo perguntado): se a resposta
+  afirma algo sobre um conceito conhecido, vale a regra
+  estrita contra ele; se não afirma nada sobre conceito
+  nenhum, vale a regra leve (basta não estar vazia e ter
+  confiança >= 0.4). Ex.: "tudo bem, senhor, e você?"
+  (conf. 0.84) é aceita como conversa livre.
+
+Cada avaliação guarda o motivo em português ("aceita: usa
+fatos, sem contradição (nota 0.90)" / "rejeitada: contradiz a
+base ('estrela')"), mostrado na simulação.
+
+### 18.4 Estados internos (`ment_state_for`)
+
+O estado é derivado do resultado, não guardado — e não é
+fingimento: é uma leitura direta da confiança e das rejeições:
+
+```
+nada aceito              -> confuso   (resposta: "não sei")
+alguma hipótese rejeitada, mas respondeu -> inseguro
+respondeu com inferência ou confiança < 0.9 -> curioso
+respondeu com fatos, confiança >= 0.9, nada rejeitado -> calmo
+```
+
+Ex.: "quem é o gato?" (fato, sem inferência) -> calmo; "o que
+é a Terra?" (fato + inferência) -> curioso; "o que é Marte?"
+com a frase do modelo rejeitada -> inseguro; "o que é
+abacaxi?" (nada passou) -> confuso.
+
+### 18.5 Limites desta versão
+
+- A avaliação é por regras estreitas e documentadas, não é
+  julgamento de verdade: ela confere ancoragem nos fatos e
+  contradição de categoria, mas NÃO confere se a frase
+  responde à pergunta — "o que é a lua?" é aceita como
+  hipótese para "o que é a Terra?" (usa "lua", relação da
+  Terra), mas perde para o fato (nota 1.0) e nunca vira a
+  resposta quando há fato. Sem fato, uma frase sobre outra
+  coisa é rejeitada (§18.3, segundo caso).
+- A contradição só enxerga o padrão "<nome> é <categoria de
+  outro conceito>": outras formas de contradição passam.
+- A frase do modelo é uma continuação da definição (ou da
+  pergunta), não uma resposta construída para a pergunta: com
+  o modelo de conversa, ela muitas vezes é outra pergunta do
+  corpus ("o que é a lua?").
+- O encadeamento para no nível 2; não há negação, comparação
+  nem contagem.
+- Quando a conversa rejeita uma resposta gerada, o episódio
+  "abr disse" já foi registrado pelo `chat_reply` com o texto
+  gerado; a rejeição é registrada num segundo episódio ("abr
+  rejeitou a resposta gerada: <motivo>").
+- Capacidades fixas: 8 hipóteses por simulação, 32 inferências
+  encadeadas, 8 tokens na frase do modelo.
+- O ambiente mental não escreve na base de conhecimento nem no
+  modelo: só lê (a memória registra a pergunta e a resposta,
+  como o motor já fazia).

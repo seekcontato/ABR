@@ -1,5 +1,884 @@
 # MELHORIAS-ABR.md — Histórico do ABR
 
+## v0.9.0 — 2026-12-07
+
+Ambiente mental (etapa 11 do plano): simular e testar
+pensamentos ANTES de responder, com estados internos. O ABR
+gera respostas candidatas (hipóteses), avalia cada uma por
+regras simples e documentadas, e só então responde — ou
+descarta e tenta outra. Se nenhuma passa, a resposta é o "não
+sei" honesto, com o motivo visível. Junto vem o encadeamento
+de inferências (R2–R4, que ficaram para depois na v0.7.0) e a
+sugestão do modelo virando frase, não só 1 token.
+
+### O que foi feito
+
+- **Regras R2, R3 e R4** (`cognition/reasoning.c`,
+  `cognition/reasoning.h`): R2 — categoria compartilhada (0.6,
+  "Terra e Marte são da mesma categoria (Planeta)"); R3 —
+  relação reversa como fato (0.8, "Terra se relaciona com Marte
+  (Marte também se relaciona com Terra)" — a maior confiança
+  entre as inferências, porque a relação está escrita na base);
+  R4 — propriedade comum (0.6, "Terra e Marte têm solo em
+  comum"). Junto com R1 (0.5) e R5 (0.7), o motor agora tem as
+  cinco regras.
+- **Conceito novo na base** (`data/conceitos.txt`): Marte
+  (Planeta, "Marte é um planeta vizinho da Terra.", Solo,
+  poeira e crateras, relação Terra) — existe para demonstrar
+  R2 (mesma categoria que a Terra), R3 (relaciona a Terra),
+  R4 (solo em comum) e o encadeamento. A base agora tem 6
+  conceitos.
+- **Ambiente mental** (`mental/environment.c`,
+  `mental/environment.h`): estados internos derivados
+  (calmo/curioso/inseguro/confuso), hipóteses (fato,
+  inferência, modelo) e a avaliação por quatro checagens —
+  usa_fatos, sem_contradição, confiança_ok, não_vazio — com
+  nota e motivo em português. Regra estrita (confiança >= 0.5)
+  para perguntas sobre conceitos; regra leve (>= 0.4) para
+  conversa livre sem afirmação sobre conceito. Pergunta sobre
+  algo que não existe na base nunca passa.
+- **Simulação** (`mental/simulation.c`,
+  `mental/simulation.h`): `ment_infer_chain` (nível 1 com
+  `cog_infer` + nível 2 com R1 sobre as ligações derivadas de
+  R2/R3/R4 — "Terra se relaciona com poeira (por meio de
+  Marte) — encadeado", confiança 0.4); `ment_model_phrase`
+  (gera até 8 tokens com `gen_generate_top3` e corta na
+  primeira frase); `ment_ask` (envolve o `cog_ask` e testa as
+  hipóteses) e `ment_reply` (envolve o `chat_reply` e testa a
+  resposta gerada — se for rejeitada, responde "não sei
+  responder isso, Senhor." e registra a rejeição na memória).
+- **CLI** (`main.c`, versão 0.9.0): `perguntar`, `pensar` e
+  `demo-cognicao` passam pelo ambiente mental (mostram os
+  pensamentos, a simulação com as hipóteses e a avaliação, o
+  estado interno e a resposta); `conversar` testa a resposta
+  antes de dizer; novo `abr demo-mental` (Terra, Marte, Sol,
+  abacaxi, senhor + teste de contradição com a hipótese
+  inventada "a Terra é uma estrela").
+
+### Verificação (feita por mim)
+
+- Build do zero (`make clean && make`, `-std=c11 -Wall -Wextra`):
+  **0 erros, 0 warnings**.
+- `./abr --version`: `ABR 0.9.0`.
+- `make test`: **915 ok, 0 falharam** (773 -> 915, +142).
+- `./abr demo-mental` (com `conversa.bin` treinado): Terra com
+  26 pensamentos (R1–R5 + 2 encadeados + frase do modelo),
+  hipótese fato aceita (nota 1.00) e frase do modelo aceita
+  ("o que é a lua?", nota 0.90), estado curioso; Marte com a
+  frase do modelo aceita ("a terra é um planeta do sistema
+  solar", nota 0.90); abacaxi com a frase do modelo testada e
+  rejeitada ("não sei, senhor, tudo bem?", nota 0.65 — "não
+  usa fatos da base"), estado confuso, resposta "Não encontrei
+  'abacaxi' na base de conhecimento."; senhor com a frase
+  rejeitada do mesmo jeito; e a hipótese inventada "a Terra é
+  uma estrela" rejeitada por contradição (nota 0.40).
+- `./abr conversar` (roteirizado): "oi, tudo bem?" -> "tudo
+  bem, senhor, e você?" (hipótese aceita pela regra leve, nota
+  0.90); "o que é a Terra?" -> fato; "o que é abacaxi?" ->
+  "Não sei o que é 'abacaxi', Senhor. Me ensina?"; "tchau" ->
+  "tchau, senhor, até logo.".
+- Rejeição de ponta a ponta na conversa: com um modelo treinado
+  só com "a terra é uma estrela.", a fala "a" gera "terra é uma
+  estrela." — testada e rejeitada ("contradiz a base
+  ('estrela')"), resposta "não sei responder isso, Senhor." e
+  episódio "abr rejeitou a resposta gerada" na memória.
+- Comandos antigos continuam iguais: `demo`, `tokens`,
+  `gerar -v`, `demo-cognicao`, `demo-memoria` (agora 7 itens no
+  longo prazo e 14 associações, com o Marte) e `pensar`.
+- Sem referências a x86/SSE/AVX/Vulkan/CUDA/GPU no código novo;
+  só stdlib + libm.
+- Correções durante a verificação: a checagem de contradição
+  marcava "a Terra é um planeta" como contradição porque Marte
+  também é Planeta — a categoria do próprio conceito não é
+  contradição (é fato); o `ment_reply` sem modelo avaliava a
+  resposta honesta do motor como se fosse geração (confiança
+  0.00) e a rejeitava — sem modelo não há hipótese para testar;
+  o `conversar` imprimia "gerando palavra por palavra:" mesmo
+  sem geração. As três com teste de regressão.
+
+### Limites da v0.9.0
+
+- A avaliação confere ancoragem nos fatos e contradição de
+  categoria, mas NÃO confere se a frase responde à pergunta:
+  "o que é a lua?" é aceita como hipótese para "o que é a
+  Terra?" (usa "lua", relação da Terra) — mas perde para o
+  fato (nota 1.0) e nunca vira a resposta quando há fato. Sem
+  fato, uma frase sobre outra coisa é rejeitada.
+- A contradição só enxerga o padrão "<nome> é <categoria de
+  outro conceito>": outras formas de contradição passam.
+- A frase do modelo é uma continuação da definição (ou da
+  pergunta), não uma resposta construída para a pergunta: com
+  o modelo de conversa, ela muitas vezes é outra pergunta do
+  corpus ("o que é a lua?").
+- O encadeamento para no nível 2 por construção (as ligações
+  dele apontam para propriedades, que não têm propriedades);
+  não há negação, comparação nem contagem.
+- Quando a conversa rejeita uma resposta gerada, o episódio
+  "abr disse" já foi registrado pelo `chat_reply` com o texto
+  gerado; a rejeição é registrada num segundo episódio.
+- A sugestão do modelo no `cog_ask` continua sendo 1 token
+  (a frase é só no ambiente mental).
+
+### O que ficou para a v1.0.0
+
+Etapas 12–15 do plano: desenvolvimento neural (neurogênese,
+poda, plasticidade), runtime e scheduler, integração geral e
+testes finais. Depois: transformer com atenção, quando o
+vocabulário e o corpus forem maiores.
+
+## v0.8.0 — 2026-12-07
+
+Corpus de dados maior para o modelo pequeno gerar palavras e
+conversar — o que o Sergio pediu nas palavras dele: o ABR monta
+a resposta palavra por palavra, entende o que o usuário diz e o
+que ele mesmo diz, e tem noção do que está processando e
+raciocinando antes de responder. Junta a rede autorregressiva
+(v0.3.0), o motor cognitivo (v0.7.0) e a memória (v0.6.0) num
+modo de conversa que mostra os pensamentos e, palavra por
+palavra, as 3 candidatas mais prováveis da rede.
+
+### O que foi feito
+
+- **Corpus de conversa** (`data/conversa.txt`): 376 linhas, 188
+  trocas em pt-BR no formato "Senhor: ..." / "ABR: ...",
+  escritas para o projeto (nada copiado): saudações e
+  despedidas, perguntas e respostas do dia a dia, "quem te
+  criou" (Sergio), o que o ABR faz (aprende, lembra, pensa,
+  gera), os conceitos da base (Terra, Sol, Lua, gato, café),
+  os projetos do Sergio (luna, ABR, Cérebro Neural,
+  Minecraft), tempo, comida, casa, dia a dia, animais,
+  lugares, sentimentos, pedidos e o "não sei" honesto. As
+  respostas chamam o usuário de "Senhor". Os padrões
+  principais são repetidos 2–4 vezes com variações (como em
+  `data/exemplo.txt`), para o modelo generalizar em vez de
+  decorar uma frase só.
+- **Treino sem marcadores** (`data/conversa-treino.txt`):
+  derivado do diálogo com `sed -e 's/^Senhor: //' -e
+  's/^ABR: //'` (376 linhas). Com K=4, os marcadores
+  ocupavam 3 dos 4 slots de contexto e a rede quase não via
+  o que foi perguntado — com eles, "oi, tudo bem?" gerava
+  "sim, senhor, o vento sopra na praia." Sem os marcadores,
+  a resposta começa direto depois da pergunta: "oi, tudo
+  bem?" -> "tudo bem, senhor, e você?" e "tchau." -> "tchau,
+  senhor, até logo.". O arquivo com marcadores continua
+  sendo a fonte legível do diálogo; o sem marcadores é só o
+  formato de treino. O treino leva ~4 s (100 épocas, perda
+  0.73, vocabulário 317 palavras).
+- **Geração verbosa** (`language/generation.c`,
+  `language/generation.h`): `gen_generate_top3` — a geração
+  gulosa da v0.3.0, mas cada passo guarda as 3 palavras mais
+  prováveis com as probabilidades (`GenStep`); a escolhida é
+  sempre a de maior probabilidade (argmax). `gen_encode_prompt`
+  codifica o prompt só com palavras do vocabulário (palavra
+  nova é ignorada, não entra no vocabulário nem mexe nos
+  pesos). `gen_cut_sentence` corta a geração na primeira
+  frase completa (primeiro ".", "?" ou "!" — incluído — ou
+  antes de "senhor" ":" / "abr" ":", o próximo turno).
+- **Conversa gerativa** (`cognition/conversa.c`,
+  `cognition/conversa.h`): `chat_reply` decide a resposta
+  nesta ordem — achou conceito, responde com o fato (como o
+  `perguntar`); pergunta "o que é / quem é" sem conceito,
+  responde "Não sei o que é '<alvo>', Senhor. Me ensina?"
+  (a rede, com K=4, não vê a palavra perguntada — gerar
+  seria inventar); fala sem nenhuma palavra conhecida,
+  responde "Não sei o que é '<fala>', Senhor."; senão, gera
+  palavra por palavra com a rede, a partir da fala (terminada
+  com ponto, como no treino — sem sinal final, põe um "."
+  para não cair no beco); sem rede, fica a resposta honesta
+  do motor cognitivo. A resposta (fato, "não sei" ou gerada)
+  vira episódio na memória.
+- **CLI** (`main.c`): `abr conversar [memoria.txt]
+  [conceitos.txt] [modelo.bin]` reescrito — mostra os
+  pensamentos do motor e a resposta (fato / "não sei" /
+  geração com as 3 candidatas de cada passo); usa
+  `conversa.bin` quando existe e nenhum modelo foi passado
+  (sem modelo, responde só com fatos). `abr gerar "texto"
+  [n] [modelo] -v` mostra as candidatas (o modo verboso que
+  o Sergio pediu para VER a geração). Comandos antigos
+  (`/memoria`, `/consolidar`, `/episodios`, `/associar`,
+  `/sair`) mantidos.
+- **Correção junto** (`cognition/thinking.c`): a busca por
+  substring do `identify_concept` aceitava palavra de 2
+  letras — "oi" casava com "noite" e "oi, tudo bem?" virava
+  a Lua. Agora só palavras com 3 ou mais bytes entram na
+  busca (`MODELO.md §16.2`).
+- **Testes** (`tests/teste_unidade.c`): +123 checagens —
+  **773 no total, 0 falhas** (geração verbosa com
+  candidatas ordenadas e escolhida = candidata 0, prompt só
+  com palavras conhecidas, corte na primeira frase,
+  conversa com fato, geração, "não sei" com o alvo e com
+  palavra nova, sem rede, corpus com 376 linhas e treino
+  sem marcadores).
+
+### Arquivos
+
+```text
+abr/
+├── data/conversa.txt, data/conversa-treino.txt
+├── language/generation.c, language/generation.h
+├── cognition/conversa.c, cognition/conversa.h
+├── cognition/thinking.c (correção da busca: 3+ bytes)
+├── main.c (conversar reescrito, gerar -v, versão 0.8.0)
+├── Makefile (generation.c e conversa.c no build e nos testes)
+├── tests/teste_unidade.c
+├── MODELO.md (§16.2 corrigido, §17 corpus e conversa)
+├── MELHORIAS-ABR.md
+└── README.md
+```
+
+### Verificação (feita por mim)
+
+- Build do zero (`make clean && make`, `-std=c11 -Wall -Wextra`):
+  **0 erros, 0 warnings**.
+- `./abr --version`: `ABR 0.8.0`.
+- `./abr treinar data/conversa-treino.txt 100 conversa.bin`:
+  100 épocas, ~4 s, perda 0.73, vocabulário 317 palavras.
+- `abr conversar` (entrada roteirizada, 6 falas):
+  - "oi, tudo bem?" -> gerado "tudo bem, senhor, e você?"
+    (passo 1: "tudo" 0.39, "oi" 0.26, "<fim>" 0.22);
+  - "o que é a Terra?" -> fato ("A Terra é um planeta do
+    Sistema Solar. ...", confiança 1.00);
+  - "me fala do gato" -> fato ("O gato é um animal
+    doméstico que dorme no sofá. ...");
+  - "o que é abacaxi?" -> "Não sei o que é 'abacaxi',
+    Senhor. Me ensina?";
+  - "morango" (palavra realmente nova, 0 ocorrências no
+    corpus) -> "Não sei o que é 'morango', Senhor.";
+  - "tchau" -> gerado "tchau, senhor, até logo." (passo 1:
+    "tchau" 0.42, "quem" 0.27, "tudo" 0.17).
+  Memória salva com 12 episódios (pergunta + resposta por
+  fala).
+- Combinação nova (prova de geração, não cópia): "o sol
+  dorme no sofá" tem 0 ocorrências no corpus e o modelo
+  continuou ", senhor, o vento sopra na praia." — é
+  geração de verdade, mas a continuação mistura temas
+  (ver Limites).
+- `make test`: **773 ok, 0 falharam**.
+- Correções durante a verificação: com os marcadores de
+  turno no treino, a saudação gerava "sim, senhor, o vento
+  sopra na praia." (o contexto K=4 ficava sem o conteúdo
+  da fala — treino passou a ser sem marcadores); sem ponto
+  final no prompt, toda fala caía no beco "é de noite a lua
+  brilha?" (o prompt agora termina com ponto); "oi, tudo
+  bem?" casava com a Lua por causa de "noite" (busca agora
+  exige 3+ bytes); 200 épocas pioraram as respostas (o
+  modelo afina os padrões genéricos — "bom dia" — e perde
+  os específicos; 100 épocas é o ponto); warning
+  `-Wformat-truncation` no `copiar_curto` (agora com
+  precisão limitada pelo tamanho do destino).
+
+### Limites da v0.8.0
+
+- Contexto K=4 e geração gulosa: o corpus maior dá mais
+  variedade e cobertura, mas o modelo NÃO entende de
+  verdade como um modelo grande — ele prevê a próxima
+  palavra a partir das últimas 4. A "noção do que está
+  fazendo" são os pensamentos explícitos do motor cognitivo
+  (o que processou), não consciência.
+- A resposta gerada é gramatical e no tema do corpus, mas
+  pode derivar para outro padrão no meio da frase: "o sol
+  dorme no sofá" continua ", senhor, o vento sopra na
+  praia.". Frases longas derivam mais; a resposta é cortada
+  na primeira frase completa.
+- O "não sei" é um texto fixo (modelo), não gerado: é a
+  resposta certa quando o ABR não sabe, e o corpus ensina
+  a mesma frase ("não sei, Senhor, me ensina o que é.").
+- A sugestão do modelo no `perguntar`, com o modelo de
+  conversa, aponta muitas vezes para o marcador de turno:
+  a definição não está no corpus de diálogo, então a
+  sugestão é ruído — ela não entra na resposta.
+- O próximo passo é o ambiente mental (etapa 11), onde o
+  motor poderá simular e testar pensamentos antes de
+  responder.
+
+## v0.7.0 — 2026-12-07
+
+Etapa 10 do plano: motor cognitivo. Fluxo neural de pensamento
+sequencial sobre os módulos que já existiam — conhecimento
+(v0.5.0), memória (v0.6.0) e rede autorregressiva (v0.3.0) — sem
+reescrever nenhum deles: interpreta a pergunta, identifica o
+conceito, recupera os conhecimentos, ativa as associações,
+produz pensamentos intermediários explícitos, infere coisas
+novas (marcadas como inferência, com confiança) e responde em
+português.
+
+### O que foi feito
+
+- **Etapa 10 — Motor cognitivo** (`cognition/`):
+  - `cognition/thinking.c` — o fluxo (`cog_ask`): interpretar a
+    pergunta (`cog_parse_question`: tipo por prefixo — o que é /
+    quem é / onde / como / por quê — e alvo, sem artigo nem
+    pontuação final; a comparação ignora maiúsculas/minúsculas
+    e acentos, mas o alvo guarda o texto original), identificar
+    o conceito (alvo inteiro, pares de palavras, palavras
+    soltas, busca por substring), recuperar definição,
+    propriedades e relações (pensamentos de fato, confiança
+    1.0), lembrar da memória (`mem_recall` no nome do conceito,
+    confiança 0.9) e lembrar a definição (`mem_remember`, para
+    a segunda pergunta já achar na memória), ativar as
+    associações, inferir, pedir a sugestão do modelo (quando
+    há rede: a definição como contexto, o melhor token não
+    especial vira pensamento de modelo, com a probabilidade
+    como confiança) e compor a resposta. A pergunta vira
+    estímulo e episódio na memória. Sem conceito, a resposta é
+    honesta ("Não encontrei 'X' na base de conhecimento") e
+    diz quem se relaciona com X, quando houver. Confiança da
+    resposta: 1.0 com definição, 0.8 sem definição (mas com
+    categoria/propriedades/relações), 0.5 só com o conceito,
+    0.3 sem conceito (mas com quem se relaciona), 0.0 sem nada.
+  - `cognition/association.c` — `cog_activate`: reversas
+    (quem se relaciona com o alvo, profundidade 1, 0.7),
+    transitivas (o que os relacionados relacionam,
+    profundidade 2, 0.4) e da memória associativa
+    (`mem_recall_assoc`, profundidade 1, 0.6). Nomes repetidos
+    entram uma só vez, na menor profundidade; o próprio alvo
+    nunca aparece como ligação de si mesmo.
+  - `cognition/reasoning.c` — `cog_infer`, duas regras
+    documentadas: R1, propriedade transitiva (se A se
+    relaciona com B e B tem a propriedade P, sugere A–P,
+    confiança 0.5; propriedades que A já tem são ignoradas) e
+    R5, menção na definição (se a definição de outro conceito
+    menciona A, sugere a ligação, confiança 0.7). R2/R3/R4
+    ficam para versões futuras. Toda inferência vai para a
+    resposta marcada ("Possível inferência: ... — é uma
+    sugestão, não um fato.").
+  - Tipos de pensamento (`CogThoughtKind`): fato, memória,
+    associação, inferência e modelo; cada um com texto (até
+    512 bytes) e confiança. Até 64 pensamentos por resposta,
+    64 ligações por ativação, 8 inferências por pergunta.
+  - Comandos (`main.c`): `abr perguntar "pergunta" [base]
+    [memoria.txt] [modelo.bin]` (uma pergunta só, mostra os
+    pensamentos numerados e a resposta com a confiança;
+    salva a memória se foi passada); `abr pensar [base]
+    [memoria.txt] [modelo.bin]` (modo interativo, `/sair`
+    salva a memória); `abr demo-cognicao` (demonstração
+    roteirizada com 7 perguntas sobre `data/conceitos.txt`:
+    Terra, Sol, gato, Lua, "por que a Terra tem água?",
+    café e "o que é o senhor?").
+- **Testes** (`tests/teste_unidade.c`): +82 checagens — **650
+  no total, 0 falhas** (tipo da pergunta e alvo, identificação
+  do conceito, fluxo completo com definição/propriedades/
+  relações, inferências R1 e R5, resposta honesta sem
+  conceito, associação transitiva Alfa -> Beta -> Gama,
+  memória com episódio e lembrar na segunda pergunta,
+  sugestão do modelo com probabilidade, perguntas inválidas).
+
+### Arquivos
+
+```text
+abr/
+├── cognition/thinking.c, cognition/thinking.h
+├── cognition/reasoning.c, cognition/reasoning.h
+├── cognition/association.c, cognition/association.h
+├── main.c (perguntar, pensar, demo-cognicao, versão 0.7.0)
+├── Makefile (cognition/*.c no build e nos testes)
+├── MODELO.md (§16 motor cognitivo)
+├── MELHORIAS-ABR.md
+└── README.md
+```
+
+### Verificação (feita por mim)
+
+- Build do zero (`make clean && make`, `-Wall -Wextra`): **0 erros,
+  0 warnings**.
+- `./abr --version`: `ABR 0.7.0`.
+- `./abr demo-cognicao`: 7 perguntas, todas com os fatos
+  certos — Terra ("planeta do Sistema Solar", com inferências
+  "Terra se relaciona com Luz/calor/energia (por meio de Sol)"
+  e "Lua menciona Terra na definição"), Sol ("estrela no centro
+  do Sistema Solar", com "Sol lembra vida/água" indireto),
+  gato ("animal doméstico que dorme no sofá"), Lua ("satélite
+  natural da Terra"), "por que a Terra tem água?" (responde com
+  a definição da Terra), café ("bebida forte e quente") e "o
+  que é o senhor?" (resposta honesta: "Não encontrei 'senhor'
+  na base de conhecimento, mas Gato, Café se relaciona(m) com
+  senhor.", confiança 0.30).
+- `abr pensar` (entrada roteirizada): café e "o senhor?"
+  respondidos igual à demo; `/sair` sai.
+- `abr perguntar` com modelo treinado (`treinar
+  data/exemplo.txt 100` + `perguntar "o que é a Terra?"
+  data/conceitos.txt memoria.txt modelo.bin`): pensamento de
+  modelo "o modelo sugere a continuação 'o' (prob. 0.98)" e a
+  memória salva com 1 episódio; `abr memoria` mostra o
+  episódio "pergunta: o que é a Terra?".
+- `make test`: **650 ok, 0 falharam**.
+- Correções durante a verificação: o alvo aparecia como
+  ligação de si mesmo nas transitivas ("Terra lembra Terra"
+  — agora é ignorado); o vetor de probabilidades era
+  alocado antes de codificar a definição, mas a codificação
+  pode crescer o vocabulário (agora é alocado depois);
+  warnings `-Wformat-truncation` em três `snprintf` (agora
+  com precisão limitada) e includes que faltavam
+  (`tokenizer.h` em `thinking.c`, `stdio.h` em
+  `reasoning.c` e `association.c`).
+
+### Limites da v0.7.0
+
+- As inferências são só R1 e R5: não há encadeamento
+  (inferência sobre inferência), negação, comparação nem
+  contagem.
+- O tipo da pergunta não muda a resposta: "onde está a Lua?"
+  responde com a definição da Lua, como "o que é a Lua?" — o
+  tipo só aparece no pensamento inicial.
+- A sugestão do modelo é um token só, não uma frase: ela
+  mostra o que a rede prevê depois da definição, mas não
+  entra na resposta.
+- A pergunta é interpretada por prefixo, não por gramática:
+  perguntas fora do padrão ("a Terra é um planeta?") caem em
+  `COG_OUTRO` e o alvo vira a pergunta inteira.
+- Capacidades fixas: 64 pensamentos por resposta, 64 ligações
+  por ativação, 8 inferências por pergunta, 4 conceitos por
+  menção no "não encontrei".
+- O motor não escreve na base de conhecimento: aprender
+  continua sendo `abr aprender` (etapa 8).
+
+## v0.6.0 — 2026-12-07
+
+Etapa 9 do plano: sistema de memória. Seis tipos de memória sobre
+a base de conhecimento da v0.5.0 — sensorial (estímulos recentes
+com expiração), curto prazo (temporário, consolida com uso), longo
+prazo (conhecimentos consolidados), associativa (ligações "A lembra
+B" com força), episódica (experiências em ordem) e contextual (a
+atividade atual) — com persistência em arquivo.
+
+### O que foi feito
+
+- **Etapa 9 — Sistema de memória** (`memory/memory.c`):
+  - Relógio interno de ticks (`mem_tick`): o tempo é um contador,
+    não o relógio do sistema — o comportamento é determinístico e
+    testável. Estímulo sensorial expira após 5 ticks
+    (`MEM_SENSORIAL_TTL`); sensorial guarda os últimos 8 estímulos.
+  - Curto prazo (16 itens): texto igual não duplica — conta como
+    mais um uso (a comparação não diferencia maiúsculas/minúsculas
+    nem acentos, mesma dobra do tokenizador, `MODELO.md §11.2`).
+  - Lembrar (`mem_recall`): busca por palavra (substring) no curto
+    prazo e depois no longo prazo; cada item devolvido ganha +1 uso
+    (relembrar fortalece — é o que alimenta a consolidação).
+  - Consolidação (`mem_consolidate`): itens do curto prazo com 3
+    ou mais usos vão para o longo prazo (cópia, idempotente —
+    consolidar de novo não conta como uso nem consolida de novo).
+  - Associações (`mem_associate` / `mem_recall_assoc`): dirigidas
+    ("gato" -> "sofá" não cria "sofá" -> "gato"), força 1.0 na
+    criação e +1.0 a cada reforço, devolvidas por força (maior
+    primeiro).
+  - Episódios (`mem_episode`): o que aconteceu, com o tick, em
+    ordem (64 no máximo; quando cheio, o mais antigo sai).
+  - Contexto (`mem_set_context` / `mem_context`): a atividade
+    atual, um texto só.
+  - Troca de atividade (`mem_new_activity`): esvazia o sensorial,
+    o curto prazo e o contexto; longo prazo, associações e
+    episódios ficam.
+  - Importar a base (`mem_import_kb`): cada conceito vira um fato
+    no longo prazo ("Nome: definição") e cada relação vira uma
+    associação (nome -> relação). Importar de novo não duplica.
+  - Persistência (`mem_save` / `mem_load`): formato de texto
+    versionado `[MEMORIA ABR 1]` com seções `[LONGO]`,
+    `[EPISODIO]` e `[ASSOCIACAO]`; só o longo prazo, os episódios
+    e as associações são persistidos (sensorial, curto prazo e
+    contexto são transitórios por desenho). Ida e volta exata —
+    salvar, carregar e salvar de novo não muda nada, byte a byte.
+  - Comandos (`main.c`): `abr demo-memoria` (demonstração
+    roteirizada: estímulos, lembrar, associações, consolidação,
+    episódio, expiração, importar conceitos, persistir/recarregar,
+    nova atividade); `abr conversar [memoria.txt]
+    [conceitos.txt]` (conversa interativa com memória: cada fala é
+    um estímulo e um episódio; o ABR lembra dos fatos e das
+    associações que as palavras da frase puxam; comandos
+    `/memoria`, `/consolidar`, `/episodios`, `/associar A B`,
+    `/sair` — salva ao sair); `abr memoria [memoria.txt]`
+    (mostra o estado da memória salva).
+  - No `abr conversar`, só palavras com 3 ou mais bytes entram no
+    lembrar ("o", "a", "de", "é" batem em quase tudo e só fazem
+    barulho) e o mesmo fato não é mostrado duas vezes na mesma
+    fala.
+- **Testes** (`tests/teste_unidade.c`): +140 checagens — **568 no
+  total, 0 falhas** (sensorial com TTL e capacidade, curto prazo
+  com dedupe e capacidade, lembrar com usos, consolidação
+  idempotente, associações dirigidas e por força, episódios com
+  tick, contexto e troca de atividade, importação da base,
+  persistência com ida e volta exata e arquivo inválido).
+
+### Arquivos
+
+```text
+abr/
+├── memory/memory.c, memory/memory.h
+├── main.c (demo-memoria, conversar, memoria, versão 0.6.0)
+├── Makefile (memory/memory.c no build e nos testes)
+├── MODELO.md (§15 sistema de memória)
+├── MELHORIAS-ABR.md
+└── README.md
+```
+
+### Verificação (feita por mim)
+
+- Build do zero (`make clean && make`, `-Wall -Wextra`): **0 erros,
+  0 warnings**.
+- `./abr --version`: `ABR 0.6.0`.
+- `./abr demo-memoria`: sensorial com 3 estímulos, lembrar "gato"
+  acha o fato, associação "gato -> sofá" com força 2.0,
+  consolidação leva 1 item para o longo prazo, sensorial expira
+  depois de 6 ticks, 5 conceitos importados (longo prazo com 6),
+  persistir/recarregar com 6 no longo prazo, 1 episódio e 13
+  associações, nova atividade esvazia os transitórios e mantém os
+  duráveis.
+- `abr conversar` (entrada roteirizada, com `data/conceitos.txt`):
+  lembra "Gato: O gato é um animal doméstico que dorme no sofá."
+  e as associações "Gato -> Sofá/casa/senhor" ao falar de gato;
+  `/consolidar` leva 2 itens para o longo prazo; ao sair, salva
+  com longo prazo 7, episódios 3 e associações 13; `abr memoria`
+  mostra o estado salvo (transitórios zerados, duráveis intactos).
+- `abr treinar` / `abr gerar` / `abr demo` continuam iguais
+  (geração com 10 épocas só como fumaça — a coerência com 100
+  épocas já foi verificada na v0.3.0).
+- `make test`: **568 ok, 0 falharam**.
+- Correções durante a verificação: `dup_str` não usado em
+  `memory.c` dava warning `-Wunused-function` (removido);
+  `strtok_r` é POSIX, não C11 estrito — a divisão de linhas do
+  `mem_load` foi reescrita à mão; a consolidação contava como uso
+  quando o item já estava no longo prazo (o teste achou — agora
+  é idempotente); o `conversar` repetia o mesmo fato várias vezes
+  por fala (palavras curtas como "o" batiam em tudo — agora só
+  palavras com 3+ bytes lembram e cada fato aparece uma vez por
+  fala).
+
+### Limites da v0.6.0
+
+- O relógio é um contador de ticks, não data/hora: não dá para
+  saber quando (no relógio) uma memória foi registrada, só em que
+  ordem e há quantos ticks.
+- As associações são dirigidas e explícitas: nada cria
+  associações sozinho a partir do texto (só `mem_associate` e a
+  importação da base).
+- A busca é por substring, sem stemming: "dormir" não acha
+  "dorme" (mas "gato" acha "gatos", porque é substring).
+- Capacidades fixas: sensorial 8, curto prazo 16, longo prazo 256,
+  associações 128, episódios 64. Quando cheios, os itens mais
+  antigos saem (o longo prazo só cresce até o limite).
+- A memória não alimenta a rede autorregressiva ainda: lembrar um
+  fato não muda o que o modelo gera — isso é o motor cognitivo
+  (etapa 10, v0.7.0).
+
+## v0.5.0 — 2026-12-07
+
+Etapa 8 do plano: sistema de conhecimento. Aprendizagem por textos
+explicativos estruturados no formato `[CONCEITO]` do plano §6, com
+propriedades, relações, busca e frases de treino que alimentam a rede
+autorregressiva.
+
+### O que foi feito
+
+- **Etapa 8 — Sistema de conhecimento** (`knowledge/concept.c`):
+  - Parser do formato `[CONCEITO]` (Nome, Categoria, Definição,
+    Propriedades, Relações): tolerante a espaços em branco, campos
+    ausentes, linhas fora dos blocos e fim de arquivo sem
+    `[/CONCEITO]`; só o Nome é obrigatório (bloco sem Nome é
+    descartado). Listas separadas por `,` e o último item por ` e `
+    (o formato do plano: `"Água, atmosfera e solo."`); o ponto final
+    do valor é o ponto da frase, não parte do item.
+  - Atualização por mesclagem: reler um conceito com o mesmo nome
+    atualiza em vez de duplicar — os campos presentes no novo bloco
+    substituem os antigos, os ausentes são mantidos. Nomes não
+    diferenciam maiúsculas/minúsculas nem acentos (mesma regra do
+    tokenizador, `MODELO.md §11.2`).
+  - Relações diretas (Terra —relaciona→ Sol) e reversas (quem
+    relaciona a Terra); busca por palavra no nome, na definição e
+    nas propriedades (substring, sem diferenciar maiúsculas e
+    acentos).
+  - Persistência no mesmo formato `[CONCEITO]` (ordem canônica dos
+    campos; ida e volta exata — salvar, carregar e salvar de novo
+    não muda nada, byte a byte).
+  - Frases de treino (`MODELO.md §14.5`): cada conceito gera
+    definição + "A categoria de {nome} é {categoria}." + "{nome}
+    tem {propriedades}." + "{nome} se relaciona com {relações}."
+  - Comandos (`main.c`): `abr aprender <arquivo.txt> [base]`
+    (padrão: `conceitos.txt`); `abr conceito <nome> [base]`;
+    `abr conceitos [base]`; `abr frases <base> [saida]` (padrão:
+    `conceitos-treino.txt`); `abr ensinar <base> [modelo]
+    [epocas]` (padrão: `abr.bin`, 50 épocas) — treino inicial se
+    o modelo não existe, treino contínuo se existe (com o registro
+    de hash da v0.4.0: ensinar duas vezes com a mesma base não
+    treina de novo, saída 2).
+  - `treinar` e `continuar` foram refatorados para
+    `treinar_texto_mem` / `continuar_texto_mem` (o `ensinar`
+    reusa o mesmo caminho); o comportamento e as mensagens deles
+    não mudaram.
+- **Dados** (`data/conceitos.txt`): 5 conceitos de exemplo (Terra,
+  Sol, Lua, Gato, Café) com propriedades e relações entre eles.
+- **Testes** (`tests/teste_unidade.c`): +76 checagens — **428 no
+  total, 0 falhas** (parser, campos ausentes, atualização sem
+  duplicar, relações diretas e reversas, busca, salvar/carregar
+  com ida e volta exata, frases de treino, CRLF).
+
+### Arquivos
+
+```text
+abr/
+├── knowledge/concept.c, knowledge/concept.h
+├── data/conceitos.txt
+├── main.c (aprender, conceito, conceitos, frases, ensinar, versão 0.5.0)
+├── Makefile (knowledge/concept.c no build e nos testes)
+├── MODELO.md (§14 sistema de conhecimento)
+├── MELHORIAS-ABR.md
+└── README.md
+```
+
+### Verificação (feita por mim)
+
+- Build do zero (`make clean && make`, `-Wall -Wextra`): **0 erros,
+  0 warnings**.
+- `./abr --version`: `ABR 0.5.0`.
+- `./abr aprender data/conceitos.txt`: 5 conceitos aprendidos;
+  `abr conceitos` lista os 5; `abr conceito Terra` mostra
+  categoria, definição, propriedades, relações (Sol, Lua, vida,
+  água), "Na base (2)" e "Também relacionado por (2): Sol, Lua".
+- `abr aprender` de novo com o mesmo arquivo: 5 aprendidos, total
+  continua 5 (atualiza, sem duplicar).
+- `./abr frases conceitos.txt treino.txt`: 20 frases de 5 conceitos.
+- `./abr ensinar conceitos.txt conc.bin 100`: treino inicial, perda
+  0.1582, 58 palavras; "a terra" gera "a terra é um planeta do
+  sistema solar." e "o gato" gera "o gato é um animal doméstico que
+  dorme no sofá." — o modelo aprendeu os fatos dos conceitos.
+- `abr ensinar` de novo com a mesma base: "texto já treinado neste
+  modelo — nada feito.", saída 2.
+- `treinar` e `continuar` (refatorados) continuam iguais: "o gato"
+  gera "o gato brinca com a bola." e o contínuo com replay mantém
+  os temas.
+- `make test`: **428 ok, 0 falharam**.
+- Correções durante a verificação: um `/*` dentro de um comentário
+  em `concept.c` dava warning `-Wcomment` (comentário reescrito);
+  o teste do parser esperava 4 propriedades na Terra, mas são 3
+  ("água" é uma relação, não propriedade — o teste estava errado,
+  não o código); o `conceito` mostrava só as relações que existem
+  na base e escondia as demais (agora mostra todas pelo nome, mais
+  "Na base (N)"); o parser passou a dividir as listas também no
+  " e " final e a tirar o ponto da frase, e a atualização passou
+  a mesclar em vez de substituir o conceito inteiro.
+
+### Limites da v0.5.0
+
+- As frases de treino são fixas por conceito: o modelo aprende os
+  fatos, mas não aprende a responder perguntas sobre eles — isso é
+  o motor cognitivo (etapa 10).
+- A qualidade do que o modelo aprende com os conceitos depende do
+  treino autorregressivo (contexto K = 4, geração gulosa — ver
+  `MODELO.md §12.6`): com poucos conceitos, a geração mistura os
+  temas.
+- Um item de lista não pode conter " e " como parte do item (é
+  tratado como separador) nem ',' (é o outro separador).
+- Uma frase de treino por conceito é limitada a ~2 KB (definição
+  longa ou muitas propriedades podem fazer a geração falhar).
+- Os conceitos vivem só na base em arquivo (`conceitos.txt`); não
+  há ainda memória de longo prazo nem associação automática entre
+  conceitos novos e antigos (etapa 9, v0.6.0).
+
+## v0.4.0 — 2026-12-07
+
+Etapa 7 do plano: treinamento inicial e contínuo. O treino inicial
+(`abr treinar`) continua igual; o novo é o contínuo — carregar um
+modelo salvo e continuar treinando com textos novos, sem apagar o
+que já aprendeu.
+
+### O que foi feito
+
+- **Etapa 7 — Treinamento contínuo** (`training/continuous.c`):
+  - `abr continuar <modelo> <novo.txt> [epocas] [saida] [replay.txt]`
+    (padrão: 50 épocas, atualiza o modelo no lugar): carrega pesos +
+    vocabulário, treina o texto novo com lr reduzida à metade
+    (`CONT_LR_FACTOR = 0.5`, restaurada depois) e mistura replay
+    opcional (texto antigo concatenado antes do novo, uma sequência
+    por época). Palavras novas entram no vocabulário e as matrizes
+    crescem junto, sem zerar os pesos antigos.
+  - Registro de textos treinados: o hash FNV-1a (64 bits) de cada
+    texto fica guardado no modelo e é salvo no arquivo (weights.bin
+    v2, abaixo). O `continuar` recusa um texto já treinado (nada
+    feito, saída 2 no CLI). O `treinar` também registra o hash do
+    texto inicial.
+  - Checkpoints: o treino é feito em blocos de 10 épocas e o modelo
+    é salvo em `<saída>.ckpt` depois de cada bloco, no treino
+    inicial e no contínuo.
+  - `abr retomar <checkpoint> <texto.txt> [epocas] [saida]`
+    (padrão: 50 épocas): carrega o checkpoint e treina mais épocas
+    com o mesmo texto, com a lr do modelo (sem reduzir) e sem
+    recusar texto já registrado — é o mesmo treino continuando.
+  - `abr info <modelo>`: mostra contexto, dimensão, lr,
+    vocabulário, épocas, tokens e textos treinados.
+  - Formato weights.bin v2 (`network/autoregressive.c`): a v1 mais o
+    registro de hashes no fim (u32 quantidade + u64 por hash). A
+    carga aceita v1 e v2: um modelo v1 (da v0.3.0) carrega
+    normalmente, com o registro vazio; salvar um v1 carregado o
+    regrava como v2. Ver `MODELO.md §13`.
+- **Dados** (`data/exemplo2.txt`): 24 frases em português sobre rio,
+  mar, praia, pássaro e vento, com padrões repetidos, para demonstrar
+  o treino contínuo.
+- **Testes** (`tests/teste_unidade.c`): +71 checagens — **352 no
+  total, 0 falhas** (hash FNV-1a, registro, codificação com
+  `<bos>`/`<fim>`, treino em blocos com checkpoint, duplicata
+  recusada, retomada, arquivo v1 antigo carregando e regravado como
+  v2, retenção com replay sem contaminação entre os temas).
+
+### Arquivos
+
+```text
+abr/
+├── training/continuous.c, training/continuous.h
+├── network/autoregressive.c, network/autoregressive.h (v2 + registro)
+├── data/exemplo2.txt
+├── main.c (continuar, retomar, info, checkpoints no treinar, versão 0.4.0)
+├── Makefile (training/continuous.c no build e nos testes)
+├── MODELO.md (§13 treinamento contínuo)
+├── MELHORIAS-ABR.md
+└── README.md
+```
+
+### Verificação (feita por mim)
+
+- Build do zero (`make clean && make`, `-std=c11 -Wall -Wextra`):
+  **0 erros, 0 warnings**.
+- `./abr --version`: `ABR 0.4.0`.
+- `./abr treinar data/exemplo.txt 100`: igual à v0.3.0 (21500 tokens,
+  vocabulário 56, perda 0.2284), mais checkpoint em `abr.bin.ckpt` e
+  `abr info` mostrando 1 texto treinado.
+- `./abr continuar abr.bin data/exemplo2.txt 50 abr2.bin
+  data/exemplo.txt` (com replay): 150 épocas, vocabulário 85,
+  perda 0.4097, 2 textos treinados. Gerações: "o rio é fundo e
+  calmo.", "o mar é azul e fundo.", "o gato dorme no sofá." e "o
+  café é forte e quente." — tema novo aprendido e tema antigo
+  mantido.
+- `./abr continuar abr3.bin data/exemplo2.txt 50` (duplicado):
+  "texto já treinado neste modelo — nada feito.", saída 2.
+- `./abr retomar abr.bin.ckpt data/exemplo.txt 10 retomado.bin`:
+  100 -> 110 épocas, perda 0.2173, "o gato dorme no sofá. o gato
+  come ração de manhã."
+- Modelo v1 da v0.3.0 carrega normal (registro vazio) e gera igual
+  ("o gato dorme no sofá. o gato brinca com a bola.").
+- `make test`: **352 ok, 0 falharam**.
+- Correções durante a verificação: a primeira versão do teste de
+  retenção usava textos de 2 frases e esperava "brilha" depois de
+  "a lua" — mas "a lua é" também existe no texto, e com corpus tão
+  pequeno o modelo gerou "no" (o teste estava errado, não o código:
+  os textos do teste passaram a repetir as frases como os arquivos
+  `data/exemplo*.txt`, e as checagens passaram a aceitar as duas
+  continuações válidas e a proibir contaminação entre os temas).
+
+### Limites da v0.4.0
+
+- **A taxa reduzida sozinha NÃO basta.** Verificado: sem replay,
+  depois de continuar com `data/exemplo2.txt`, o modelo misturou os
+  temas ("o gato no mar. a chuva cai no rio.", "o café é azul e
+  fundo."). Com replay, os dois temas ficam. A recomendação é sempre
+  passar o texto antigo como replay no `continuar` (ver
+  `MODELO.md §13.6`).
+- Com corpus muito pequeno (2 frases por tema), o modelo pode
+  misturar os ramos do mesmo prefixo ("a lua" gerou "bonita" em vez
+  de "brilha" ou "é") — com os arquivos `data/exemplo*.txt` (padrões
+  repetidos) a geração fica coerente.
+- O hash detecta só o arquivo byte a byte idêntico: o mesmo conteúdo
+  com outra formatação não é detectado como duplicata.
+- O checkpoint é um único arquivo (`<saída>.ckpt`): cada bloco
+  sobrescreve o anterior (não há histórico de checkpoints).
+- O treino contínuo sempre treina o texto inteiro de novo a cada
+  chamada (não há treino por partes de um arquivo grande); o arquivo
+  de treino continua limitado a 1 MB.
+- Sem sistema de conhecimento ainda (etapa 8, v0.5.0) e sem o resto
+  do armazenamento híbrido (só weights.bin v2).
+
+## v0.3.0 — 2026-12-07
+
+Etapa 6 do plano: rede autorregressiva (previsão do próximo token
+sobre o vocabulário, com treino, geração e salvamento dos pesos). O
+tokenizador e o vocabulário da v0.2.0 foram usados como estão.
+
+### O que foi feito
+
+- **Etapa 6 — Rede autorregressiva** (`network/autoregressive.c`):
+  modelo log-linear com embeddings treináveis (ver `MODELO.md §12`):
+  oculta = média ponderada por recência dos embeddings dos últimos
+  K = 4 tokens; logits = W·h + b; softmax; treino por SGD com
+  entropia cruzada (um passo por posição do texto). Pesos iniciais
+  uniformes em [-0.1, 0.1] com PRNG determinístico (semente fixa) —
+  o treino é reproduzível.
+  - Tokens especiais `<bos>` (id 0) e `<fim>` (id 1), reservados pelo
+    treino; a geração é gulosa (argmax) e para em `<fim>`.
+  - Salvamento e carga em formato weights.bin v1 (magic "ABRW",
+    versão, K, D, V, contadores, vocabulário e matrizes em float32),
+    base do `weights.bin` do plano §13. A carga valida o magic, a
+    versão e os limites, e reconstrói a rede e o vocabulário com os
+    mesmos ids.
+  - A média ponderada por recência (em vez da média simples) foi
+    decisão de verificação: com média simples o modelo virava
+    saco-de-palavras e confundia "o café" com "o gato"; com o peso
+    maior para o token mais recente, todos os prompts do exemplo
+    geram frases coerentes.
+- **CLI** (`main.c`): `abr --version` mostra "ABR 0.3.0";
+  `abr treinar <arquivo.txt> [epocas] [saida]` (padrão: 100 épocas,
+  `abr.bin`; arquivo de treino até 1 MB) e
+  `abr gerar "texto" [n_tokens] [modelo]` (padrão: 20 tokens,
+  `abr.bin`).
+- **Dados** (`data/exemplo.txt`): 32 frases em português com padrões
+  repetidos (o gato, o café, o abr, a rede, a lua, o sol) para treinar
+  e demonstrar.
+- **Testes** (`tests/teste_unidade.c`): +58 checagens — **281 no
+  total, 0 falhas** (previsão segue o padrão treinado, perda cai com
+  as épocas, geração só com ids válidos, salvar/carregar preserva as
+  probabilidades e a geração, erros de arquivo).
+
+### Arquivos
+
+```text
+abr/
+├── network/autoregressive.c, network/autoregressive.h
+├── data/exemplo.txt
+├── main.c (treinar, gerar, versão 0.3.0)
+├── Makefile (network/autoregressive.c no build e nos testes, -lm)
+├── MODELO.md (§12 rede autorregressiva)
+├── MELHORIAS-ABR.md
+└── README.md
+```
+
+### Verificação (feita por mim)
+
+- Build do zero (`make clean && make`, `-std=c11 -Wall -Wextra`):
+  **0 erros, 0 warnings**.
+- `./abr --version`: `ABR 0.3.0`.
+- `./abr treinar data/exemplo.txt 100`: 21500 tokens treinados,
+  vocabulário 56 palavras, perda média 0.23, modelo salvo em
+  `abr.bin`.
+- `./abr gerar "o gato" 12`: "o gato dorme no sofá. o gato brinca
+  com a bola."; "o café" -> "o café é forte e quente. o café acorda
+  o senhor de manhã"; "o abr" -> "o abr aprende com o texto. o abr
+  gera texto novo."; "a rede" -> "a rede aprende com os dados. o
+  texto ensina a rede."; "a lua" -> "a lua é bonita de noite. o sol
+  nasce de manhã."
+- `./abr demo` e `./abr demo-vivo`: inalterados.
+- `make test`: **281 ok, 0 falharam**.
+- Correções durante a verificação: faltava `-lm` no link (expf/log)
+  — adicionado ao Makefile; a média simples do contexto confundia
+  prompts parecidos — trocada por média ponderada por recência
+  (MODELO.md §12.2); o teste da soma das probabilidades usava
+  tolerância 1e-9, mas float32 soma com erro ~1e-7 — ajustado para
+  1e-6; a janela deslizante da geração era alocada com
+  contexto + max_tokens, mas o prompt pode ser maior — corrigido
+  para prompt + max_tokens.
+
+### Limites da v0.3.0
+
+- Contexto curto (K = 4): o modelo só vê os últimos 4 tokens — sem
+  memória de longo alcance e sem atenção; transformer/atenção ficam
+  para versões futuras.
+- Geração gulosa: pode repetir trechos e não tem amostragem por
+  temperatura; a qualidade depende do corpus (com 32 frases, o
+  modelo decora os padrões — com texto variado, a geração mistura
+  mais).
+- Sem treinamento contínuo ainda: `treinar` sempre começa do zero
+  (não carrega um modelo existente para continuar); isso é a etapa 7
+  (v0.4.0).
+- Sem o resto do armazenamento híbrido: só pesos + vocabulário
+  (weights.bin v1); metadata.json, neurons.bin, memory.bin e o
+  resto do plano §13 vêm depois.
+- A busca no vocabulário continua linear (adequada a vocabulários
+  pequenos).
+
 ## v0.2.0 — 2026-12-07
 
 Etapas 4–5 do plano: Sistema Neural Vivo e tokenizador + vocabulário

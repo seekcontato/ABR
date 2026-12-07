@@ -1,0 +1,47 @@
+[CONCEITO]
+Nome: Terra
+Categoria: Planeta
+Definição: A Terra é um planeta do Sistema Solar.
+Propriedades: Água, atmosfera e solo.
+Relações: Sol, Lua, vida e água.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Sol
+Categoria: Estrela
+Definição: O Sol é uma estrela no centro do Sistema Solar.
+Propriedades: Luz, calor e energia.
+Relações: Terra, Lua.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Lua
+Categoria: Satélite
+Definição: A Lua é um satélite natural da Terra.
+Propriedades: Fases, marés e noite.
+Relações: Terra, Sol.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Gato
+Categoria: Animal
+Definição: O gato é um animal doméstico que dorme no sofá.
+Propriedades: Pelo, bigode e rabo.
+Relações: Sofá, casa, senhor.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Café
+Categoria: Bebida
+Definição: O café é uma bebida forte e quente.
+Propriedades: Cafeína, aroma e sabor.
+Relações: Senhor, manhã.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Marte
+Categoria: Planeta
+Definição: Marte é um planeta vizinho da Terra.
+Propriedades: Solo, poeira e crateras.
+Relações: Terra.
+[/CONCEITO]

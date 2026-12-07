@@ -1,0 +1,111 @@
+/* ABR — Artificial Brain Runtime
+ * cognition/thinking.h — Motor cognitivo (PLANO.md §8, etapa 10)
+ *
+ * Fluxo neural de pensamento sequencial sobre os módulos que já
+ * existem (conhecimento da v0.5.0, memória da v0.6.0 e rede
+ * autorregressiva da v0.3.0):
+ *
+ *   1. interpretar a pergunta (tipo + conceito perguntado);
+ *   2. identificar o conceito na base de conhecimento;
+ *   3. recuperar conhecimentos (definição, propriedades, relações
+ *      e o que a memória de longo prazo lembra);
+ *   4. ativar associações (association.c);
+ *   5. produzir pensamentos intermediários (o caminho do raciocínio,
+ *      em texto, com a confiança de cada passo);
+ *   6. desenvolver novos pensamentos (inferências — reasoning.c);
+ *   7. construir a conclusão e responder em português.
+ *
+ * Cada pensamento tem um tipo e uma confiança (ver MODELO.md §16):
+ * fato da base 1.0, memória de longo prazo 0.9, associação 0.4–0.7,
+ * inferência 0.5–0.7, sugestão do modelo = a probabilidade do
+ * token. A resposta final é composta a partir dos fatos; a
+ * inferência aparece marcada como sugestão, nunca como fato.
+ *
+ * O motor não é dono da base, da memória nem da rede: ele só lê
+ * (a memória registra a pergunta como estímulo/episódio e reforça
+ * a definição lembrada — ver MODELO.md §16.5). A base apontada por
+ * `concept` em CogAnswer continua válida enquanto a base viver.
+ */
+#ifndef ABR_COG_THINKING_H
+#define ABR_COG_THINKING_H
+
+#include <stddef.h>
+#include "knowledge/concept.h"
+#include "memory/memory.h"
+#include "network/autoregressive.h"
+
+#define COG_MAX_THOUGHTS 64    /* pensamentos por resposta */
+#define COG_THOUGHT_MAX 512    /* maior pensamento, em bytes */
+#define COG_ANSWER_MAX 2048    /* maior resposta final, em bytes */
+#define COG_TARGET_MAX 128     /* maior alvo da pergunta, em bytes */
+
+/* Tipo da pergunta (detectado pelo começo dela). */
+typedef enum {
+    COG_O_QUE = 0,  /* "o que é ...?" / "qual é ...?" */
+    COG_QUEM,       /* "quem é ...?" */
+    COG_ONDE,       /* "onde está ...?" / "onde fica ...?" */
+    COG_COMO,       /* "como ...?" */
+    COG_PORQUE,     /* "por que ...?" / "porque ...?" */
+    COG_OUTRO       /* nenhum prefixo conhecido */
+} CogQType;
+
+/* Tipo do pensamento intermediário. */
+typedef enum {
+    COG_PENS_FATO = 0,       /* fato da base de conhecimento */
+    COG_PENS_MEMORIA,        /* lembrado da memória de longo prazo */
+    COG_PENS_ASSOCIACAO,     /* associação ativada */
+    COG_PENS_INFERENCIA,     /* inferência (regra — sugestão, não fato) */
+    COG_PENS_MODELO          /* sugestão da rede autorregressiva */
+} CogThoughtKind;
+
+/* Um passo do pensamento: texto + confiança. */
+typedef struct {
+    CogThoughtKind kind;
+    double confidence;              /* 0.0 a 1.0 */
+    char text[COG_THOUGHT_MAX];
+} CogThought;
+
+/* O resultado de pensar sobre uma pergunta. */
+typedef struct {
+    CogQType type;                  /* tipo detectado */
+    char target[COG_TARGET_MAX];    /* conceito perguntado (texto) */
+    const Concept *concept;         /* conceito identificado (NULL se nenhum) */
+    CogThought thoughts[COG_MAX_THOUGHTS];
+    size_t n_thoughts;
+    char answer[COG_ANSWER_MAX];    /* resposta final, em português */
+    double confidence;              /* confiança da resposta */
+    int found;                      /* 1 se achou o conceito */
+} CogAnswer;
+
+/* O motor: base de conhecimento (obrigatória), memória (opcional),
+ * rede + vocabulário (opcionais — sem eles, não há pensamento do
+ * modelo). O motor não é dono de nenhum dos três. */
+typedef struct {
+    KnowledgeBase *kb;
+    Memory *mem;                    /* NULL = sem memória */
+    const AutoregressiveNet *net;   /* NULL = sem modelo */
+    Vocabulary *vocab;              /* NULL = sem modelo */
+} CogEngine;
+
+/* Inicializa o motor (kb é obrigatório; os demais podem ser NULL).
+ * Retorna 0 ou -1. */
+int cog_init(CogEngine *e, KnowledgeBase *kb, Memory *mem,
+             const AutoregressiveNet *net, Vocabulary *vocab);
+
+/* Interpreta a pergunta: detecta o tipo e extrai o alvo (o texto
+ * depois do prefixo, sem artigos e sem '?'). Escreve o alvo em
+ * `target` (até target_size-1 bytes) e retorna o tipo. */
+CogQType cog_parse_question(const char *question, char *target,
+                            size_t target_size);
+
+/* Nome do tipo ("o que é", "quem é", "onde", "como", "por que",
+ * "outra") e do tipo de pensamento ("fato", "memória", "associação",
+ * "inferência", "modelo"). */
+const char *cog_type_name(CogQType type);
+const char *cog_thought_kind_name(CogThoughtKind kind);
+
+/* Pensa sobre a pergunta: roda o fluxo completo e preenche `ans`.
+ * Retorna 0 ou -1 (motor sem base, pergunta NULL). */
+int cog_ask(CogEngine *e, const char *question, CogAnswer *ans);
+
+#endif /* ABR_COG_THINKING_H */
