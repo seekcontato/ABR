@@ -1195,7 +1195,7 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
                    model_path);
         }
     } else {
-        printf("sem modelo de conversa — respostas só com fatos (treine um: abr treinar data/conversa.txt 100 conversa.bin).\n");
+        printf("sem modelo de conversa — respostas só com fatos (treine um: abr treinar data/conversa-treino.txt 100 conversa.bin).\n");
     }
     if (cog_init(&eng, &kb, &m,
                  has_net ? &net : NULL,
