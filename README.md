@@ -1,4 +1,9 @@
-# ABR — Artificial Brain Runtime
+# ABR — Assistente Bioinspirado Reativo
+
+*(Artificial Brain Runtime)*
+
+O ABR é o assistente pessoal do Sergio, inspirado no Jarvis: conhece o próprio nome,
+aprende, lembra, conversa e está aprendendo a obedecer comandos.
 
 Cérebro artificial completo em C11, CPU, baixo consumo de memória,
 feito para rodar no Termux/Android. Sem dependências externas — só stdlib.

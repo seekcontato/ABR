@@ -45,3 +45,11 @@ Definição: Marte é um planeta vizinho da Terra.
 Propriedades: Solo, poeira e crateras.
 Relações: Terra.
 [/CONCEITO]
+
+[CONCEITO]
+Nome: ABR
+Categoria: Assistente
+Definição: O ABR é o Assistente Bioinspirado Reativo, um cérebro artificial criado pelo Sergio para ser o seu assistente pessoal, inspirado no Jarvis.
+Propriedades: Nome, memória, aprendizado, conversa e comandos.
+Relações: Sergio, Senhor, cérebro, rede e assistente.
+[/CONCEITO]
