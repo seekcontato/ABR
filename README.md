@@ -3,7 +3,7 @@
 *(Artificial Brain Runtime)*
 
 O ABR é o assistente pessoal do Sergio, inspirado no Jarvis: conhece o próprio nome,
-aprende, lembra, conversa e está aprendendo a obedecer comandos.
+aprende, lembra e conversa — e aprende com cada conversa, gerando as próprias palavras.
 
 Cérebro artificial completo em C11, CPU, baixo consumo de memória,
 feito para rodar no Termux/Android. Sem dependências externas — só stdlib.
