@@ -1512,3 +1512,115 @@ errado com confiança é pior que "não sei".
   (29 na pergunta da Terra), ainda sobra; o limite é
   devolvido como 500 ("resposta grande demais") se um dia
   estourar.
+
+## 21. Treino autônomo (v0.9.3)
+
+### 21.1 Aprender das conversas
+
+- **Troca pendente**: a cada fala no `conversar` e no
+  `servir`, a troca (fala + resposta) fica pendente — ela só
+  é treinada quando a fala SEGUINTE do usuário não a corrige.
+  A validação é a ausência de correção: se ele continua a
+  conversa, a resposta anterior foi aceita; se ele corrige
+  ("não, é 5", "errado", "você errou", "o certo é...",
+  "na verdade..."), a resposta errada não entra no treino —
+  só a fala dele (`training/autonomo.c`, `auto_troca` +
+  `auto_eh_correcao`).
+- **Detecção de correção**: lista de marcadores em texto
+  dobrado (minúsculas, sem acento — "não é" e "nao e"):
+  frases, não palavras soltas ("não" sozinho não é correção
+  — "não sei" é ignorância, não correção; "errei" não está
+  na lista — é o usuário corrigindo a si mesmo). A detecção
+  é simples e pode errar: quando erra, erra para o lado
+  seguro (a resposta não é treinada). Ver
+  `AUTO_CORRECAO_MARCADORES`.
+- **O treino é leve e não trava a resposta**: acontece DEPOIS
+  de responder (a resposta já foi mostrada/enviada), com
+  AUTO_TREINO_EPOCAS = 3 épocas por troca, lr reduzida e
+  dedup por hash (`cont_train_new_text`). Uma troca de ~10
+  tokens em 3 épocas são ~30 passos de SGD — imperceptível.
+- **Fechamento da sessão**: a última troca nunca é validada
+  (não há fala seguinte): ao sair (`/sair` no `conversar`),
+  treina só a última fala — nunca a última resposta
+  (`auto_fechar_sessao`). No `servir`, que morre com Ctrl+C
+  sem fechar, a última troca se perde (ver §21.4).
+- **Log**: cada troca validada vai para `data/conversas.txt`,
+  no formato de data/conversa.txt ("Senhor: ...\nABR: ...\n",
+  com ponto final) — o log é o corpus futuro. A troca
+  corrigida registra só a fala ("Senhor: ..."), sem a
+  resposta errada. Sem modelo carregado, as trocas só vão
+  para o log (o treino fica para depois).
+
+### 21.2 Treinar sozinho com .txt novos (`abr observar`)
+
+- `abr observar <pasta> [modelo] [epocas]` (padrão:
+  conversa.bin, 50 épocas): varre a pasta por arquivos
+  `.txt` regulares, em ordem alfabética (determinístico),
+  treina cada um com `cont_train_new_text` e move o
+  processado para `<pasta>/treinados/` — treinado ou já
+  treinado (duplicado, pelo hash). Arquivo com erro, vazio
+  ou maior que 1 MB fica na pasta. Resumo impresso:
+  encontrados / treinados / já treinados / erros /
+  ignorados.
+- **Varredura ao iniciar o `servir`**: ao subir, o servidor
+  varre `data/novos/` com o modelo já carregado (50 épocas
+  por arquivo) e imprime o resumo quando há arquivos. Sem a
+  pasta, nada acontece. A pasta tem um
+  `data/novos/README.md` explicando onde jogar os .txt (o
+  `.md` é ignorado pela varredura — só `.txt` é treinado).
+- **Sem vigia em tempo real**: sem inotify no Termux; a
+  varredura é por comando (`observar`) ou ao iniciar o
+  servidor — simples e cabe na memória/CPU do telefone.
+
+### 21.3 Salvamento atômico do modelo
+
+- O `ar_save` abre o arquivo com "wb" (trunca na hora): se o
+  processo morrer no meio da escrita (Ctrl+C no `servir`), o
+  modelo fica vazio ou parcial — foi o que aconteceu com o
+  `conversa.bin` num teste desta versão (0 bytes). O
+  salvamento do treino contínuo agora é atômico
+  (`cont_save_atomic`, `training/continuous.c`): escreve em
+  "<modelo>.tmp" e renomeia por cima — se morrer no meio, o
+  modelo antigo fica intacto (o `.tmp` sujo pode sobrar; é
+  sobrescrito no próximo salvamento). O checkpoint do treino
+  em blocos (`cont_train_ids_chunked`) e os dois salvamentos
+  do auto-treino usam ele.
+- **A lr do arquivo não cai**: o `cont_train_new_text` salva
+  o checkpoint com a lr reduzida (o salvamento acontece
+  durante o treino, antes de restaurar a lr): o auto-treino
+  salva de novo com a lr original depois de treinar — sem
+  isso, cada treino autônomo cortaria a lr do arquivo ao
+  meio (0.10 -> 0.05 -> 0.025...). É o mesmo padrão do
+  segundo `ar_save` no `continuar`.
+
+### 21.4 Limites desta versão
+
+- O treino autônomo aprende texto novo, mas NÃO corrige
+  sozinho respostas erradas já gravadas: uma resposta errada
+  que já foi treinada continua no modelo até ser corrigida
+  por mais treino (ou por um corpus novo). A correção só
+  impede que a resposta errada ENTRE no treino — não apaga
+  o que já entrou.
+- A detecção de correção é por marcadores e pode errar nos
+  dois sentidos: uma correção com palavras fora da lista
+  ("isso aí tá furado") não é detectada (a resposta errada
+  é treinada); uma pergunta com "não é" ("não é verdade
+  que...?") pode ser lida como correção (a resposta não é
+  treinada — lado seguro).
+- Treinar com trocas muito curtas ou fora do padrão do corpus
+  pode deslocar respostas curtas: num teste desta versão,
+  depois de vários treinos com frases de teste ("oi teste
+  5"), "oi" gerou "sair, senhor." e "criou as horas agora
+  são agora a?". O efeito é pequeno e some com mais conversa
+  no padrão do corpus — mas o modelo é K=4 e guloso, e cada
+  treino move os pesos um pouco.
+- No `servir`, a última troca da sessão se perde para o
+  treino (o servidor morre com Ctrl+C sem fechar a sessão);
+  no `conversar`, o `/sair` salva só a última fala.
+- O `observar` treina a rede, não a base de conhecimento: um
+  .txt com `[CONCEITO]` vira texto de treino da rede, não
+  conceito da base (para conceitos, use `abr aprender`).
+- O log `data/conversas.txt` cresce sem limite: é o corpus
+  futuro — quando ficar grande, vale aparar ou treinar o
+  corpus inteiro de novo (`abr treinar
+  data/conversa-treino.txt`).

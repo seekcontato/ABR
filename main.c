@@ -38,6 +38,14 @@
  *                   do motor cognitivo (/sair salva a memória)
  *   abr demo-cognicao  demonstra o motor cognitivo com perguntas
  *                   sobre os conceitos de data/conceitos.txt
+ *   abr demo-mental  demonstra o ambiente mental (v0.9.0)
+ *   abr servir [porta] [memoria.txt] [conceitos.txt] [modelo.bin]
+ *                   interface de chat web (v0.9.2)
+ *   abr observar <pasta> [modelo] [epocas]  treino autônomo (v0.9.3):
+ *                   treina cada .txt novo da pasta e move para
+ *                   <pasta>/treinados/ (padrão: conversa.bin, 50 épocas)
+ *                   — o `conversar` e o `servir` também aprendem
+ *                   sozinhos com as conversas (log em data/conversas.txt)
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -48,6 +56,7 @@
 #include "language/tokenizer.h"
 #include "network/autoregressive.h"
 #include "training/continuous.h"
+#include "training/autonomo.h"
 #include "knowledge/concept.h"
 #include "memory/memory.h"
 #include "cognition/thinking.h"
@@ -56,7 +65,7 @@
 #include "mental/simulation.h"
 #include "web/server.h"
 
-#define ABR_VERSION "0.9.2"
+#define ABR_VERSION "0.9.3"
 #define AR_TREINAR_MAX_BYTES (1024 * 1024)  /* arquivo de treino: até 1 MB */
 
 static void usage(const char *prog)
@@ -78,13 +87,14 @@ static void usage(const char *prog)
     printf("  %s frases <base> [saida]  gera frases de treino dos conceitos (padrão: conceitos-treino.txt)\n", prog);
     printf("  %s ensinar <base> [modelo] [epocas]  treina a rede com as frases dos conceitos (padrão: abr.bin, 50 épocas)\n", prog);
     printf("  %s demo-memoria   demonstra o sistema de memória\n", prog);
-    printf("  %s conversar [memoria.txt] [conceitos.txt] [modelo.bin]  conversa gerativa com o ambiente mental (testa a resposta antes de dizer; comandos: /memoria /consolidar /episodios /associar A B /sair)\n", prog);
+    printf("  %s conversar [memoria.txt] [conceitos.txt] [modelo.bin]  conversa gerativa com o ambiente mental (testa a resposta antes de dizer; comandos: /memoria /consolidar /episodios /associar A B /sair; aprende com as conversas — v0.9.3)\n", prog);
     printf("  %s memoria [memoria.txt]  mostra o estado da memória salva (padrão: memoria.txt)\n", prog);
     printf("  %s perguntar \"pergunta\" [base] [memoria.txt] [modelo.bin]  pensa e simula antes de responder (mostra os pensamentos, as hipóteses testadas e o estado interno)\n", prog);
     printf("  %s pensar [base] [memoria.txt] [modelo.bin]  modo interativo com o ambiente mental (/sair salva a memória)\n", prog);
     printf("  %s demo-cognicao  demonstra o motor cognitivo com perguntas sobre os conceitos\n", prog);
     printf("  %s demo-mental  demonstra o ambiente mental: hipóteses, avaliação, encadeamento e rejeição honesta\n", prog);
     printf("  %s servir [porta] [memoria.txt] [conceitos.txt] [modelo.bin]  interface de chat web em http://127.0.0.1:PORTA (só local; padrão: 8080, memoria.txt, data/conceitos.txt, conversa.bin)\n", prog);
+    printf("  %s observar <pasta> [modelo] [epocas]  treino autônomo: treina cada .txt novo da pasta e move para <pasta>/treinados/ (padrão: conversa.bin, 50 épocas; o `servir` varre data/novos/ ao iniciar)\n", prog);
     printf("  %s test             roda a suíte de testes\n", prog);
 }
 
@@ -511,6 +521,54 @@ static int cmd_retomar(const char *ckpt_path, const char *path,
         }
     }
     free(texto);
+    ar_free(&net);
+    vocab_free(&v);
+    return rc;
+}
+
+/* Treino autônomo com .txt novos numa pasta (v0.9.3, MODELO.md
+ * §21.2): carrega o modelo, treina cada .txt novo da pasta com
+ * `cont_train_new_text` e move o processado para
+ * <pasta>/treinados/. Arquivo com erro ou vazio/grande demais
+ * fica na pasta, para o usuário ver. */
+static int cmd_observar(const char *pasta, const char *model_path,
+                        int epochs)
+{
+    Vocabulary v;
+    AutoregressiveNet net;
+    AutoObsResultado res;
+    int n, rc = 0;
+
+    if (vocab_init(&v, 0) != 0 || ar_init(&net, 0, 0, 0) != 0) {
+        printf("erro: nao consegui criar a rede\n");
+        return 1;
+    }
+    if (ar_load(&net, &v, model_path) != 0) {
+        printf("erro: nao consegui carregar o modelo '%s' (treine primeiro: abr treinar <arquivo>)\n",
+               model_path);
+        ar_free(&net);
+        vocab_free(&v);
+        return 1;
+    }
+    printf("ABR %s — observar pasta (treino autônomo)\n", ABR_VERSION);
+    printf("pasta: %s | modelo: %s (vocabulário: %d palavra(s), %d texto(s) treinado(s)) | épocas por arquivo: %d\n",
+           pasta, model_path, (int)vocab_size(&v),
+           (int)net.n_text_hashes, epochs);
+    n = auto_observar_pasta(pasta, &net, &v, model_path, epochs, &res);
+    if (n < 0) {
+        printf("erro: nao consegui ler a pasta '%s' (existe?)\n", pasta);
+        rc = 1;
+    } else if (n == 0) {
+        printf("nenhum .txt novo em '%s' — nada para treinar.\n", pasta);
+    } else {
+        printf("encontrados: %d | treinados: %d | já treinados: %d | erros: %d | ignorados: %d\n",
+               res.total, res.treinados, res.duplicados, res.erros,
+               res.ignorados);
+        printf("processados movidos para '%s/treinados/'.\n", pasta);
+        printf("modelo '%s' atualizado (vocabulário: %d palavra(s), %d texto(s) treinado(s)).\n",
+               model_path, (int)vocab_size(&v),
+               (int)net.n_text_hashes);
+    }
     ar_free(&net);
     vocab_free(&v);
     return rc;
@@ -1091,6 +1149,7 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
     CogEngine eng;
     Vocabulary v;
     AutoregressiveNet net;
+    AutoAprendiz ap;
     char linha[2048];
     int has_net = 0;
 
@@ -1151,6 +1210,7 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
         return 1;
     }
     mem_set_context(&m, "conversa com o usuário");
+    auto_init(&ap);
     printf("ABR %s — conversar (pensando e gerando palavra por palavra)\n", ABR_VERSION);
     printf("comandos: /memoria /consolidar /episodios /associar A B /sair\n\n");
 
@@ -1225,8 +1285,23 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
             }
             printf("ABR: %s\n", sim.answer);
         }
+        /* Treino autônomo (v0.9.3): depois de responder — a resposta
+         * já foi mostrada, o treino não a atrasa. A troca pendente
+         * só é treinada se esta fala não a corrige. */
+        auto_troca(&ap, has_net ? &net : NULL, has_net ? &v : NULL,
+                   "data/conversas.txt",
+                   has_net ? model_path : NULL, linha, sim.answer);
         printf("\n");
     }
+
+    /* Fecha a sessão: treina só a última fala (a última resposta
+     * nunca foi validada — não há fala seguinte). */
+    auto_fechar_sessao(&ap, has_net ? &net : NULL, has_net ? &v : NULL,
+                       "data/conversas.txt",
+                       has_net ? model_path : NULL);
+    if (ap.aprendeu_alguma)
+        printf("treino autônomo: aprendi com esta conversa (modelo '%s' atualizado).\n",
+               model_path);
 
     if (mem_save(&m, mem_path) != 0) {
         printf("erro: nao consegui salvar a memória em '%s'\n", mem_path);
@@ -1806,6 +1881,23 @@ int main(int argc, char **argv)
         if (argc >= 6)
             model = argv[5];
         return srv_servir(porta, mem, kb, model);
+    }
+    if (strcmp(argv[1], "observar") == 0) {
+        int epochs = AUTO_OBSERVAR_EPOCAS;
+        const char *model = "conversa.bin";
+        if (argc < 3) {
+            printf("Uso: %s observar <pasta> [modelo] [epocas]\n", argv[0]);
+            return 1;
+        }
+        if (argc >= 4)
+            model = argv[3];
+        if (argc >= 5)
+            epochs = atoi(argv[4]);
+        if (epochs < 1)
+            epochs = 1;
+        if (epochs > 10000)
+            epochs = 10000;
+        return cmd_observar(argv[2], model, epochs);
     }
     if (strcmp(argv[1], "test") == 0) {
         printf("Use: make test\n");

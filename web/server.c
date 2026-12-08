@@ -23,6 +23,7 @@
 #include "knowledge/concept.h"
 #include "memory/memory.h"
 #include "network/autoregressive.h"
+#include "training/autonomo.h"
 
 /* ---------------- parse da requisição ---------------- */
 
@@ -528,7 +529,9 @@ static void aparar(char *s)
 }
 
 static void atender_cliente(int fd, CogEngine *eng, Memory *mem,
-                            const char *mem_path)
+                            const char *mem_path, AutoAprendiz *ap,
+                            AutoregressiveNet *net, Vocabulary *v,
+                            const char *model_path)
 {
     char *buf = malloc(SRV_MAX_REQUEST);
     char *json = malloc(SRV_MAX_JSON);
@@ -590,6 +593,13 @@ static void atender_cliente(int fd, CogEngine *eng, Memory *mem,
                 if (mem_path && mem_save(mem, mem_path) != 0)
                     printf("aviso: nao consegui salvar a memória em '%s'\n",
                            mem_path);
+                /* Treino autônomo (v0.9.3): depois de responder —
+                 * a resposta já foi enviada, o treino não a atrasa.
+                 * A troca pendente só é treinada se esta mensagem
+                 * não a corrige. */
+                if (ap)
+                    auto_troca(ap, net, v, "data/conversas.txt",
+                               model_path, msg, sim.answer);
             }
         }
     } else {
@@ -608,6 +618,7 @@ int srv_servir(int porta, const char *mem_path, const char *kb_path,
     CogEngine eng;
     Vocabulary v;
     AutoregressiveNet net;
+    AutoAprendiz ap;
     int has_net = 0;
     int srv, opt = 1;
     struct sockaddr_in addr;
@@ -656,6 +667,21 @@ int srv_servir(int porta, const char *mem_path, const char *kb_path,
     } else {
         printf("sem modelo de conversa — respostas só com fatos (treine um: abr treinar data/conversa-treino.txt 500 conversa.bin).\n");
     }
+    /* Treino autônomo (v0.9.3): ao iniciar, varre data/novos/ por
+     * .txt novos e treina cada um (os processados vão para
+     * data/novos/treinados/). Sem pasta ou sem arquivo, nada
+     * acontece. */
+    auto_init(&ap);
+    if (has_net) {
+        AutoObsResultado obs;
+        int n_obs = auto_observar_pasta("data/novos", &net, &v,
+                                        model_path,
+                                        AUTO_OBSERVAR_EPOCAS, &obs);
+        if (n_obs > 0)
+            printf("observar: 'data/novos': %d arquivo(s) — %d treinado(s), %d já treinado(s), %d erro(s), %d ignorado(s).\n",
+                   obs.total, obs.treinados, obs.duplicados,
+                   obs.erros, obs.ignorados);
+    }
     if (cog_init(&eng, &kb, &m,
                  has_net ? &net : NULL,
                  has_net ? &v : NULL) != 0) {
@@ -698,7 +724,10 @@ int srv_servir(int porta, const char *mem_path, const char *kb_path,
         int fd = accept(srv, NULL, NULL);
         if (fd < 0)
             continue;
-        atender_cliente(fd, &eng, &m, mem_path);
+        atender_cliente(fd, &eng, &m, mem_path, &ap,
+                        has_net ? &net : NULL,
+                        has_net ? &v : NULL,
+                        has_net ? model_path : NULL);
     }
     /* Nunca chega aqui (só com Ctrl+C); o SO fecha o socket. */
     return 0;

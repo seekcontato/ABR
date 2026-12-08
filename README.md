@@ -7,7 +7,7 @@ O plano completo está em [PLANO.md](PLANO.md) (v0.5, 15 etapas).
 O modelo matemático está em [MODELO.md](MODELO.md).
 O histórico de versões está em [MELHORIAS-ABR.md](MELHORIAS-ABR.md).
 
-## Versão atual: 0.9.2
+## Versão atual: 0.9.3
 
 Etapas 1–11 do plano: especificação, modelo matemático neural,
 Núcleo Neural, Sistema Neural Vivo, tokenizador + vocabulário,
@@ -36,7 +36,13 @@ mínimo em 127.0.0.1:8080 e serve uma página de chat no
 navegador do telefone (caixa de texto, histórico, pensamentos
 recolhíveis por mensagem), com o mesmo caminho do `conversar`
 (motor cognitivo + ambiente mental + geração) por trás do
-endpoint POST /api/chat. Falta o desenvolvimento neural, o
+endpoint POST /api/chat. A v0.9.3 é o treino autônomo: o ABR
+aprende sozinho com as conversas (log em `data/conversas.txt`,
+treina a troca validada — a resposta corrigida não entra no
+treino) e com textos `.txt` novos jogados em `data/novos/`
+(`abr observar`, que treina cada um e move para
+`data/novos/treinados/`; o `servir` varre a pasta ao iniciar).
+Falta o desenvolvimento neural, o
 runtime e a integração geral — isso vem nas próximas versões
 (ver "O que falta" abaixo).
 
@@ -362,7 +368,7 @@ Compila com `-std=c11 -Wall -Wextra`, 0 erros e 0 warnings.
 ## Rodar
 
 ```sh
-./abr --version   # ABR 0.9.2
+./abr --version   # ABR 0.9.3
 ./abr demo        # demonstra o Núcleo Neural
 ./abr demo-vivo   # demonstra o Sistema Neural Vivo
 ./abr tokens "Olá, mundo!"  # codifica e decodifica um texto
@@ -382,6 +388,7 @@ Compila com `-std=c11 -Wall -Wextra`, 0 erros e 0 warnings.
 ./abr treinar data/conversa-treino.txt 500 conversa.bin  # treina o modelo de conversa
 ./abr conversar memoria.txt data/conceitos.txt conversa.bin  # conversa gerativa (pensa e gera)
 ./abr servir  # interface de chat web em http://127.0.0.1:8080 (no navegador do telefone)
+./abr observar data/novos  # treino autônomo: treina os .txt novos da pasta e move para data/novos/treinados/
 ./abr memoria memoria.txt  # mostra o estado da memória salva
 ./abr perguntar "o que é a Terra?" data/conceitos.txt  # pensa e responde
 ./abr pensar data/conceitos.txt  # modo interativo do motor cognitivo
@@ -438,8 +445,10 @@ ambiente mental (hipóteses avaliadas, encadeamento de
 inferências, estados internos, rejeição honesta), conversa
 melhorada (gírias, contexto da conversa, conta por regra) e
 interface de chat web (parse HTTP, escape JSON, endpoint
-/api/chat, página de chat).
-**1106 checagens, 0 falhas.**
+/api/chat, página de chat) e treino autônomo (aprender das
+conversas com validação por não-correção, `abr observar`
+para .txt novos, salvamento atômico do modelo).
+**1227 checagens, 0 falhas.**
 
 ## No telefone (Termux)
 
@@ -486,7 +495,8 @@ abr/
 ├── network/
 │   └── autoregressive.c / autoregressive.h  Rede autorregressiva
 ├── training/
-│   └── continuous.c / continuous.h  Treinamento contínuo (v0.4.0)
+│   ├── continuous.c / continuous.h  Treinamento contínuo (v0.4.0) e salvamento atômico (v0.9.3)
+│   └── autonomo.c / autonomo.h      Treino autônomo: aprender das conversas e observar pasta (v0.9.3)
 ├── knowledge/
 │   └── concept.c / concept.h  Sistema de conhecimento (v0.5.0)
 ├── memory/
@@ -506,12 +516,13 @@ abr/
 │   ├── exemplo2.txt                 Texto novo para o treino contínuo
 │   ├── conceitos.txt                Conceitos de exemplo [CONCEITO]
 │   ├── conversa.txt                 Corpus de conversa (diálogo, 582 linhas)
-│   └── conversa-treino.txt          Corpus de conversa sem marcadores (treino)
+│   ├── conversa-treino.txt          Corpus de conversa sem marcadores (treino)
+│   └── novos/                       Pasta de .txt novos para o treino autônomo (v0.9.3; tem README.md)
 ├── tests/
-│   └── teste_unidade.c         Suíte de testes (1106 checagens)
+│   └── teste_unidade.c         Suíte de testes (1227 checagens)
 ├── web/
 │   └── server.c / server.h     Interface de chat web: HTTP mínimo em 127.0.0.1:8080, página de chat, POST /api/chat (v0.9.2)
-├── main.c                      CLI (--version, demo, demo-vivo, tokens, treinar, gerar [-v], continuar, retomar, info, aprender, conceito, conceitos, frases, ensinar, demo-memoria, conversar, memoria, perguntar, pensar, demo-cognicao, demo-mental, servir)
+├── main.c                      CLI (--version, demo, demo-vivo, tokens, treinar, gerar [-v], continuar, retomar, info, aprender, conceito, conceitos, frases, ensinar, demo-memoria, conversar, memoria, perguntar, pensar, demo-cognicao, demo-mental, servir, observar)
 ├── Makefile
 ├── PLANO.md                    Especificação v0.5 (15 etapas)
 ├── MODELO.md                   Modelo matemático (equações)
@@ -521,9 +532,6 @@ abr/
 
 ## O que falta (próximas versões)
 
-- **v0.9.3** (treino autônomo — os dois modos que o Sergio
-  escolheu): aprender das conversas com ele e treinar sozinho
-  com textos .txt novos numa pasta.
 - **v1.0.0** (etapas 12–15): desenvolvimento neural
   (neurogênese, poda, plasticidade), runtime e scheduler,
   integração geral e testes finais.

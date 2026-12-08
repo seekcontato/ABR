@@ -4,6 +4,7 @@
  * Ver MODELO.md §13: lr reduzida no contínuo, replay de texto antigo,
  * registro de hashes dos textos treinados e checkpoints a cada 10 épocas.
  */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "training/continuous.h"
@@ -78,10 +79,30 @@ double cont_train_ids_chunked(AutoregressiveNet *net, Vocabulary *v,
         if (loss < 0.0)
             return -1.0;
         restam -= bloco;
-        if (ckpt_path && ar_save(net, v, ckpt_path) != 0)
+        if (ckpt_path && cont_save_atomic(net, v, ckpt_path) != 0)
             return -1.0;
     }
     return loss;
+}
+
+int cont_save_atomic(AutoregressiveNet *net, Vocabulary *v,
+                     const char *path)
+{
+    char tmp[1024];
+    if (!net || !v || !path || !*path)
+        return -1;
+    if (strlen(path) + 5 >= sizeof(tmp))
+        return -1;
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    if (ar_save(net, v, tmp) != 0) {
+        remove(tmp);
+        return -1;
+    }
+    if (rename(tmp, path) != 0) {
+        remove(tmp);
+        return -1;
+    }
+    return 0;
 }
 
 /* Junta replay + texto novo numa só sequência por época (o replay vem

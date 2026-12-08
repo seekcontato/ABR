@@ -1,5 +1,148 @@
 # MELHORIAS-ABR.md — Histórico do ABR
 
+## v0.9.3 — 2026-12-07
+
+Treino autônomo — o que o Sergio pediu ("uma forma de treinar o
+modelo para ele continuar sozinho"), nos dois modos que ele
+escolheu ("os dois"): aprender das conversas com ele e treinar
+sozinho com textos .txt novos numa pasta. O `conversar` e o
+`servir` aprendem com as trocas (log em `data/conversas.txt`),
+e o comando novo `abr observar <pasta>` treina cada .txt novo
+da pasta e move o processado para `<pasta>/treinados/`. O
+`servir` também varre `data/novos/` ao iniciar.
+
+### O que foi feito
+
+- **Aprender das conversas** (`training/autonomo.c`,
+  `training/autonomo.h` — módulo novo): a troca (fala +
+  resposta) fica pendente (`AutoAprendiz`) e só é treinada
+  quando a fala seguinte do usuário NÃO a corrige. A correção
+  é detectada por marcadores (`auto_eh_correcao`: "não, é 5",
+  "errado", "você errou", "o certo é...", "na verdade..." — com
+  variante sem acento; "não" sozinho não é correção, e "errei"
+  não está na lista). Se corrige, treina só a fala anterior —
+  a resposta errada nunca entra no treino. Ao fechar a sessão
+  (`/sair`), treina só a última fala (a última resposta nunca
+  foi validada). O treino é depois de responder, com 3 épocas
+  por troca (`AUTO_TREINO_EPOCAS`), lr reduzida e dedup por
+  hash (`cont_train_new_text`); sem modelo, as trocas só vão
+  para o log.
+- **Log da conversa** (`data/conversas.txt`): cada troca validada
+  vai para o log no formato de data/conversa.txt ("Senhor:
+  ...\nABR: ...\n", com ponto final) — o log é o corpus futuro.
+  A troca corrigida registra só a fala, sem a resposta errada.
+- **Observar uma pasta** (`abr observar <pasta> [modelo]
+  [epocas]`, padrão conversa.bin, 50 épocas): varre a pasta por
+  `.txt` regulares em ordem alfabética, treina cada um com
+  `cont_train_new_text` e move o processado para
+  `<pasta>/treinados/` — treinado ou já treinado (duplicado,
+  pelo hash). Arquivo com erro, vazio ou maior que 1 MB fica na
+  pasta. Resumo: encontrados / treinados / já treinados /
+  erros / ignorados. Sem vigia em tempo real (sem inotify no
+  Termux).
+- **Varredura ao iniciar o `servir`**: ao subir, o servidor
+  varre `data/novos/` com o modelo já carregado (50 épocas por
+  arquivo) e imprime o resumo quando há arquivos. A pasta tem
+  um `data/novos/README.md` explicando onde jogar os .txt (o
+  `.md` é ignorado — só `.txt` é treinado).
+- **Ganchos**: `cmd_conversar` (treina depois de responder,
+  fecha a sessão no `/sair`) e `atender_cliente` no servidor
+  (treina depois de enviar a resposta) usam o mesmo
+  `auto_troca`.
+- **Salvamento atômico do modelo** (`cont_save_atomic`,
+  `training/continuous.c`): escreve em "<modelo>.tmp" e
+  renomeia por cima — se o processo morrer no meio, o modelo
+  antigo fica intacto. O checkpoint do treino em blocos
+  (`cont_train_ids_chunked`) e os dois salvamentos do
+  auto-treino usam ele.
+- **A lr do arquivo não cai**: o auto-treino salva de novo com
+  a lr original depois de treinar (o `cont_train_new_text`
+  salva o checkpoint com a lr reduzida) — mesmo padrão do
+  segundo `ar_save` no `continuar`.
+
+### Arquivos
+
+```text
+abr/
+├── training/autonomo.c, training/autonomo.h   (novo)
+├── training/continuous.c, training/continuous.h   (cont_save_atomic)
+├── web/server.c   (gancho do auto-treino + varredura de data/novos/ ao iniciar)
+├── main.c   (comando `observar`, gancho no `conversar`, versão 0.9.3)
+├── tests/teste_unidade.c   (teste_autonomo)
+├── data/novos/README.md   (novo)
+├── MODELO.md   (§21)
+├── README.md   (0.9.3)
+└── MELHORIAS-ABR.md   (esta seção)
+```
+
+### Verificação (feita por mim)
+
+- Build do zero (`make clean && make`, `-std=c11 -Wall -Wextra`):
+  **0 erros, 0 warnings**.
+- `./abr --version`: `ABR 0.9.3`.
+- `make test`: **1227 ok, 0 falharam** (1106 → 1227, +121).
+- **Modo (a), conversa roteirizada** (modelo treinado com
+  data/conversa-treino.txt, 500 épocas): "oi" → "oi, senhor.";
+  "o que é o quokka?" → "Não sei o que é 'quokka', Senhor. Me
+  ensina?"; "não, é um animal da austrália" → fato do Gato;
+  "tchau" → "tchau.". O log `data/conversas.txt` ficou:
+  "Senhor: oi.\nABR: oi, senhor.\nSenhor: o que é o
+  quokka?\nSenhor: não, é um animal da austrália.\nABR: O gato
+  é...\nSenhor: tchau." — a resposta "não sei" corrigida NÃO
+  foi registrada (só a pergunta), e o "tchau." final foi
+  registrado sem a resposta (nunca validada). O modelo:
+  hashes 1 → 5, vocabulário 369 → 375 ("quokka" e "austrália"
+  aprendidos), lr 0.10.
+- **Modo (b)**: `data/novos/quokka.txt` (frases repetidas sobre
+  o quokka) → `abr observar data/novos conversa.bin`:
+  encontrados 1, treinados 1, arquivo movido para
+  `data/novos/treinados/`; `abr gerar "o quokka é" 10` → "o
+  quokka é um animal simpático. o quokka vive na austrália."
+  (conteúdo que o modelo não conhecia antes); `observar` de
+  novo → "nenhum .txt novo". O mesmo com a capivara ("a
+  capivara é um animal grande.").
+- **Servidor**: ao iniciar, varreu `data/novos/` (wombat.txt
+  treinado e movido); POST /api/chat "oi, tudo bem?" e "tudo
+  bem, e você?" treinaram a troca (hashes 1 → 2, log com a
+  troca). Estresse: 5 rodadas de servidor com `kill -9` logo
+  depois de mensagens que disparam salvamento — o modelo
+  carregou nas 5 rodadas (nunca corrompeu); os treinos em voo
+  se perderam quando a morte pegou o salvamento (o registro
+  ficou em 6 — o treino da troca é perdido, o modelo não).
+- **Correções no caminho**: o log gravava a fala sem o ponto
+  ("Senhor: oi") — agora pontua, no formato do corpus; o
+  auto-treino deixava a lr do arquivo cair pela metade a cada
+  treino (0.10 → 0.05) — agora salva de novo com a lr original;
+  e o `conversa.bin` ficou com 0 bytes quando um `pkill` pegou
+  o servidor no meio de um `ar_save` — agora o salvamento é
+  atômico (`.tmp` + rename), e o `make test` tem checagens
+  para os três casos (lr, atômico, correção). Os artefatos de
+  demonstração foram limpos e o modelo retreinado do zero
+  (500 épocas, 369 palavras, 1 texto, lr 0.10).
+
+### Limites da v0.9.3
+
+- O treino autônomo aprende texto novo, mas NÃO corrige sozinho
+  respostas erradas já gravadas; a correção só impede que a
+  resposta errada ENTRE no treino.
+- A detecção de correção é por marcadores e pode errar nos dois
+  sentidos (correção fora da lista não é detectada; pergunta
+  com "não é" pode ser lida como correção — lado seguro).
+- Treinar com trocas muito curtas ou fora do padrão do corpus
+  pode deslocar respostas curtas (observado: "oi" → "sair,
+  senhor." depois de vários treinos com frases de teste).
+- No `servir`, a última troca da sessão se perde para o treino
+  (morre com Ctrl+C sem fechar); no `conversar`, o `/sair`
+  salva só a última fala.
+- O `observar` treina a rede, não a base de conhecimento.
+- O log `data/conversas.txt` cresce sem limite.
+
+### O que ficou para a v1.0.0
+
+- Etapas 12–15: desenvolvimento neural (neurogênese, poda,
+  plasticidade), runtime e scheduler, integração geral e testes
+  finais.
+
 ## v0.9.2 — 2026-12-07
 
 Interface de chat web — o que o Sergio pediu ("ter interface

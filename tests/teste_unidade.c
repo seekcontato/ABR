@@ -1,5 +1,5 @@
 /* ABR — Artificial Brain Runtime
- * tests/teste_unidade.c — Suíte de testes da v0.9.2 (sem framework externo)
+ * tests/teste_unidade.c — Suíte de testes da v0.9.3 (sem framework externo)
  *
  * Cada CHECA é uma checagem contada. Roda com `make test`.
  */
@@ -7,6 +7,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include "core/brain.h"
 #include "core/life.h"
 #include "runtime/scheduler.h"
@@ -16,6 +18,7 @@
 #include "language/giria.h"
 #include "network/autoregressive.h"
 #include "training/continuous.h"
+#include "training/autonomo.h"
 #include "knowledge/concept.h"
 #include "memory/memory.h"
 #include "cognition/thinking.h"
@@ -55,6 +58,9 @@ static const char *tmp_teste_arquivos[] = {
     "abr_teste_memoria.txt",
     "abr_teste_memoria2.txt",
     "abr_teste_memoria_ruim.txt",
+    "abr_teste_conversas.txt",
+    "abr_teste_modelo.bin",
+    "abr_teste_modelo.bin.tmp",
     NULL
 };
 
@@ -2735,9 +2741,332 @@ static void teste_servidor(void)
     CHECA(strstr(pagina, "Digite aqui, Senhor") != NULL);
 }
 
+/* ---------------- Treino autônomo (v0.9.3) ---------------- */
+
+static void teste_autonomo(void)
+{
+    const char *log = "abr_teste_conversas.txt";
+    const char *modelo = "abr_teste_modelo.bin";
+
+    /* Detecção de correção: frases que corrigem a resposta
+     * anterior — e frases que NÃO corrigem (a detecção erra para
+     * o lado seguro: "não sei" não é correção). */
+    CHECA(auto_eh_correcao("não, é 5"));
+    CHECA(auto_eh_correcao("Não é isso"));
+    CHECA(auto_eh_correcao("NÃO ERA ASSIM"));
+    CHECA(auto_eh_correcao("errado"));
+    CHECA(auto_eh_correcao("você errou"));
+    CHECA(auto_eh_correcao("isso tá errado"));
+    CHECA(auto_eh_correcao("o certo é 4"));
+    CHECA(auto_eh_correcao("na verdade é outro"));
+    CHECA(auto_eh_correcao("nao foi isso"));
+    CHECA(auto_eh_correcao("não, é vou bem"));
+    CHECA(!auto_eh_correcao("oi"));
+    CHECA(!auto_eh_correcao("eai como vai"));
+    CHECA(!auto_eh_correcao("não sei"));
+    CHECA(!auto_eh_correcao("obrigado, senhor"));
+    CHECA(!auto_eh_correcao("2+2"));
+    CHECA(!auto_eh_correcao("sim, senhor"));
+    CHECA(!auto_eh_correcao(""));
+    CHECA(!auto_eh_correcao(NULL));
+
+    /* Log de conversa: formato de data/conversa.txt, uma linha
+     * por fala, com os marcadores. */
+    remove(log);
+    CHECA(auto_log_troca(log, "oi", "oi, senhor.") == 0);
+    CHECA(auto_log_troca(log, "eai como vai", "vou bem, senhor.") == 0);
+    CHECA(auto_log_troca(log, "tchau", NULL) == 0);
+    {
+        long l = 0;
+        char *t = ler_texto_teste(log, &l);
+        CHECA(t != NULL);
+        if (t) {
+            CHECA(strstr(t, "Senhor: oi.") != NULL);
+            CHECA(strstr(t, "ABR: oi, senhor.") != NULL);
+            CHECA(strstr(t, "Senhor: eai como vai") != NULL);
+            CHECA(strstr(t, "ABR: vou bem, senhor.") != NULL);
+            CHECA(strstr(t, "Senhor: tchau") != NULL);
+            free(t);
+        }
+    }
+    CHECA(auto_log_troca(log, "", "x") == -1);
+    CHECA(auto_log_troca(NULL, "oi", "oi") == -1);
+    /* Quebra de linha na fala não quebra o log (vira espaço). */
+    CHECA(auto_log_troca(log, "oi\ntudo bem?", "tudo bem.") == 0);
+    {
+        long l = 0;
+        char *t = ler_texto_teste(log, &l);
+        CHECA(t != NULL);
+        if (t) {
+            CHECA(strstr(t, "Senhor: oi tudo bem?") != NULL);
+            free(t);
+        }
+    }
+
+    /* Texto de treino da troca: fala + resposta, sem marcadores,
+     * no formato de data/conversa-treino.txt (ponto final). */
+    {
+        char texto[AUTO_TEXTO_TROCA_MAX];
+        CHECA(auto_texto_troca("eai como vai", "vou bem, senhor.",
+                               texto, sizeof(texto)) == 0);
+        CHECA(strcmp(texto, "eai como vai.\nvou bem, senhor.") == 0);
+        CHECA(auto_texto_troca("oi", NULL, texto, sizeof(texto)) == 0);
+        CHECA(strcmp(texto, "oi.") == 0);
+        CHECA(auto_texto_troca("oi?", "tudo bem?", texto,
+                               sizeof(texto)) == 0);
+        CHECA(strcmp(texto, "oi?\ntudo bem?") == 0);
+        CHECA(auto_texto_troca("", "x", texto, sizeof(texto)) == -1);
+        CHECA(auto_texto_troca(NULL, "x", texto, sizeof(texto)) == -1);
+        CHECA(auto_texto_troca("oi", "x", NULL, sizeof(texto)) == -1);
+    }
+
+    /* Aprender com a troca: rede, log, dedup e modelo salvo. */
+    {
+        AutoregressiveNet net, net2;
+        Vocabulary v, v2;
+        double perda;
+        size_t vocab_antes;
+        FILE *f;
+
+        ar_init(&net, 0, 0, 0);
+        vocab_init(&v, 0);
+        remove(modelo);
+        perda = cont_train_new_text(&net, &v,
+            "o gato dorme no sofá. o gato brinca com a bola.",
+            NULL, 100, NULL);
+        CHECA(perda > 0.0);
+        CHECA(net.n_text_hashes == 1);
+        vocab_antes = vocab_size(&v);
+        CHECA(vocab_id(&v, "quokka") < 0); /* palavra nova */
+        CHECA(auto_aprender_troca(&net, &v, log, modelo,
+                                  "o quokka é um animal",
+                                  "o quokka é um animal da austrália.") == 0);
+        CHECA(vocab_id(&v, "quokka") >= 0);
+        CHECA(vocab_size(&v) > vocab_antes);
+        CHECA(net.n_text_hashes == 2);
+        /* O modelo foi salvo: carrega com o registro de hashes. */
+        f = fopen(modelo, "rb");
+        CHECA(f != NULL);
+        if (f)
+            fclose(f);
+        ar_init(&net2, 0, 0, 0);
+        vocab_init(&v2, 0);
+        CHECA(ar_load(&net2, &v2, modelo) == 0);
+        CHECA(net2.n_text_hashes == 2);
+        CHECA(vocab_id(&v2, "quokka") >= 0);
+        /* A lr do arquivo não caiu pela metade: o treino contínuo
+         * salva o modelo com a lr reduzida, e o auto-treino salva
+         * de novo com a lr original (sem isso, cada treino
+         * autônomo cortaria a lr do arquivo ao meio). */
+        CHECA(net2.lr > 0.09f && net2.lr < 0.11f);
+        ar_free(&net2);
+        vocab_free(&v2);
+        /* Salvamento atômico: salva, carrega de volta, e não
+         * sobra .tmp (se o processo morresse no meio, o modelo
+         * antigo ficaria intacto — o .tmp é que ficaria sujo). */
+        CHECA(cont_save_atomic(&net, &v, modelo) == 0);
+        {
+            FILE *ft = fopen("abr_teste_modelo.bin.tmp", "rb");
+            CHECA(ft == NULL);
+            if (ft)
+                fclose(ft);
+        }
+        ar_init(&net2, 0, 0, 0);
+        vocab_init(&v2, 0);
+        CHECA(ar_load(&net2, &v2, modelo) == 0);
+        CHECA(net2.n_text_hashes == 2);
+        ar_free(&net2);
+        vocab_free(&v2);
+        CHECA(cont_save_atomic(NULL, &v, modelo) == -1);
+        CHECA(cont_save_atomic(&net, &v, NULL) == -1);
+        CHECA(cont_save_atomic(&net, &v, "") == -1);
+        /* Mesma troca de novo: duplicado, nada muda. */
+        CHECA(auto_aprender_troca(&net, &v, log, modelo,
+                                  "o quokka é um animal",
+                                  "o quokka é um animal da austrália.") == 1);
+        CHECA(net.n_text_hashes == 2);
+        /* Sem modelo: só loga, não treina. */
+        CHECA(auto_aprender_troca(NULL, NULL, log, NULL,
+                                  "oi", "oi, senhor.") == 0);
+        CHECA(auto_aprender_troca(&net, &v, log, modelo, "", "x") == -1);
+
+        /* Fluxo com validação: a correção invalida a resposta. */
+        {
+            AutoAprendiz ap;
+            char tx[AUTO_TEXTO_TROCA_MAX];
+
+            auto_init(&ap);
+            CHECA(ap.tem_pendente == 0);
+            /* Troca 1 fica pendente: nada treinado ainda. */
+            CHECA(auto_troca(&ap, &net, &v, log, modelo,
+                             "eai como vai", "vou dormir.") == 0);
+            CHECA(ap.tem_pendente == 1);
+            CHECA(net.n_text_hashes == 2);
+            /* Troca 2 corrige a resposta anterior: treina só a
+             * fala anterior, nunca a resposta corrigida. */
+            CHECA(auto_troca(&ap, &net, &v, log, modelo,
+                             "não, é vou bem", "vou bem, senhor.") == 0);
+            CHECA(net.n_text_hashes == 3);
+            CHECA(auto_texto_troca("eai como vai", "vou dormir.",
+                                   tx, sizeof(tx)) == 0);
+            CHECA(!ar_hash_has(&net, cont_hash(tx, strlen(tx))));
+            CHECA(auto_texto_troca("eai como vai", NULL,
+                                   tx, sizeof(tx)) == 0);
+            CHECA(ar_hash_has(&net, cont_hash(tx, strlen(tx))));
+            /* Troca 3 não corrige: a troca 2 é validada e
+             * treinada inteira. */
+            CHECA(auto_troca(&ap, &net, &v, log, modelo,
+                             "tchau", "tchau, senhor.") == 0);
+            CHECA(net.n_text_hashes == 4);
+            CHECA(auto_texto_troca("não, é vou bem", "vou bem, senhor.",
+                                   tx, sizeof(tx)) == 0);
+            CHECA(ar_hash_has(&net, cont_hash(tx, strlen(tx))));
+            /* Fecha a sessão: treina só a última fala, nunca a
+             * última resposta (nunca validada). */
+            CHECA(auto_fechar_sessao(&ap, &net, &v, log, modelo) == 0);
+            CHECA(ap.tem_pendente == 0);
+            CHECA(net.n_text_hashes == 5);
+            CHECA(auto_texto_troca("tchau", NULL,
+                                   tx, sizeof(tx)) == 0);
+            CHECA(ar_hash_has(&net, cont_hash(tx, strlen(tx))));
+            CHECA(auto_texto_troca("tchau", "tchau, senhor.",
+                                   tx, sizeof(tx)) == 0);
+            CHECA(!ar_hash_has(&net, cont_hash(tx, strlen(tx))));
+            CHECA(ap.aprendeu_alguma == 1);
+            /* Fechar de novo não faz nada. */
+            CHECA(auto_fechar_sessao(&ap, &net, &v, log, modelo) == 0);
+            CHECA(net.n_text_hashes == 5);
+            CHECA(auto_troca(NULL, &net, &v, log, modelo,
+                             "oi", "oi") == -1);
+            CHECA(auto_troca(&ap, &net, &v, log, modelo, "", "oi") == -1);
+        }
+        ar_free(&net);
+        vocab_free(&v);
+    }
+
+    /* Observar uma pasta: treina cada .txt novo e move o
+     * processado para treinados/; o vazio fica, o .md nem conta. */
+    {
+        const char *pasta = "abr_teste_novos";
+        AutoregressiveNet net3;
+        Vocabulary v3;
+        AutoObsResultado res;
+        double perda;
+        FILE *f1, *f2, *f3, *f4, *fv;
+        int n_obs;
+
+        mkdir(pasta, 0755);
+        remove("abr_teste_novos/treinados/abr_teste_novo1.txt");
+        remove("abr_teste_novos/treinados/abr_teste_novo2.txt");
+        remove("abr_teste_novos/treinados/copia.txt");
+        remove("abr_teste_novos/abr_teste_novo1.txt");
+        remove("abr_teste_novos/abr_teste_novo2.txt");
+        remove("abr_teste_novos/copia.txt");
+        remove("abr_teste_novos/vazio.txt");
+        remove("abr_teste_novos/notas.md");
+        rmdir("abr_teste_novos/treinados");
+        f1 = fopen("abr_teste_novos/abr_teste_novo1.txt", "w");
+        CHECA(f1 != NULL);
+        if (f1) {
+            fputs("o quokka é um animal da austrália. o quokka vive na austrália.", f1);
+            fclose(f1);
+        }
+        f2 = fopen("abr_teste_novos/abr_teste_novo2.txt", "w");
+        CHECA(f2 != NULL);
+        if (f2) {
+            fputs("o wombat é um animal da austrália. o wombat vive na austrália.", f2);
+            fclose(f2);
+        }
+        f3 = fopen("abr_teste_novos/vazio.txt", "w");
+        CHECA(f3 != NULL);
+        if (f3)
+            fclose(f3);
+        f4 = fopen("abr_teste_novos/notas.md", "w");
+        CHECA(f4 != NULL);
+        if (f4) {
+            fputs("isto não é .txt de treino.", f4);
+            fclose(f4);
+        }
+
+        ar_init(&net3, 0, 0, 0);
+        vocab_init(&v3, 0);
+        perda = cont_train_new_text(&net3, &v3, "o gato dorme no sofá.",
+                                    NULL, 50, NULL);
+        CHECA(perda > 0.0);
+        n_obs = auto_observar_pasta(pasta, &net3, &v3, modelo, 20, &res);
+        CHECA(n_obs == 3); /* novo1, novo2, vazio (o .md não conta) */
+        CHECA(res.total == 3);
+        CHECA(res.treinados == 2);
+        CHECA(res.duplicados == 0);
+        CHECA(res.erros == 0);
+        CHECA(res.ignorados == 1);
+        CHECA(vocab_id(&v3, "quokka") >= 0);
+        CHECA(vocab_id(&v3, "wombat") >= 0);
+        /* Arquivos processados foram movidos; o vazio ficou. */
+        fv = fopen("abr_teste_novos/treinados/abr_teste_novo1.txt", "rb");
+        CHECA(fv != NULL);
+        if (fv)
+            fclose(fv);
+        fv = fopen("abr_teste_novos/treinados/abr_teste_novo2.txt", "rb");
+        CHECA(fv != NULL);
+        if (fv)
+            fclose(fv);
+        fv = fopen("abr_teste_novos/abr_teste_novo1.txt", "rb");
+        CHECA(fv == NULL);
+        if (fv)
+            fclose(fv);
+        fv = fopen("abr_teste_novos/vazio.txt", "rb");
+        CHECA(fv != NULL);
+        if (fv)
+            fclose(fv);
+        /* Segunda varredura: só o vazio resta — nada para treinar. */
+        n_obs = auto_observar_pasta(pasta, &net3, &v3, modelo, 20, &res);
+        CHECA(n_obs == 1);
+        CHECA(res.total == 1);
+        CHECA(res.treinados == 0);
+        CHECA(res.ignorados == 1);
+        /* Arquivo com o mesmo conteúdo de um já treinado:
+         * duplicado, movido para treinados/. */
+        f4 = fopen("abr_teste_novos/copia.txt", "w");
+        CHECA(f4 != NULL);
+        if (f4) {
+            fputs("o quokka é um animal da austrália. o quokka vive na austrália.", f4);
+            fclose(f4);
+        }
+        n_obs = auto_observar_pasta(pasta, &net3, &v3, modelo, 20, &res);
+        CHECA(n_obs == 2); /* copia.txt + vazio.txt */
+        CHECA(res.duplicados == 1);
+        CHECA(res.treinados == 0);
+        CHECA(res.ignorados == 1);
+        fv = fopen("abr_teste_novos/treinados/copia.txt", "rb");
+        CHECA(fv != NULL);
+        if (fv)
+            fclose(fv);
+        /* Pasta inexistente e argumentos inválidos. */
+        CHECA(auto_observar_pasta("abr_teste_pasta_inexistente",
+                                  &net3, &v3, modelo, 20, &res) == -1);
+        CHECA(auto_observar_pasta(NULL, &net3, &v3,
+                                  modelo, 20, &res) == -1);
+        CHECA(auto_observar_pasta(pasta, NULL, &v3,
+                                  modelo, 20, &res) == -1);
+        CHECA(auto_observar_pasta(pasta, &net3, &v3,
+                                  modelo, 0, &res) == -1);
+        ar_free(&net3);
+        vocab_free(&v3);
+        /* Limpeza da pasta de teste. */
+        remove("abr_teste_novos/treinados/abr_teste_novo1.txt");
+        remove("abr_teste_novos/treinados/abr_teste_novo2.txt");
+        remove("abr_teste_novos/treinados/copia.txt");
+        remove("abr_teste_novos/vazio.txt");
+        remove("abr_teste_novos/notas.md");
+        rmdir("abr_teste_novos/treinados");
+        rmdir("abr_teste_novos");
+    }
+}
+
 int main(void)
 {
-    printf("ABR — testes da v0.9.2\n\n");
+    printf("ABR — testes da v0.9.3\n\n");
     limpa_temporarios_teste();
     teste_neuron();
     teste_synapse();
@@ -2758,6 +3087,7 @@ int main(void)
     teste_conversa();
     teste_mental();
     teste_servidor();
+    teste_autonomo();
     limpa_temporarios_teste();
     printf("\n%d ok, %d falharam\n", checks_ok, checks_fail);
     if (checks_fail == 0) {

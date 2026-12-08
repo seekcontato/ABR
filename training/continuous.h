@@ -67,4 +67,14 @@ double cont_resume_text(AutoregressiveNet *net, Vocabulary *v,
                         const char *text, int epochs,
                         const char *ckpt_path);
 
+/* Salva o modelo de forma atômica (v0.9.3): escreve em
+ * "<path>.tmp" e renomeia por cima de `path`. Se o processo
+ * morrer no meio da escrita (Ctrl+C no `servir`, por exemplo),
+ * o arquivo antigo fica intacto — sem ele, o `fopen(path, "wb")`
+ * do `ar_save` truncaria o modelo na hora e uma morte no meio
+ * deixaria um arquivo vazio ou parcial (foi o que aconteceu com
+ * o conversa.bin num teste do servidor). Retorna 0 ou -1. */
+int cont_save_atomic(AutoregressiveNet *net, Vocabulary *v,
+                     const char *path);
+
 #endif /* ABR_CONTINUOUS_H */

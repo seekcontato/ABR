@@ -1,0 +1,132 @@
+/* ABR — Artificial Brain Runtime
+ * training/autonomo.h — Treino autônomo (etapa v0.9.3)
+ *
+ * O ABR continua aprendendo sozinho, nos dois modos que o Sergio
+ * escolheu ("os dois"):
+ *
+ *   (a) Aprender das conversas com ele: a cada troca no `conversar`
+ *       e no `servir`, a troca vai para o log `data/conversas.txt`
+ *       (mesmo formato de data/conversa.txt, para um dia virar
+ *       corpus) e a rede treina com ela — poucas épocas por troca
+ *       (AUTO_TREINO_EPOCAS), com o treino contínuo que já existe
+ *       (`cont_train_new_text`: dedup por hash, lr reduzida,
+ *       checkpoint). A troca só é treinada quando a fala seguinte
+ *       do usuário NÃO é uma correção: se ele corrige ("não, é
+ *       5", "errado"), a resposta errada não entra no treino —
+ *       só a fala dele. A última troca da sessão nunca é validada
+ *       (não há fala seguinte): ao fechar, treina só a última
+ *       fala, nunca a última resposta.
+ *   (b) Treinar sozinho com .txt novos numa pasta: `abr observar
+ *       <pasta>` (e a varredura automática ao iniciar o `servir`)
+ *       treina cada .txt novo da pasta com `cont_train_new_text`
+ *       e move o arquivo processado para `<pasta>/treinados/`,
+ *       para não treinar duas vezes. Sem vigia em tempo real (sem
+ *       inotify no Termux; varredura por comando/início é simples
+ *       e cabe na memória/CPU do telefone).
+ *
+ * O treino é leve e nunca trava a resposta: ele acontece DEPOIS
+ * de responder (a resposta já foi mostrada/enviada quando o
+ * treino roda), com poucas épocas por troca. Sem modelo carregado,
+ * as trocas só vão para o log (o treino fica para depois).
+ *
+ * Ver MODELO.md §21.
+ */
+#ifndef ABR_AUTONOMO_H
+#define ABR_AUTONOMO_H
+
+#include <stddef.h>
+#include "network/autoregressive.h"
+#include "language/vocabulary.h"
+
+#define AUTO_TREINO_EPOCAS 3       /* épocas por troca de conversa (leve) */
+#define AUTO_OBSERVAR_EPOCAS 50    /* épocas por arquivo em data/novos/ */
+#define AUTO_MAX_TEXTO (1024 * 1024) /* maior arquivo .txt observado */
+#define AUTO_FALA_MAX 2048         /* maior fala guardada como pendente */
+#define AUTO_RESPOSTA_MAX 2048     /* maior resposta guardada como pendente */
+#define AUTO_TEXTO_TROCA_MAX 8192  /* maior texto de treino de uma troca */
+
+/* Uma troca de conversa aguardando validação: a resposta só entra
+ * no treino quando a fala seguinte do usuário não a corrige. */
+typedef struct {
+    char fala[AUTO_FALA_MAX];
+    char resposta[AUTO_RESPOSTA_MAX];
+    int tem_pendente;   /* 1 = há uma troca aguardando validação */
+    int aprendeu_alguma; /* 1 = treinou ao menos uma troca (salvar o modelo) */
+} AutoAprendiz;
+
+/* Resultado de uma varredura de `abr observar`. */
+typedef struct {
+    int total;       /* .txt encontrados na pasta */
+    int treinados;   /* treinados e movidos para treinados/ */
+    int duplicados;  /* já treinados antes, movidos para treinados/ */
+    int erros;       /* falharam (ficaram na pasta) */
+    int ignorados;   /* vazios ou grandes demais (ficaram na pasta) */
+} AutoObsResultado;
+
+/* Zera o aprendiz (sem troca pendente). */
+void auto_init(AutoAprendiz *a);
+
+/* 1 se a fala parece uma correção da resposta anterior ("não, é
+ * 5", "errado", "você errou", "o certo é...", "na verdade...").
+ * Detecção simples, por marcadores: pode errar — quando erra, erra
+ * para o lado seguro (a resposta não é treinada). Ver MODELO.md
+ * §21.1. Retorna 0 ou 1. */
+int auto_eh_correcao(const char *fala);
+
+/* Registra uma troca no log (formato data/conversa.txt: "Senhor:
+ * ...\nABR: ...\n"). `resposta` NULL registra só a fala. Retorna
+ * 0 ou -1 (não conseguiu abrir o log — o treino continua mesmo
+ * assim, o log é só registro). */
+int auto_log_troca(const char *log_path, const char *fala,
+                   const char *resposta);
+
+/* Monta o texto de treino de uma troca (fala + resposta, sem
+ * marcadores, no formato de data/conversa-treino.txt: uma linha
+ * por fala, com ponto final). `resposta` NULL monta só a fala.
+ * Escreve em `out` (até out_size-1 bytes) e retorna 0, ou -1
+ * (fala vazia ou não cabe). */
+int auto_texto_troca(const char *fala, const char *resposta,
+                     char *out, size_t out_size);
+
+/* Aprende com uma troca: registra no log e treina a rede com o
+ * texto da troca (AUTO_TREINO_EPOCAS épocas, lr reduzida, dedup
+ * por hash — `cont_train_new_text`; o modelo é salvo em
+ * `model_path` depois do treino, quando passado). Sem rede
+ * (`net` NULL), só registra no log. Retorna 0 (treinou — ou só
+ * logou, sem modelo), 1 (texto já treinado: duplicado) ou -1
+ * (erro). */
+int auto_aprender_troca(AutoregressiveNet *net, Vocabulary *v,
+                        const char *log_path, const char *model_path,
+                        const char *fala, const char *resposta);
+
+/* Processa uma fala nova DEPOIS de responder: valida a troca
+ * pendente (se a fala atual corrige a resposta anterior, treina
+ * só a fala anterior; senão, treina a troca anterior inteira) e
+ * guarda a troca atual (fala + resposta) como pendente. Retorna
+ * 0 ou -1 (a validação falhou — a troca atual fica pendente do
+ * mesmo jeito). */
+int auto_troca(AutoAprendiz *a, AutoregressiveNet *net, Vocabulary *v,
+               const char *log_path, const char *model_path,
+               const char *fala, const char *resposta);
+
+/* Fecha a sessão: a última troca nunca foi validada (não há fala
+ * seguinte), então treina só a última fala — nunca a última
+ * resposta. Retorna 0 ou -1. */
+int auto_fechar_sessao(AutoAprendiz *a, AutoregressiveNet *net,
+                       Vocabulary *v, const char *log_path,
+                       const char *model_path);
+
+/* Varre `pasta` por arquivos .txt novos e treina cada um com
+ * `cont_train_new_text` (epochs épocas, lr reduzida, dedup por
+ * hash; o modelo é salvo em `model_path` a cada arquivo). O
+ * arquivo treinado — ou já treinado antes — é movido para
+ * `<pasta>/treinados/`, para não treinar duas vezes. Arquivo com
+ * erro ou vazio/grande demais fica na pasta. Preenche `res`
+ * (pode ser NULL) com as contagens. Retorna quantos .txt foram
+ * encontrados (>= 0) ou -1 (pasta não existe, não conseguiu
+ * criar `treinados/` ou argumento inválido). */
+int auto_observar_pasta(const char *pasta, AutoregressiveNet *net,
+                        Vocabulary *v, const char *model_path,
+                        int epochs, AutoObsResultado *res);
+
+#endif /* ABR_AUTONOMO_H */
