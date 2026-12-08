@@ -39,8 +39,11 @@ void scheduler_cycle(Scheduler *s)
     /* 2. PASSO — um passo completo do cérebro. */
     brain_step(s->brain);
 
-    /* 3. VIDA — manutenção estrutural (sinapses sem uso enfraquecem). */
+    /* 3. VIDA — manutenção estrutural (sinapses sem uso enfraquecem)
+     * e desenvolvimento do núcleo vivo (nascem neurônios novos em
+     * lotes pequenos; fracos são substituídos com herança). */
     life_maintenance(&s->life, s->brain, LIFE_IDLE_STEPS, LIFE_MIN_WEIGHT);
+    life_develop(&s->life, s->brain);
 
     /* 4. REPOUSO — rede quieta e sem entrada: descansa e recupera. */
     if (!had_input && brain_activity(s->brain) == 0.0) {

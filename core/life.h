@@ -5,6 +5,10 @@
  * ciclos de atividade e repouso, recuperação extra de energia e fadiga
  * quando a rede descansa, e adaptação estrutural leve (sinapses sem uso
  * enfraquecem e, se ficarem fracas demais, são desativadas).
+ * Cuida também do desenvolvimento do núcleo vivo: neurônios novos
+ * nascem em lotes pequenos conforme a rede aprende (até um teto), e
+ * neurônios velhos que nunca dispararam são substituídos por neurônios
+ * novos que herdam suas conexões.
  * A matemática está documentada em MODELO.md §10.
  *
  * O SNL é só o mecanismo: quem conta os ciclos e decide quando repousar
@@ -23,10 +27,19 @@
 #define LIFE_IDLE_STEPS 5       /* passos sem uso até a sinapse começar a enfraquecer */
 #define LIFE_MIN_WEIGHT 0.10    /* abaixo de |peso| a sinapse é desativada */
 
+/* Desenvolvimento do núcleo vivo: nascimento gradual e substituição. */
+#define LIFE_BIRTH_BATCH 2      /* neurônios novos por ciclo de desenvolvimento */
+#define LIFE_BIRTH_LINKS 3      /* sinapses criadas para cada neurônio novo */
+#define LIFE_BIRTH_WEIGHT 0.1   /* peso inicial das sinapses de um recém-nascido */
+#define LIFE_MAX_NEURONS 512    /* teto de neurônios: o crescimento é gradual */
+#define LIFE_WEAK_MIN_AGE 200   /* idade mínima para um neurônio ser "fraco" */
+
 typedef struct {
     uint64_t rest_cycles;  /* ciclos de repouso aplicados */
     uint64_t decayed;      /* sinapses enfraquecidas por desuso */
     uint64_t pruned;       /* sinapses desativadas por desuso */
+    uint64_t born;         /* neurônios nascidos no desenvolvimento */
+    uint64_t replaced;     /* neurônios fracos substituídos com herança */
 } Life;
 
 /* Inicializa o estado do SNL (tudo zerado). */
@@ -40,5 +53,17 @@ void life_rest(Life *l, Brain *b);
  * idle_steps enfraquecem (peso *= 0.90 por ciclo) e são desativadas
  * quando |peso| fica abaixo de min_weight. */
 void life_maintenance(Life *l, Brain *b, uint64_t idle_steps, double min_weight);
+
+/* Desenvolvimento do núcleo vivo, um ciclo de cada vez:
+ * - Substituição: no máximo um neurônio "fraco" (idade acima de
+ *   LIFE_WEAK_MIN_AGE e nenhum disparo na vida) é aposentado e um
+ *   neurônio novo nasce no lugar dele, herdando região, especialização
+ *   e todas as sinapses ativas (mesmo peso e plasticidade). O velho
+ *   não sai do array (os índices não mudam): fica inerte.
+ * - Nascimento: se a rede estiver abaixo de LIFE_MAX_NEURONS, nascem
+ *   até LIFE_BIRTH_BATCH neurônios novos (especialização GERAL, na
+ *   região com mais neurônios), cada um ligado a poucos neurônios
+ *   existentes com peso LIFE_BIRTH_WEIGHT. */
+void life_develop(Life *l, Brain *b);
 
 #endif /* ABR_LIFE_H */

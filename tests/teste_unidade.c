@@ -505,6 +505,107 @@ static void teste_life(void)
     brain_free(&b2);
 }
 
+static void teste_life_desenvolvimento(void)
+{
+    Life l;
+    Brain b;
+    life_init(&l);
+    CHECA(l.born == 0);
+    CHECA(l.replaced == 0);
+
+    /* Nascimento: a rede cresce em lotes pequenos e o recém-nascido
+     * nasce ligado aos neurônios que já existiam. */
+    brain_init(&b);
+    int r = brain_add_region(&b, "tudo");
+    int n0 = brain_add_neuron(&b, r, NEURON_SPEC_ENTRADA);
+    int n1 = brain_add_neuron(&b, r, NEURON_SPEC_GERAL);
+    brain_connect(&b, n0, n1, 0.5);
+    life_develop(&l, &b);
+    CHECA(b.web.n_neurons == 2 + LIFE_BIRTH_BATCH);
+    CHECA(l.born == LIFE_BIRTH_BATCH);
+    CHECA(l.replaced == 0);
+    {
+        size_t i, ligacoes = 0;
+        for (i = 0; i < b.web.n_synapses; i++) {
+            Synapse *s = &b.web.synapses[i];
+            if (s->active && (s->from == 2 || s->to == 2))
+                ligacoes++;
+        }
+        CHECA(ligacoes == LIFE_BIRTH_LINKS);
+    }
+    life_develop(&l, &b);
+    CHECA(b.web.n_neurons == 2 + 2 * LIFE_BIRTH_BATCH);
+    CHECA(l.born == 2 * LIFE_BIRTH_BATCH);
+    brain_free(&b);
+
+    /* Teto: o crescimento para em LIFE_MAX_NEURONS. */
+    {
+        Life l2;
+        Brain b2;
+        int i;
+        life_init(&l2);
+        brain_init(&b2);
+        r = brain_add_region(&b2, "tudo");
+        for (i = 0; i < LIFE_MAX_NEURONS - 1; i++)
+            brain_add_neuron(&b2, r, NEURON_SPEC_GERAL);
+        life_develop(&l2, &b2);
+        CHECA(b2.web.n_neurons == LIFE_MAX_NEURONS); /* só coube 1 do lote */
+        CHECA(l2.born == 1);
+        life_develop(&l2, &b2);
+        CHECA(b2.web.n_neurons == LIFE_MAX_NEURONS); /* teto respeitado */
+        CHECA(l2.born == 1);
+        brain_free(&b2);
+    }
+
+    /* Substituição com herança: o fraco (velho e sem disparos) é
+     * aposentado e o novo herda região, especialização e sinapses. */
+    {
+        Life l3;
+        Brain b3;
+        size_t i;
+        int herda_in = 0, herda_out = 0;
+        life_init(&l3);
+        brain_init(&b3);
+        r = brain_add_region(&b3, "tudo");
+        int a = brain_add_neuron(&b3, r, NEURON_SPEC_ENTRADA);
+        int fraco = brain_add_neuron(&b3, r, NEURON_SPEC_GERAL);
+        int c = brain_add_neuron(&b3, r, NEURON_SPEC_SAIDA);
+        brain_connect(&b3, a, fraco, 0.6);
+        brain_connect(&b3, fraco, c, -0.4);
+        web_neuron(&b3.web, fraco)->age = LIFE_WEAK_MIN_AGE + 1;
+
+        life_develop(&l3, &b3);
+        CHECA(l3.replaced == 1);
+        CHECA(b3.web.n_neurons == 3 + 1 + LIFE_BIRTH_BATCH);
+        /* O substituto é o primeiro neurônio criado no ciclo (id 3). */
+        CHECA(b3.web.neurons[3].region == r);
+        CHECA(b3.web.neurons[3].specialization == NEURON_SPEC_GERAL);
+        for (i = 0; i < b3.web.n_synapses; i++) {
+            Synapse *s = &b3.web.synapses[i];
+            if (!s->active)
+                continue;
+            if (s->from == a && s->to == 3 && approx(s->weight, 0.6))
+                herda_in = 1;
+            if (s->from == 3 && s->to == c && approx(s->weight, -0.4))
+                herda_out = 1;
+        }
+        CHECA(herda_in == 1);   /* a -> novo, mesmo peso */
+        CHECA(herda_out == 1);  /* novo -> c, mesmo peso */
+        /* As sinapses antigas do fraco foram desativadas. */
+        CHECA(web_synapse(&b3.web, 0)->active == 0);
+        CHECA(web_synapse(&b3.web, 1)->active == 0);
+        /* O velho ficou inerte, sem sair do array. */
+        CHECA(approx(web_neuron(&b3.web, fraco)->threshold,
+                     NEURON_THRESHOLD_MAX));
+        CHECA(web_neuron(&b3.web, fraco)->energy == 0.0);
+        CHECA(web_neuron(&b3.web, fraco)->resting == 1);
+        /* E não é substituído de novo no ciclo seguinte. */
+        life_develop(&l3, &b3);
+        CHECA(l3.replaced == 1);
+        brain_free(&b3);
+    }
+}
+
 /* ---------------- Scheduler ---------------- */
 
 static void teste_scheduler(void)
@@ -3073,6 +3174,7 @@ int main(void)
     teste_web();
     teste_brain();
     teste_life();
+    teste_life_desenvolvimento();
     teste_scheduler();
     teste_vocab();
     teste_tokenizer();
