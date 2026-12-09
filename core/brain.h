@@ -12,8 +12,11 @@
 #include "neural_web.h"
 
 /* Janela da fileira de ativação: um neurônio sai do conjunto ativo
- * após este número de passos sem disparar nem receber entrada. */
-#define BRAIN_ACTIVE_WINDOW 50
+ * após este número de passos sem disparar nem receber entrada.
+ * Janela larga (500): um estímulo espalhado mantém centenas de
+ * neurônios na fileira por centenas de passos — mais "processamento"
+ * simultâneo — sem tocar nos dormentes (o custo segue O(ativos)). */
+#define BRAIN_ACTIVE_WINDOW 500
 
 typedef struct {
     NeuralWeb web;

@@ -301,6 +301,245 @@ static int eh_stopword(const char *palavra)
     return 0;
 }
 
+/* ---------------- geração fundamentada no conhecimento ----------------
+ *
+ * Antes de gerar, o modelo BUSCA no próprio conhecimento (v1.0.0):
+ * as palavras de conteúdo da fala (e do contexto da conversa, que
+ * já vem no prompt) procuram conceitos na base — por palavra e por
+ * relação — e lembranças na memória (itens, associações e episódios
+ * recentes). As palavras encontradas viram o conjunto de reforço
+ * da geração (GEN_KNOWLEDGE_BOOST por passo): o top-3 passa a
+ * refletir o conhecimento, não só a frequência da tabela.
+ *
+ * O reforço nunca inventa fato: só reordena palavras que o modelo
+ * já conhece. Fatos continuam vindo só da base (o caminho do
+ * "achou conceito" nem chega à geração). E o reforço não muda o
+ * "não sei" honesto: pergunta "o que é / quem é" sem conceito e
+ * fala sem palavra conhecida voltam antes de gerar.
+ *
+ * Limite honesto: os neurônios do núcleo ainda NÃO entram aqui —
+ * um neurônio carrega só especialização (geral/entrada/saída/
+ * memória) e região, sem nenhuma palavra associada, e o `conversar`
+ * nem instancia o núcleo. A ponte núcleo → palavras é trabalho da
+ * unificação total (um único modo); o que entra agora é o
+ * conhecimento com palavras: conceitos + memória. */
+
+/* 1 se o id já está no conjunto. */
+static int id_no_conjunto(const int *ids, size_t n, int id)
+{
+    size_t i;
+    for (i = 0; i < n; i++) {
+        if (ids[i] == id)
+            return 1;
+    }
+    return 0;
+}
+
+/* Junta os ids de conteúdo de `texto` ao conjunto (só palavras do
+ * vocabulário: sem pontuação, sem enchimento, sem "senhor"/"abr").
+ * Devolve o novo tamanho do conjunto. */
+static size_t juntar_ids_texto(const Vocabulary *v, const char *texto,
+                               int *ids, size_t n_ids, size_t max_ids)
+{
+    int tmp[512];
+    int n, i;
+    if (!v || !texto || !ids)
+        return n_ids;
+    n = gen_encode_prompt(v, texto, tmp, 512);
+    if (n <= 0)
+        return n_ids;
+    for (i = 0; i < n; i++) {
+        const char *w = vocab_word(v, tmp[i]);
+        if (!w || tokenizer_is_punct(w) || eh_stopword(w) ||
+            eh_senhor(w) || strcmp(w, "abr") == 0)
+            continue;
+        if (id_no_conjunto(ids, n_ids, tmp[i]))
+            continue;
+        if (n_ids >= max_ids)
+            break;
+        ids[n_ids++] = tmp[i];
+    }
+    return n_ids;
+}
+
+/* 1 se o nome já está na lista "A, B, C" (comparação por nome
+ * inteiro, não por substring: "Gato" não casa com "Gatos"). */
+static int nome_ja_listado(const char *nomes, const char *nome)
+{
+    size_t nl = strlen(nome);
+    const char *p = nomes;
+    if (!nomes || !*nomes)
+        return 0;
+    while ((p = strstr(p, nome)) != NULL) {
+        int antes_ok = (p == nomes) ||
+                       (p >= nomes + 2 && p[-1] == ' ' && p[-2] == ',');
+        int depois_ok = (p[nl] == '\0') || (p[nl] == ',');
+        if (antes_ok && depois_ok)
+            return 1;
+        p += nl;
+    }
+    return 0;
+}
+
+/* Acrescenta o nome à lista (sem duplicata, sem estourar). */
+static void juntar_nome(char *nomes, size_t nomes_size, const char *nome)
+{
+    size_t len;
+    if (!nomes || nomes_size == 0 || !nome || !*nome)
+        return;
+    if (nome_ja_listado(nomes, nome))
+        return;
+    len = strlen(nomes);
+    if (len + strlen(nome) + 3 > nomes_size)
+        return;
+    if (len > 0)
+        strcat(nomes, ", ");
+    strcat(nomes, nome);
+}
+
+/* As palavras de um conceito entram no reforço: nome, definição,
+ * propriedades e relações. O nome vai também para a lista de
+ * conceitos consultados (o que a tela mostra). */
+static size_t coletar_conceito(const Vocabulary *v, const Concept *c,
+                               int *ids, size_t n_ids, size_t max_ids,
+                               char *nomes, size_t nomes_size)
+{
+    size_t i;
+    if (!v || !c)
+        return n_ids;
+    if (c->name)
+        juntar_nome(nomes, nomes_size, c->name);
+    if (c->name)
+        n_ids = juntar_ids_texto(v, c->name, ids, n_ids, max_ids);
+    if (c->definition)
+        n_ids = juntar_ids_texto(v, c->definition, ids, n_ids, max_ids);
+    for (i = 0; i < c->n_properties; i++)
+        n_ids = juntar_ids_texto(v, c->properties[i], ids, n_ids, max_ids);
+    for (i = 0; i < c->n_relations; i++)
+        n_ids = juntar_ids_texto(v, c->relations[i], ids, n_ids, max_ids);
+    return n_ids;
+}
+
+/* 1 se o texto dobrado contém a palavra (substring, sem
+ * diferenciar maiúsculas/minúsculas nem acentos). */
+static int contem_palavra(const char *texto, const char *palavra)
+{
+    char dobrado[2048];
+    char alvo[64];
+    size_t len;
+    if (!texto || !palavra)
+        return 0;
+    len = strlen(texto);
+    if (len >= sizeof(dobrado))
+        len = sizeof(dobrado) - 1;
+    memcpy(dobrado, texto, len);
+    dobrado[len] = '\0';
+    dobrar_local(dobrado);
+    snprintf(alvo, sizeof(alvo), "%s", palavra);
+    dobrar_local(alvo);
+    return strstr(dobrado, alvo) != NULL;
+}
+
+/* Monta o conjunto de reforço para a fala: conceitos relevantes
+ * (por palavra e por relação), o conceito identificado pelo motor
+ * (quando há) e o que a memória lembra (itens, associações e os
+ * últimos episódios). Escreve os nomes dos conceitos consultados
+ * em `nomes` e devolve quantos ids de reforço juntou (0 = nada
+ * relevante — a geração segue só com a tabela). */
+static size_t coletar_conhecimento(CogEngine *eng,
+                                   const Concept *conceito,
+                                   const int *prompt_ids, size_t n_prompt,
+                                   int *boost_ids, size_t max_boost,
+                                   char *nomes, size_t nomes_size)
+{
+    size_t n_ids = 0, i, j;
+    if (nomes && nomes_size > 0)
+        nomes[0] = '\0';
+    if (!eng || !eng->vocab || !prompt_ids)
+        return 0;
+
+    /* O conceito identificado pelo motor (quando há). */
+    if (conceito)
+        n_ids = coletar_conceito(eng->vocab, conceito, boost_ids, n_ids,
+                                 max_boost, nomes, nomes_size);
+
+    /* Cada palavra de conteúdo da fala (e do contexto): busca
+     * conceitos por palavra e por relação, e lembranças. Palavra
+     * curta demais (< 3 bytes) não identifica nada — mesma regra
+     * do motor cognitivo ("oi" não casa com "noite"). */
+    for (i = 0; i < n_prompt; i++) {
+        const char *w = vocab_word(eng->vocab, prompt_ids[i]);
+        const Concept *achados[8];
+        const MemItem *itens[4];
+        const MemAssoc *assocs[4];
+        size_t n_ach, n_it, n_as;
+        if (!w || tokenizer_is_punct(w) || eh_stopword(w) ||
+            eh_senhor(w) || strcmp(w, "abr") == 0)
+            continue;
+        if (strlen(w) < 3)
+            continue;
+        if (eng->kb) {
+            n_ach = kb_search(eng->kb, w, achados, 8);
+            for (j = 0; j < n_ach; j++)
+                n_ids = coletar_conceito(eng->vocab, achados[j],
+                                         boost_ids, n_ids, max_boost,
+                                         nomes, nomes_size);
+            /* Conceitos que se relacionam com a palavra (a relação
+             * não é procurada por kb_search: "casa" acha o Gato). */
+            n_ach = kb_related_to(eng->kb, w, achados, 8);
+            for (j = 0; j < n_ach; j++)
+                n_ids = coletar_conceito(eng->vocab, achados[j],
+                                         boost_ids, n_ids, max_boost,
+                                         nomes, nomes_size);
+        }
+        if (eng->mem) {
+            /* Relembrar fortalece (mem_recall soma +1 uso, como
+             * no motor cognitivo). */
+            n_it = mem_recall(eng->mem, w, itens, 4);
+            for (j = 0; j < n_it; j++)
+                n_ids = juntar_ids_texto(eng->vocab, itens[j]->text,
+                                         boost_ids, n_ids, max_boost);
+            n_as = mem_recall_assoc(eng->mem, w, assocs, 4);
+            for (j = 0; j < n_as; j++)
+                n_ids = juntar_ids_texto(eng->vocab, assocs[j]->to,
+                                         boost_ids, n_ids, max_boost);
+        }
+        if (n_ids >= max_boost)
+            break;
+    }
+
+    /* Episódios recentes que mencionam uma palavra de conteúdo:
+     * a conversa passada também é conhecimento. Só os 16 últimos
+     * (a memória episódica guarda 64). */
+    if (eng->mem) {
+        size_t n_ep = mem_count(eng->mem, MEM_EPISODICA);
+        size_t inicio = n_ep > 16 ? n_ep - 16 : 0;
+        for (i = inicio; i < n_ep && n_ids < max_boost; i++) {
+            const MemEpisode *ep = mem_episode_get(eng->mem, i);
+            size_t k;
+            int toca = 0;
+            if (!ep || !ep->text)
+                continue;
+            for (k = 0; k < n_prompt; k++) {
+                const char *w = vocab_word(eng->vocab, prompt_ids[k]);
+                if (!w || tokenizer_is_punct(w) || eh_stopword(w) ||
+                    eh_senhor(w) || strcmp(w, "abr") == 0)
+                    continue;
+                if (strlen(w) < 3)
+                    continue;
+                if (contem_palavra(ep->text, w)) {
+                    toca = 1;
+                    break;
+                }
+            }
+            if (toca)
+                n_ids = juntar_ids_texto(eng->vocab, ep->text,
+                                         boost_ids, n_ids, max_boost);
+        }
+    }
+    return n_ids;
+}
+
 /* 1 se o alvo da pergunta é o próprio ABR ("você") ou está vazio:
  * não é um conceito para procurar na base — a resposta está no
  * corpus de conversa ("o que é você?" -> "eu sou um cérebro
@@ -418,30 +657,97 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                      CHAT_FALLBACK);
             goto fim;
         }
-        n_gerados = gen_generate_top3(eng->net, eng->vocab,
-                                      prompt_ids, (size_t)n_prompt,
-                                      CHAT_MAX_TOKENS, out_ids,
-                                      steps, CHAT_MAX_STEPS, &n_steps);
-        if (n_gerados <= 0) {
-            snprintf(out->answer, sizeof(out->answer), "%s",
-                     CHAT_FALLBACK);
-            goto fim;
+        /* Antes de gerar, o modelo busca no próprio conhecimento:
+         * conceitos relevantes à fala e o que a memória lembra
+         * viram reforço na pontuação de cada palavra (v1.0.0).
+         * Sem nada relevante, o conjunto fica vazio e a geração é
+         * a de sempre. O corte ignora marcadores de turno no
+         * começo ("abr :"/"senhor :"): quando o modelo "pega o
+         * turno" antes de responder, a frase seguinte é a resposta
+         * — não um motivo para o "não sei" pronto. `offset` é o
+         * primeiro token aproveitado. */
+        size_t offset = 0;
+        {
+            int boost_ids[GEN_KNOWLEDGE_MAX_WORDS];
+            size_t n_boost, n_reforcadas = 0;
+            char nomes[256];
+            n_boost = coletar_conhecimento(eng, out->cog.concept,
+                                           prompt_ids, (size_t)n_prompt,
+                                           boost_ids,
+                                           GEN_KNOWLEDGE_MAX_WORDS,
+                                           nomes, sizeof(nomes));
+            out->usou_conhecimento = (n_boost > 0);
+            snprintf(out->conhecimento, sizeof(out->conhecimento),
+                     "%s", nomes);
+            out->n_reforcadas = 0;
+            n_gerados = gen_generate_top3_knowledge(
+                            eng->net, eng->vocab,
+                            prompt_ids, (size_t)n_prompt,
+                            CHAT_MAX_TOKENS, out_ids,
+                            steps, CHAT_MAX_STEPS, &n_steps,
+                            boost_ids, n_boost, &n_reforcadas);
+            out->n_reforcadas = n_reforcadas;
+            n_cortados = (n_gerados > 0)
+                             ? gen_cut_sentence_skip(eng->vocab, out_ids,
+                                                    (size_t)n_gerados,
+                                                    &offset)
+                             : 0;
+            if (n_gerados <= 0 || n_cortados == 0) {
+                /* Segunda tentativa: a geração gulosa caiu num beco
+                 * sem saída e nem o descarte do marcador salvou.
+                 * Em vez do "não sei" pronto, o modelo tenta de novo
+                 * com temperatura 1.3 (o sorteio entre as 3
+                 * candidatas é determinístico: a semente é o hash do
+                 * prompt, então a mesma fala sempre tenta o mesmo
+                 * desvio). O reforço de conhecimento vale também
+                 * aqui. Só se a segunda tentativa também não
+                 * render nada é que vale o fallback. */
+                unsigned int semente = 2166136261u;
+                int j;
+                n_steps = 0;
+                offset = 0;
+                n_reforcadas = 0;
+                for (j = 0; j < n_prompt; j++) {
+                    semente ^= (unsigned int)(prompt_ids[j] + 0x9e3779b9u);
+                    semente *= 16777619u;
+                }
+                n_gerados = gen_generate_top3_temp_knowledge(
+                                eng->net, eng->vocab,
+                                prompt_ids,
+                                (size_t)n_prompt,
+                                CHAT_MAX_TOKENS, out_ids,
+                                steps, CHAT_MAX_STEPS,
+                                &n_steps, 1.3f, semente,
+                                boost_ids, n_boost, &n_reforcadas);
+                out->n_reforcadas = n_reforcadas;
+                n_cortados = (n_gerados > 0)
+                                 ? gen_cut_sentence_skip(eng->vocab, out_ids,
+                                                        (size_t)n_gerados,
+                                                        &offset)
+                                 : 0;
+                if (n_gerados <= 0 || n_cortados == 0) {
+                    snprintf(out->answer, sizeof(out->answer), "%s",
+                             CHAT_FALLBACK);
+                    goto fim;
+                }
+            }
         }
-        n_cortados = gen_cut_sentence(eng->vocab, out_ids,
-                                      (size_t)n_gerados);
-        if (n_cortados == 0) {
-            snprintf(out->answer, sizeof(out->answer), "%s",
-                     CHAT_FALLBACK);
-            goto fim;
+        /* Os passos verbosos cobrem só a frase cortada, a partir
+         * do primeiro token aproveitado — o marcador de turno
+         * descartado não aparece na tela. */
+        if (n_steps > offset + n_cortados)
+            n_steps = offset + n_cortados;
+        if (n_steps > offset) {
+            memcpy(out->steps, steps + offset,
+                   (n_steps - offset) * sizeof(GenStep));
+            out->n_steps = n_steps - offset;
+        } else {
+            out->n_steps = 0;
         }
-        /* Os passos verbosos cobrem só a frase cortada. */
-        if (n_steps > n_cortados)
-            n_steps = n_cortados;
-        memcpy(out->steps, steps, n_steps * sizeof(GenStep));
-        out->n_steps = n_steps;
         {
             char texto[CHAT_ANSWER_MAX];
-            if (tokenizer_decode(eng->vocab, out_ids, n_cortados,
+            if (tokenizer_decode(eng->vocab, out_ids + offset,
+                                 n_cortados,
                                  texto, sizeof(texto)) != 0) {
                 snprintf(out->answer, sizeof(out->answer), "%s",
                          CHAT_FALLBACK);

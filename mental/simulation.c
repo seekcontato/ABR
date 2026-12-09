@@ -253,17 +253,26 @@ int ment_model_phrase(const AutoregressiveNet *net, Vocabulary *vocab,
                                   &n_steps);
     if (n_gerados <= 0)
         goto fim;
-    n_cut = gen_cut_sentence(vocab, out_ids, (size_t)n_gerados);
-    if (n_cut == 0)
-        goto fim;
-    if (tokenizer_decode(vocab, out_ids, n_cut, out, out_size) != 0)
-        goto fim;
-    if (n_steps > n_cut)
-        n_steps = n_cut;
-    for (i = 0; i < n_steps; i++)
-        soma += (double)steps[i].prob_chosen;
-    if (avg_prob)
-        *avg_prob = n_steps > 0 ? soma / (double)n_steps : 0.0;
+    {
+        /* Mesmo descarte de marcador de turno do chat: a frase
+         * pode começar com "abr :" e ainda ter conteúdo. */
+        size_t offset = 0;
+        n_cut = gen_cut_sentence_skip(vocab, out_ids,
+                                      (size_t)n_gerados, &offset);
+        if (n_cut == 0)
+            goto fim;
+        if (tokenizer_decode(vocab, out_ids + offset, n_cut, out,
+                             out_size) != 0)
+            goto fim;
+        if (n_steps > offset + n_cut)
+            n_steps = offset + n_cut;
+        for (i = offset; i < n_steps; i++)
+            soma += (double)steps[i].prob_chosen;
+        if (avg_prob)
+            *avg_prob = n_steps > offset
+                            ? soma / (double)(n_steps - offset)
+                            : 0.0;
+    }
     rc = 1;
 fim:
     free(prompt_ids);
@@ -557,6 +566,48 @@ int ment_reply(CogEngine *eng, const char *fala, ChatReply *chat,
         if (strstr(res->answer, "Possível inferência") != NULL)
             used_inference = 1;
     } else {
+        /* Segunda chance: a geração existe (chat->n_steps > 0) e
+         * a única razão da rejeição é a confiança baixa — sem
+         * contradição com a base, sem vazio, e usando fatos
+         * quando há conceito em jogo. Nesse caso o modelo aceita
+         * a melhor hipótese disponível com a confiança REAL dela
+         * (a tela mostra o ✓ com o número baixo, sem enfeite).
+         * Contradição e vazio continuam rejeitados de ponta a
+         * ponta, e sem geração não há o que aceitar: o "não sei"
+         * pronto só vale quando não há nada gerado. */
+        int segundo = -1;
+        double melhor_nota = -1.0;
+        size_t i;
+        for (i = 0; i < res->n_hyps; i++) {
+            MentHypothesis *h = &res->hyps[i];
+            if (h->kind != MENT_HIP_MODELO || chat->n_steps == 0)
+                continue;
+            if (!h->eval.nao_vazio || !h->eval.sem_contradicao ||
+                !h->eval.usa_fatos || h->eval.confianca_ok)
+                continue;
+            if (h->eval.score > melhor_nota) {
+                melhor_nota = h->eval.score;
+                segundo = (int)i;
+            }
+        }
+        if (segundo >= 0) {
+            MentHypothesis *h = &res->hyps[segundo];
+            h->eval.accepted = 1;
+            snprintf(h->eval.motivo, sizeof(h->eval.motivo),
+                     "aceita (segunda chance): confiança %.2f abaixo do mínimo, mas é a melhor geração disponível (nota %.2f)",
+                     h->confidence, h->eval.score);
+            res->chosen = segundo;
+            snprintf(res->answer, sizeof(res->answer), "%s", h->text);
+            res->confidence = h->confidence;
+            res->rejeitou_tudo = 0;
+            res->n_rejected = n_rejected - 1;
+            snprintf(res->motivo, sizeof(res->motivo),
+                     "segunda chance: aceita com confiança baixa");
+            res->state = ment_state_for(res->confidence,
+                                        res->n_rejected,
+                                        used_inference, 1);
+            return 0;
+        }
         /* A geração foi rejeitada: responde o "não sei" em vez de
          * dizer algo que não passou na avaliação. */
         res->chosen = -1;

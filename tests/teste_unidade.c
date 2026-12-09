@@ -761,6 +761,30 @@ static void teste_brain_esparso(void)
         CHECA(approx(web_neuron(&b.web, 4000)->potential, 0.0));
         brain_free(&b);
     }
+
+    /* (e) Janela larga (500): a fileira persiste por centenas de
+     * passos sem novo estímulo e só esvazia após a janela. Com a
+     * janela antiga (50), a fileira já estaria vazia no passo 60. */
+    {
+        Brain b;
+        int r, a, c, i;
+        brain_init(&b);
+        r = brain_add_region(&b, "tudo");
+        a = brain_add_neuron(&b, r, NEURON_SPEC_ENTRADA);
+        c = brain_add_neuron(&b, r, NEURON_SPEC_SAIDA);
+        brain_connect(&b, a, c, 1.0);
+        brain_inject(&b, a, 2.0);
+        brain_step(&b);   /* a dispara */
+        brain_step(&b);   /* c dispara */
+        CHECA(brain_active_count(&b) == 2);
+        for (i = 0; i < 100; i++)
+            brain_step(&b);
+        CHECA(brain_active_count(&b) == 2);   /* janela de 500 segura */
+        for (i = 0; i < BRAIN_ACTIVE_WINDOW + 5; i++)
+            brain_step(&b);
+        CHECA(brain_active_count(&b) == 0);   /* após a janela, esvazia */
+        brain_free(&b);
+    }
 }
 
 static void teste_vocab(void)
@@ -2021,6 +2045,141 @@ static void teste_geracao(void)
     CHECA(gen_generate_top3(&net, &v, NULL, 5, 8, out, steps, 32,
                             &n_steps) == -1);
 
+    /* gen_generate_top3_temp com temp 1.0 é argmax, idêntica à
+     * geração normal; com temp 1.3 continua gerando (e é
+     * determinística: a mesma semente dá a mesma saída). */
+    {
+        int out2[8];
+        GenStep steps2[32];
+        size_t n_steps2 = 0, n_steps3 = 0;
+        int n_ger2, n_ger3, k;
+        n_ger = gen_generate_top3(&net, &v, prompt, (size_t)n_prompt,
+                                  8, out, steps, 32, &n_steps);
+        n_ger2 = gen_generate_top3_temp(&net, &v, prompt,
+                                        (size_t)n_prompt, 8, out2,
+                                        steps2, 32, &n_steps2, 1.0f, 7);
+        CHECA(n_ger2 == n_ger);
+        for (k = 0; k < n_ger; k++)
+            CHECA(out2[k] == out[k]);
+        n_ger3 = gen_generate_top3_temp(&net, &v, prompt,
+                                        (size_t)n_prompt, 8, out2,
+                                        steps2, 32, &n_steps3, 1.3f, 7);
+        CHECA(n_ger3 > 0);
+        CHECA(n_steps3 == (size_t)n_ger3);
+        for (k = 0; k < (int)n_steps3; k++) {
+            CHECA(steps2[k].n_cand >= 1 && steps2[k].n_cand <= 3);
+            CHECA(steps2[k].prob_chosen > 0.0f);
+            CHECA(steps2[k].prob_chosen <= 1.0f);
+        }
+        /* Mesma semente, mesma segunda tentativa. */
+        n_ger2 = gen_generate_top3_temp(&net, &v, prompt,
+                                        (size_t)n_prompt, 8, out,
+                                        steps, 32, &n_steps2, 1.3f, 7);
+        CHECA(n_ger2 == n_ger3);
+        for (k = 0; k < n_ger3; k++)
+            CHECA(out[k] == out2[k]);
+    }
+
+    /* gen_generate_top3_knowledge: reforço de conhecimento (v1.0.0).
+     * Sem reforço (NULL/0), é idêntica à geração normal; com
+     * reforço, a palavra reforçada ganha exatamente
+     * GEN_KNOWLEDGE_BOOST na probabilidade do passo — e só ela.
+     * Id inválido (0, fora do vocabulário) é ignorado. */
+    {
+        int out3[8];
+        GenStep steps3[32];
+        size_t n_steps3 = 0, n_boosted = 0;
+        int n_ger3, k;
+        n_ger = gen_generate_top3(&net, &v, prompt, (size_t)n_prompt,
+                                  8, out, steps, 32, &n_steps);
+        /* Sem reforço: idêntica. */
+        n_ger3 = gen_generate_top3_knowledge(&net, &v, prompt,
+                                            (size_t)n_prompt, 8, out3,
+                                            steps3, 32, &n_steps3,
+                                            NULL, 0, &n_boosted);
+        CHECA(n_ger3 == n_ger);
+        CHECA(n_boosted == 0);
+        for (k = 0; k < n_ger; k++)
+            CHECA(out3[k] == out[k]);
+        /* Ids inválidos no conjunto: ignorados, sem mudar nada. */
+        {
+            int boost_invalido[] = { 0, 1000000 };
+            n_ger3 = gen_generate_top3_knowledge(
+                         &net, &v, prompt, (size_t)n_prompt, 8, out3,
+                         steps3, 32, &n_steps3,
+                         boost_invalido, 2, &n_boosted);
+            CHECA(n_ger3 == n_ger);
+            CHECA(n_boosted == 0);
+            for (k = 0; k < n_ger; k++)
+                CHECA(out3[k] == out[k]);
+        }
+        /* A 2ª candidata ganha exatamente +0.05 no passo 0. */
+        if (n_steps > 0 && steps[0].n_cand >= 2) {
+            int id2 = vocab_id(&v, steps[0].cand_word[1]);
+            float p2 = steps[0].cand_prob[1];
+            float esperado = p2 + GEN_KNOWLEDGE_BOOST;
+            int achou = 0;
+            if (esperado > 1.0f)
+                esperado = 1.0f;
+            CHECA(id2 >= 1);
+            n_ger3 = gen_generate_top3_knowledge(
+                         &net, &v, prompt, (size_t)n_prompt, 8, out3,
+                         steps3, 32, &n_steps3, &id2, 1, &n_boosted);
+            CHECA(n_ger3 > 0);
+            for (k = 0; k < steps3[0].n_cand; k++) {
+                if (strcmp(steps3[0].cand_word[k],
+                           steps[0].cand_word[1]) == 0) {
+                    achou = 1;
+                    CHECA(fabsf(steps3[0].cand_prob[k] - esperado) <
+                          1e-6f);
+                }
+            }
+            CHECA(achou == 1);
+        }
+        /* Reforçar a palavra mais provável: ela continua escolhida,
+         * com a probabilidade reforçada, e conta como reforçada. */
+        {
+            int id_oi = vocab_id(&v, "oi");
+            float p1 = steps[0].prob_chosen;
+            float esperado = p1 + GEN_KNOWLEDGE_BOOST;
+            if (esperado > 1.0f)
+                esperado = 1.0f;
+            n_ger3 = gen_generate_top3_knowledge(
+                         &net, &v, prompt, (size_t)n_prompt, 8, out3,
+                         steps3, 32, &n_steps3, &id_oi, 1, &n_boosted);
+            CHECA(n_ger3 > 0);
+            CHECA(strcmp(steps3[0].chosen, "oi") == 0);
+            CHECA(fabsf(steps3[0].prob_chosen - esperado) < 1e-6f);
+            CHECA(n_boosted >= 1);
+        }
+        /* A variante com temperatura: temp 1.0 é a gulosa com
+         * reforço; temp 1.3 é determinística com a mesma semente. */
+        {
+            int out4[8];
+            GenStep steps4[32];
+            size_t n_steps4 = 0, nb4 = 0, nb5 = 0;
+            int n_ger4, n_ger5;
+            n_ger4 = gen_generate_top3_temp_knowledge(
+                         &net, &v, prompt, (size_t)n_prompt, 8, out4,
+                         steps4, 32, &n_steps4, 1.0f, 7,
+                         NULL, 0, &nb4);
+            CHECA(n_ger4 == n_ger);
+            CHECA(nb4 == 0);
+            n_ger4 = gen_generate_top3_temp_knowledge(
+                         &net, &v, prompt, (size_t)n_prompt, 8, out4,
+                         steps4, 32, &n_steps4, 1.3f, 7,
+                         NULL, 0, &nb4);
+            n_ger5 = gen_generate_top3_temp_knowledge(
+                         &net, &v, prompt, (size_t)n_prompt, 8, out3,
+                         steps3, 32, &n_steps3, 1.3f, 7,
+                         NULL, 0, &nb5);
+            CHECA(n_ger4 == n_ger5);
+            CHECA(n_ger4 > 0);
+            for (k = 0; k < n_ger4; k++)
+                CHECA(out4[k] == out3[k]);
+        }
+    }
+
     /* gen_cut_sentence: corta na primeira frase completa, ou antes
      * do próximo turno ("senhor :" / "abr :"). */
     {
@@ -2036,6 +2195,39 @@ static void teste_geracao(void)
         CHECA(gen_cut_sentence(&v, ids3, 2) == 2);
         CHECA(gen_cut_sentence(&v, NULL, 0) == 0);
         CHECA(gen_cut_sentence(NULL, ids3, 2) == 0);
+    }
+
+    /* gen_cut_sentence_skip: descarta marcadores de turno no
+     * começo da geração ("abr :"/"senhor :") e devolve a frase
+     * seguinte; sem marcador no começo, é igual ao corte normal. */
+    {
+        int ids4[] = { vocab_id(&v, "abr"), vocab_id(&v, ":"),
+                       vocab_id(&v, "oi"), vocab_id(&v, ","),
+                       vocab_id(&v, "senhor"), vocab_id(&v, "."),
+                       vocab_id(&v, "senhor"), vocab_id(&v, ":"),
+                       vocab_id(&v, "tchau") };
+        int ids5[] = { vocab_id(&v, "senhor"), vocab_id(&v, ":"),
+                       vocab_id(&v, "abr"), vocab_id(&v, ":"),
+                       vocab_id(&v, "oi"), vocab_id(&v, ".") };
+        int ids1[] = { vocab_id(&v, "oi"), vocab_id(&v, ","),
+                       vocab_id(&v, "senhor"), vocab_id(&v, "."),
+                       vocab_id(&v, "senhor"), vocab_id(&v, ":"),
+                       vocab_id(&v, "tchau") };
+        int ids2[] = { vocab_id(&v, "oi"), vocab_id(&v, "senhor"),
+                       vocab_id(&v, ":"), vocab_id(&v, "tchau") };
+        int ids3[] = { vocab_id(&v, "oi"), vocab_id(&v, "tchau") };
+        size_t off = 99;
+        CHECA(gen_cut_sentence_skip(&v, ids4, 9, &off) == 4);
+        CHECA(off == 2);
+        CHECA(gen_cut_sentence_skip(&v, ids5, 6, &off) == 2);
+        CHECA(off == 4);
+        CHECA(gen_cut_sentence_skip(&v, ids1, 7, &off) == 4);
+        CHECA(off == 0);
+        CHECA(gen_cut_sentence_skip(&v, ids2, 4, &off) == 1);
+        CHECA(off == 0);
+        CHECA(gen_cut_sentence_skip(&v, NULL, 0, &off) == 0);
+        CHECA(gen_cut_sentence_skip(NULL, ids3, 2, &off) == 0);
+        CHECA(gen_cut_sentence_skip(&v, ids3, 2, NULL) == 2);
     }
 
     ar_free(&net);
@@ -2352,6 +2544,67 @@ static void teste_conversa(void)
     CHECA(chat_reply(NULL, "oi", &r) == -1);
     CHECA(chat_reply(&eng, NULL, &r) == -1);
     CHECA(chat_reply(&eng, "oi", NULL) == -1);
+
+    /* Geração fundamentada no conhecimento (v1.0.0): a fala toca
+     * um conceito (por relação) ou uma lembrança, e o modelo
+     * consulta o conhecimento antes de gerar — a resposta carrega
+     * a marca (usou_conhecimento + nomes). Sem nada relevante, a
+     * geração é a de sempre (marca zerada). O "não sei" honesto
+     * continua honesto: sem conceito, sem reforço. */
+    {
+        Memory mem3;
+        CogEngine eng3;
+        AutoregressiveNet net3;
+        Vocabulary v3;
+        ChatReply r3;
+        double perda3;
+
+        mem_init(&mem3);
+        CHECA(ar_init(&net3, 0, 0, 0) == 0);
+        vocab_init(&v3, 0);
+        perda3 = ar_train_text(&net3, &v3,
+            "oi. oi, senhor. tchau. tchau, senhor. "
+            "o gato dorme no sofá. o gato é um animal doméstico. "
+            "o gato dorme em casa. o cachorro late no quintal. "
+            "o gato dorme no sofá. o gato é um animal doméstico. "
+            "o gato dorme em casa. o cachorro late no quintal. ",
+            100);
+        CHECA(perda3 > 0.0);
+        CHECA(cog_init(&eng3, &kb, &mem3, &net3, &v3) == 0);
+        /* Lembrança sem conceito: "cachorro" não está na base. */
+        CHECA(mem_remember(&mem3, "o cachorro late no quintal") == 0);
+
+        /* Palavra só da memória: consulta a memória, gera. */
+        CHECA(chat_reply(&eng3, "o cachorro late", &r3) == 0);
+        CHECA(r3.from_fact == 0);
+        CHECA(r3.nao_sei == 0);
+        CHECA(r3.usou_conhecimento == 1);
+        CHECA(r3.answer[0] != '\0');
+
+        /* Palavra de relação ("casa" é relação do Gato, não nome
+         * nem definição): consulta o conceito Gato. */
+        CHECA(chat_reply(&eng3, "e a casa?", &r3) == 0);
+        CHECA(r3.from_fact == 0);
+        CHECA(r3.nao_sei == 0);
+        CHECA(r3.usou_conhecimento == 1);
+        CHECA(strstr(r3.conhecimento, "Gato") != NULL);
+
+        /* Saudação: nada relevante — geração pura, marca zerada. */
+        CHECA(chat_reply(&eng3, "oi", &r3) == 0);
+        CHECA(r3.usou_conhecimento == 0);
+        CHECA(r3.n_reforcadas == 0);
+        CHECA(r3.conhecimento[0] == '\0');
+
+        /* "Não sei" honesto: sem conceito, sem reforço, sem fato. */
+        CHECA(chat_reply(&eng3, "o que é abacaxi?", &r3) == 0);
+        CHECA(r3.nao_sei == 1);
+        CHECA(r3.usou_conhecimento == 0);
+        CHECA(strstr(r3.answer, "Não sei") != NULL);
+
+        ar_free(&net3);
+        vocab_free(&v3);
+        mem_free(&mem3);
+    }
 
     /* Corpus de conversa: existe, tem centenas de linhas e os dois
      * turnos do diálogo. */

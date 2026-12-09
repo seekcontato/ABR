@@ -58,6 +58,14 @@ typedef struct {
                                  * ou fala sem palavra conhecida) */
     int conta;                  /* 1 = conta calculada pela regra
                                  * (v0.9.1, MODELO.md §19.3) */
+    int usou_conhecimento;      /* 1 = a geração consultou o
+                                 * conhecimento (conceitos/memória) e
+                                 * reforçou palavras (v1.0.0) */
+    size_t n_reforcadas;        /* quantas palavras escolhidas estavam
+                                 * no conjunto de reforço */
+    char conhecimento[256];     /* nomes dos conceitos consultados,
+                                 * separados por ", " (vazio = só
+                                 * memória, sem conceito) */
     char answer[CHAT_ANSWER_MAX];
     GenStep steps[CHAT_MAX_STEPS];
     size_t n_steps;             /* passos verbosos (0 quando é fato

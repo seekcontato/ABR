@@ -323,12 +323,18 @@ static int cmd_nucleo(void)
     }
     t_seed = nucleo_agora() - t0;
 
-    /* Estímulo pequeno: 16 neurônios da região de entrada. */
-    for (id = 0; id < 16; id++)
-        brain_inject(&b, id * 4, 2.0);
+    /* Estímulo espalhado: 1024 neurônios distribuídos por todo o
+     * milhão (um a cada ~976), para que a fileira encha de verdade.
+     * Com peso 0,1, uma única sinapse nunca dispara o vizinho (o
+     * potencial satura em 0,1/(1-0,85) = 0,67 < limiar 1,0), então
+     * o tamanho da fileira é dado pela largura do estímulo — e não
+     * pela janela. Cada estimulado toca ~1 alvo, e a janela de 500
+     * passos segura todos na fileira durante a medição. */
+    for (id = 0; id < 1024; id++)
+        brain_inject(&b, id * 976, 2.0);
 
     t1 = nucleo_agora();
-    for (ciclo = 0; ciclo < 30; ciclo++) {
+    for (ciclo = 0; ciclo < 100; ciclo++) {
         brain_step(&b);
         if ((double)brain_active_count(&b) > maior_fileira)
             maior_fileira = (double)brain_active_count(&b);
@@ -338,11 +344,11 @@ static int cmd_nucleo(void)
     printf("\nresultado:\n");
     printf("  neurônios: %zu | sinapses: %zu\n", b.web.n_neurons, b.web.n_synapses);
     printf("  tempo de semeadura: %.2f s\n", t_seed);
-    printf("  fileira ativa: %zu agora | pico de %d nos 30 passos (de %zu neurônios)\n",
+    printf("  fileira ativa: %zu agora | pico de %d nos 100 passos (de %zu neurônios)\n",
            brain_active_count(&b), (int)maior_fileira, b.web.n_neurons);
     printf("  disparos totais: %llu | tempo médio por passo: %.3f ms\n",
            (unsigned long long)b.total_firings,
-           (nucleo_agora() - t1) / 30.0 * 1000.0);
+           (nucleo_agora() - t1) / 100.0 * 1000.0);
     printf("  memória do processo (ru_maxrss): %ld KB (%.0f MB)\n",
            ru.ru_maxrss, (double)ru.ru_maxrss / 1024.0);
 
@@ -1410,6 +1416,15 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
                    UI_RESET);
             printf("%sABR ›%s %s\n", UI_ABR, UI_RESET, sim.answer);
         } else {
+            /* A geração consultou o conhecimento e o reforço pesou
+             * em pelo menos uma palavra escolhida: a tela mostra o
+             * que foi consultado. */
+            if (r.usou_conhecimento && r.n_reforcadas > 0) {
+                printf("  %s├ conhecimento consultado: %s (%d palavra(s) reforçada(s))%s\n",
+                       UI_DIM,
+                       r.conhecimento[0] ? r.conhecimento : "memória",
+                       (int)r.n_reforcadas, UI_RESET);
+            }
             if (r.n_steps > 0) {
                 printf("  %s├ gerando palavra por palavra%s\n", UI_DIM,
                        UI_RESET);
