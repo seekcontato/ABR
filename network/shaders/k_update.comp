@@ -1,0 +1,29 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+/* Espelho Vulkan do k_update (OpenCL): SGD de W e bias com o
+ * gradiente dos logits g = probs − onehot. Um work-item por
+ * elemento de W (vocab × dim); o elemento de coluna 0 também
+ * atualiza o bias da sua linha. Linhas com g == 0 não mudam —
+ * mesmo desvio condicional do ar_step_bufs. */
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 0) buffer          Wbuf { float w[];     };
+layout(std430, set = 0, binding = 1) buffer          Bbuf { float bias[];  };
+layout(std430, set = 0, binding = 2) readonly buffer Pbuf { float probs[]; };
+layout(std430, set = 0, binding = 3) readonly buffer Hbuf { float h[];     };
+layout(std430, set = 0, binding = 4) readonly buffer Ids  { int   ids[];   };
+#include "push.glsl"
+void main()
+{
+    int idx = int(gl_GlobalInvocationID.x);
+    if (idx >= pc.vocab * pc.dim)
+        return;
+    int j = idx / pc.dim;
+    int d = idx - j * pc.dim;
+    int target = ids[pc.pos];
+    float g = probs[j] - (j == target ? 1.0 : 0.0);
+    if (g != 0.0) {
+        w[idx] -= pc.lr * g * h[d];
+        if (d == 0)
+            bias[j] -= pc.lr * g;
+    }
+}

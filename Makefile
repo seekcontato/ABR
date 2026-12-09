@@ -28,6 +28,18 @@ $(BIN): $(OBJ)
 gpu:
 	$(CC) $(CFLAGS) -DABR_HAVE_OPENCL -o abr-gpu $(SRC) network/gpu_opencl.c -lOpenCL $(LDLIBS)
 
+# Build OPCIONAL com aceleração Vulkan compute (ver GPU.md, seção
+# Vulkan): mesmo espírito do alvo gpu, backend alternativo para os
+# aparelhos em que o OpenCL do vendor está bloqueado.
+vulkan:
+	$(CC) $(CFLAGS) -DABR_HAVE_VULKAN -o abr-vulkan $(SRC) network/gpu_vulkan.c -lvulkan $(LDLIBS)
+
+# Regenera network/gpu_vulkan_shaders.h a partir dos .comp
+# (requer glslangValidator; o header gerado já vai no repositório,
+# então este alvo só é necessário ao mexer nos shaders).
+shaders:
+	sh network/shaders/gen_shaders.sh
+
 test: $(TEST_BIN)
 	./$(TEST_BIN)
 
@@ -35,6 +47,6 @@ $(TEST_BIN): $(TEST_SRC)
 	$(CC) $(CFLAGS) -o $@ $(TEST_SRC) $(LDLIBS)
 
 clean:
-	rm -f $(OBJ) $(BIN) $(TEST_BIN) abr-gpu
+	rm -f $(OBJ) $(BIN) $(TEST_BIN) abr-gpu abr-vulkan
 
-.PHONY: all test clean gpu
+.PHONY: all test clean gpu vulkan shaders

@@ -1,0 +1,21 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+/* Espelho Vulkan do k_logits (OpenCL): logits[j] = bias[j] + W[j]·h.
+ * Um work-item por linha do vocabulário; escreve no buffer `probs`,
+ * que o k_softmax transforma em probabilidades in-place. */
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 0) readonly buffer Wbuf  { float w[];    };
+layout(std430, set = 0, binding = 1) readonly buffer Bbuf  { float bias[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Hbuf  { float h[];    };
+layout(std430, set = 0, binding = 3) buffer          Pbuf  { float probs[]; };
+#include "push.glsl"
+void main()
+{
+    int j = int(gl_GlobalInvocationID.x);
+    if (j >= pc.vocab)
+        return;
+    float z = bias[j];
+    for (int d = 0; d < pc.dim; d++)
+        z += w[j * pc.dim + d] * h[d];
+    probs[j] = z;
+}

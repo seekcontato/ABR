@@ -1,4 +1,8 @@
-# ABR — Suporte a GPU via OpenCL
+# ABR — Suporte a GPU (OpenCL + Vulkan compute)
+
+Dois backends opcionais, mesma interface (`abr_gpu_train`), um por
+binário: `make gpu` → `abr-gpu` (OpenCL) e `make vulkan` →
+`abr-vulkan` (Vulkan compute). O build padrão não muda em nada.
 
 ## Por que OpenCL
 
@@ -9,7 +13,10 @@
 - **NVIDIA / AMD / Intel** no desktop,
 - e até **CPU** via POCL (usado aqui para validar os kernels).
 
-CUDA é só NVIDIA; Vulkan compute é o plano B futuro (ver "Ressalvas").
+CUDA é só NVIDIA. **Mas** no Android o OpenCL do vendor esbarra no
+linker namespace (ver o veredito na ressalva do Termux) — por isso
+existe o **backend Vulkan** abaixo, que é o caminho principal nos
+Androids em que o OpenCL estiver bloqueado.
 
 ## O que é acelerado (e o que não é)
 
@@ -100,8 +107,99 @@ preciso:
   ou rodar via `adb shell`/root. Isso varia por fabricante e precisa
   ser testado aparelho a aparelho.
 
+### Veredito no aparelho de referência (MediaTek, 2026-12-09)
+
+Testado de verdade no aparelho do Sergio, passo a passo:
+
+1. `libGLES_mali.so` existe em `/vendor/lib64/egl/` — mas o dlopen
+   direto falha: *"not accessible for the namespace (default)"*.
+2. Copiar a lib para `$PREFIX/lib` passa pelo namespace, mas ela
+   arrasta a cadeia de dependências do vendor. Foram copiadas **12
+   libs** (libged, libgpu_aux, libgpud, libgralloc_extra,
+   libdpframework, vendor.mediatek.hardware.mms@1.5 e @1.4,
+   libion_mtk, libpq_prot, libion_ulit, libladder, libbinder_ndk).
+3. A cadeia **morreu** num conflito de símbolo de biblioteca de
+   sistema: `libunwindstack.so` referencia `Xzs_Construct`, que a
+   combinação de libs carregadas não resolve.
+
+**Conclusão: OpenCL via lib do vendor ABANDONADO neste aparelho**
+(a cadeia invade libs de sistema e vira loteria por fabricante).
+O backend OpenCL continua válido e mantido para PC e para Androids
+em que o driver seja alcançável. Neste aparelho, o caminho é o
+**backend Vulkan** abaixo.
+
 Enquanto a GPU não é encontrada, o ABR **simplesmente usa a CPU**,
 como sempre fez — nada quebra.
+
+## Backend Vulkan compute
+
+### Por que Vulkan
+
+No Android, o **loader Vulkan é API pública de app**: qualquer app
+pode criar instância, enumerar dispositivos e despachar compute —
+o driver do vendor é descoberto oficialmente, sem dlopen de lib
+escondida e sem guerra de namespace. É o precedente de
+llama.cpp/Luna.cpp com backend Vulkan rodando em Termux. No
+desktop, Vulkan cobre NVIDIA, AMD, Intel e Mali igualmente.
+
+### Desenho
+
+- `network/gpu_vulkan.c/.h`: **mesma interface** de
+  `gpu_opencl.h` (`abr_gpu_available` / `abr_gpu_device_name` /
+  `abr_gpu_train`). O gancho em `ar_train_ids` escolhe o backend
+  pela macro do build (`ABR_HAVE_OPENCL` ou `ABR_HAVE_VULKAN`) —
+  um backend por binário.
+- **Shaders**: os 6 kernels viraram shaders GLSL compute em
+  `network/shaders/*.comp` (k_hidden, k_logits, k_softmax, k_dh,
+  k_update, k_emb — mesma matemática, mesma ordem de somas),
+  compilados para SPIR-V com `glslangValidator` e **embutidos**
+  em `network/gpu_vulkan_shaders.h` (regenerar: `make shaders`).
+  Escalares do passo (pos, dim, vocab, lr...) vão por **push
+  constants** (24 bytes).
+- **Residência e ordem**: igual ao OpenCL — dados sobem uma vez,
+  6 dispatches por passo separados por barreiras compute→compute,
+  perda acumulada no dispositivo e lida 1×/época. Os passos são
+  gravados em command buffers de até 128 passos e submetidos com
+  fence (uma época de livro tem ~184 mil passos; não dá para
+  gravar tudo de uma vez).
+- Buffers em memória `HOST_VISIBLE|HOST_COHERENT` (em GPU
+  integrada é a própria memória do dispositivo): upload/download
+  viram `memcpy`, sem staging. Erro em qualquer ponto → matrizes
+  do hospedeiro intactas e fallback silencioso para a CPU.
+- Seleção de dispositivo: GPU discreta → integrada → virtual →
+  qualquer (inclui **lavapipe/llvmpipe**, o Vulkan de software do
+  Mesa — é o "POCL do Vulkan": valida correção, não performance).
+
+### Como compilar
+
+```bash
+# PC (Linux): headers + loader (e o driver Vulkan da sua GPU;
+# mesa-vulkan-drivers/lavapipe serve para testar sem GPU)
+sudo apt install libvulkan-dev glslang-tools
+make vulkan     # gera ./abr-vulkan
+ABR_GPU_DEBUG=1 ./abr-vulkan ...   # mostra o dispositivo em uso
+```
+
+### Termux (Android)
+
+```bash
+pkg install vulkan-loader vulkan-tools
+make vulkan
+./abr-vulkan ...        # mesmos comandos do ./abr
+```
+
+O loader do Termux descobre o driver do vendor em
+`/vendor/lib64/hw/vulkan.<chip>.so`; se a descoberta automática
+falhar, aponte explicitamente:
+
+```bash
+VK_ICD_FILENAMES=/vendor/lib64/hw/vulkan.mali.so ./abr-vulkan ...
+# (Android 13+: VK_DRIVER_FILES com o JSON do driver)
+vulkaninfo | grep -i deviceName   # confere qual GPU apareceu
+```
+
+Diferente do OpenCL, aqui **não** é preciso copiar lib nenhuma:
+o loader Vulkan é o caminho sancionado pelo Android para apps.
 
 ## Medições (2026-12-09, VM Linux x86-64, POCL 5.0 sobre CPU EPYC)
 
@@ -141,6 +239,45 @@ vocab 1.021 → 15.673, 183.995 passos):**
   total). Em treinos muito picados ela pesaria mais — ver item 1
   de "O que falta".
 
+## Medições Vulkan (2026-12-09, mesma VM, lavapipe/llvmpipe — Mesa 25.2)
+
+O lavapipe executa os shaders em **software** (CPU) — como o POCL,
+valida **correção**, não performance. Instalado via
+`mesa-vulkan-drivers` + `libvulkan-dev` + `glslang-tools`.
+
+**Correção — diálogo (dim 16, conversa-treino, 10 épocas, do zero,
+`ABR_GPU=1`):**
+
+| | perda final | respostas do harness |
+|---|---|---|
+| CPU | 1,9199 | — |
+| Vulkan (lavapipe) | 1,9199 | **byte-idênticas** nas 10 falas |
+
+**Correção + tempo — livro (base v4 de `treino-pack4/teste.bin`,
+vocab 2.825 → 16.205, + 1 época de livro_parte1, 183.995 passos):**
+
+| | tempo | µs/passo | perda final | harness |
+|---|---|---|---|---|
+| CPU | 3min39s | ~1.190 | 6,7227 | — |
+| Vulkan (lavapipe) | 19min18s | ~6.300 | 6,7227 | **idêntico** |
+
+(Nota: a base v4 desta medição é um snapshot diferente do usado
+na medição OpenCL acima — vocab 2.825 contra 1.021 — por isso a
+perda de referência aqui é 6,7227 e não 7,0102. A comparação
+válida é CPU × Vulkan sobre a MESMA base: perdas **iguais até a
+4ª casa** e harness idêntico.)
+
+**Custo por passo no lavapipe** (debug, `ABR_GPU_DEBUG=1`):
+393 µs/passo no diálogo (vocab 369) e 7.546 µs/passo em
+vocabulário de livro (~16–20 mil) — o software paga o despacho e
+a varredura completa dos kernels seriais (k_hidden/k_softmax/
+k_emb são de 1 work-item). Numa Mali real, os mesmos dispatches
+custam a ordem de grandeza dos do OpenCL (~5–20 µs de lançamento)
+e os kernels paralelos usam a GPU de verdade; a expectativa é a
+mesma faixa do OpenCL (~10–25× a CPU), **a confirmar no
+aparelho** — que é exatamente a prova que o caminho OpenCL não
+conseguiu fazer neste MediaTek.
+
 ## O que falta para produção
 
 1. **Residência persistente**: hoje emb/W/bias sobem e descem a cada
@@ -151,9 +288,8 @@ vocab 1.021 → 15.673, 183.995 passos):**
    memória local/`float4` no matvec; em Mali, vetorização e tiling
    fazem diferença grande.
 3. **Teste em hardware real**: validar em Mali (Android/Termux) e
-   numa NVIDIA/AMD de desktop — POCL valida a *correção*, não a
-   *performance*.
-4. **Vulkan compute** como backend alternativo para os Androids em
-   que o OpenCL do vendor estiver bloqueado.
+   numa NVIDIA/AMD de desktop — POCL/lavapipe validam a *correção*,
+   não a *performance*. O backend Vulkan já existe (seção acima);
+   falta a prova dele na Mali do aparelho de referência.
 5. Precisão: acumular a perda em `double` no dispositivo (hoje é
    `float`; erro relativo ~1e-4 na média da época, aceitável).

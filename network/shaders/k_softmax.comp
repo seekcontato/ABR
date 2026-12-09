@@ -1,0 +1,27 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+/* Espelho Vulkan do k_softmax (OpenCL): softmax estável in-place
+ * sobre `probs` (que chega com os logits) + acumula a perda do passo
+ * em loss[0]. Serial (1 work-item): as somas seguem a mesma ordem
+ * sequencial da CPU/OpenCL. O piso 1e-12 no log é o mesmo do
+ * ar_step_bufs (palavra rara com underflow não aborta o treino). */
+layout(local_size_x = 1) in;
+layout(std430, set = 0, binding = 0) buffer          Pbuf { float probs[]; };
+layout(std430, set = 0, binding = 1) readonly buffer Ids  { int   ids[];   };
+layout(std430, set = 0, binding = 2) buffer          Lbuf { float loss[];  };
+#include "push.glsl"
+void main()
+{
+    float mx = -1e30;
+    float sum = 0.0;
+    for (int j = 0; j < pc.vocab; j++)
+        if (probs[j] > mx) mx = probs[j];
+    for (int j = 0; j < pc.vocab; j++) {
+        probs[j] = exp(probs[j] - mx);
+        sum += probs[j];
+    }
+    for (int j = 0; j < pc.vocab; j++)
+        probs[j] /= sum;
+    float p = probs[ids[pc.pos]];
+    loss[0] += -log(p > 0.0 ? p : 1e-12);
+}

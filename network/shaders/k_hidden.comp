@@ -1,0 +1,24 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+/* Espelho Vulkan do k_hidden (OpenCL): monta a oculta h como média
+ * ponderada (recência) dos embeddings do contexto do passo `pos`.
+ * Serial (1 work-item), como no OpenCL: a soma é curta (context ≤ 8)
+ * e a ordem de acumulação fica idêntica à referência. */
+layout(local_size_x = 1) in;
+layout(std430, set = 0, binding = 0) readonly buffer Emb  { float emb[]; };
+layout(std430, set = 0, binding = 1) readonly buffer Ids  { int   ids[]; };
+layout(std430, set = 0, binding = 2) buffer          Hbuf { float h[];   };
+#include "push.glsl"
+void main()
+{
+    for (int d = 0; d < pc.dim; d++) {
+        float s = 0.0;
+        for (int i = 0; i < pc.context; i++) {
+            int src = pc.pos - pc.context + i;
+            int id = src >= 0 ? ids[src] : 0;
+            float wi = float(i + 1) / pc.wsum;
+            s += wi * emb[id * pc.dim + d];
+        }
+        h[d] = s;
+    }
+}

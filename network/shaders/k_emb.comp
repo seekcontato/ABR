@@ -1,0 +1,22 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+/* Espelho Vulkan do k_emb (OpenCL): reparte o gradiente da oculta
+ * (dh) entre os embeddings do contexto, com os mesmos pesos de
+ * recência do forward. Serial (1 work-item): se o mesmo id aparece
+ * duas vezes no contexto, as atualizações acumulam em ordem —
+ * igual à CPU/OpenCL. */
+layout(local_size_x = 1) in;
+layout(std430, set = 0, binding = 0) buffer          Ebuf { float emb[]; };
+layout(std430, set = 0, binding = 1) readonly buffer Ids  { int   ids[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Dbuf { float dh[];  };
+#include "push.glsl"
+void main()
+{
+    for (int i = 0; i < pc.context; i++) {
+        int src = pc.pos - pc.context + i;
+        int id = src >= 0 ? ids[src] : 0;
+        float wi = float(i + 1) / pc.wsum;
+        for (int d = 0; d < pc.dim; d++)
+            emb[id * pc.dim + d] -= pc.lr * wi * dh[d];
+    }
+}

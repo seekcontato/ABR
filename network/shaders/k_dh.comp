@@ -1,0 +1,24 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+/* Espelho Vulkan do k_dh (OpenCL): gradiente da oculta,
+ * dh[d] = Σ_j (probs[j] − onehot[j]) · W[j][d], com o W de ANTES
+ * da atualização (este dispatch roda antes do k_update). */
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 0) readonly buffer Wbuf { float w[];     };
+layout(std430, set = 0, binding = 1) readonly buffer Pbuf { float probs[]; };
+layout(std430, set = 0, binding = 2) readonly buffer Ids  { int   ids[];   };
+layout(std430, set = 0, binding = 3) buffer          Dbuf { float dh[];    };
+#include "push.glsl"
+void main()
+{
+    int d = int(gl_GlobalInvocationID.x);
+    if (d >= pc.dim)
+        return;
+    int target = ids[pc.pos];
+    float s = 0.0;
+    for (int j = 0; j < pc.vocab; j++) {
+        float g = probs[j] - (j == target ? 1.0 : 0.0);
+        s += g * w[j * pc.dim + d];
+    }
+    dh[d] = s;
+}

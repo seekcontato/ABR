@@ -17,15 +17,21 @@
 #include <string.h>
 #include "autoregressive.h"
 #include "language/tokenizer.h"
-#ifdef ABR_HAVE_OPENCL
+#if defined(ABR_HAVE_VULKAN)
+#include "gpu_vulkan.h"
+#define ABR_HAVE_GPU 1
+#elif defined(ABR_HAVE_OPENCL)
 #include "gpu_opencl.h"
+#define ABR_HAVE_GPU 1
+#endif
+#ifdef ABR_HAVE_GPU
 
 /* Limiar do caminho GPU: abaixo de vocab*dim ≈ 200 mil, o custo de
  * lançar kernels por passo não compensa (ver GPU.md). */
 #define AR_GPU_MIN_WORK 200000.0
 
 /* ABR_GPU=0 força CPU; ABR_GPU=1 força a tentativa de GPU (ignora o
- * limiar); sem a variável, vale o limiar. Sem dispositivo OpenCL
+ * limiar); sem a variável, vale o limiar. Sem dispositivo GPU
  * utilizável, cai para a CPU silenciosamente. */
 static int ar_gpu_mode(void)
 {
@@ -323,7 +329,7 @@ double ar_train_ids(AutoregressiveNet *net, Vocabulary *v,
         return -1.0;
     if (ar_ensure_vocab(net, vocab_size(v)) != 0)
         return -1.0;
-#ifdef ABR_HAVE_OPENCL
+#ifdef ABR_HAVE_GPU
     {
         int gm = ar_gpu_mode();
         size_t vs = vocab_size(v);
