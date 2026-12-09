@@ -7,8 +7,21 @@
  *   3. plasticidade Hebbiana (o pré disparou no passo anterior e o
  *      pós disparou agora -> fortalece; pré chegou e pós não -> enfraquece);
  *   4. regulação homeostática da atividade.
+ *
+ * ATIVAÇÃO INTELIGENTE (ESPARSA): o passo NÃO varre a população
+ * inteira. Existe uma FILEIRA de neurônios ativos (a "gaveta" aberta
+ * do momento): só eles são propagados, atualizados, regulados e
+ * participam da plasticidade. Um neurônio entra na fileira quando
+ * recebe injeção, recebe entrada sináptica != 0 ou dispara; sai após
+ * BRAIN_ACTIVE_WINDOW passos sem disparar nem receber entrada.
+ * Fora da fileira, o neurônio fica DORMENTE e CONGELADO: potencial,
+ * energia, fadiga, limiar e idade não mudam, e ele não custa nada
+ * por passo — com a fileira vazia, o passo é ~grátis mesmo com um
+ * milhão de dormentes. Todas as varreduras do passo custam
+ * O(ativos), nunca O(população).
  */
 #include <stdlib.h>
+#include <string.h>
 #include "brain.h"
 
 /* Regulação (MODELO.md §8). */
@@ -25,6 +38,13 @@ void brain_init(Brain *b)
     b->activity = 0.0;
     b->prev_activation = NULL;
     b->prev_cap = 0;
+    b->active_stamp = NULL;
+    b->stamp_cap = 0;
+    b->active_list = NULL;
+    b->n_active = 0;
+    b->cap_active = 0;
+    b->in_active = NULL;
+    b->in_cap = 0;
 }
 
 void brain_free(Brain *b)
@@ -33,6 +53,16 @@ void brain_free(Brain *b)
     free(b->prev_activation);
     b->prev_activation = NULL;
     b->prev_cap = 0;
+    free(b->active_stamp);
+    b->active_stamp = NULL;
+    b->stamp_cap = 0;
+    free(b->active_list);
+    b->active_list = NULL;
+    b->n_active = 0;
+    b->cap_active = 0;
+    free(b->in_active);
+    b->in_active = NULL;
+    b->in_cap = 0;
 }
 
 int brain_add_region(Brain *b, const char *name)
@@ -40,22 +70,57 @@ int brain_add_region(Brain *b, const char *name)
     return web_add_region(&b->web, name);
 }
 
-int brain_add_neuron(Brain *b, int region, int spec)
+/* Garante que os rascunhos por neurônio (ativações anteriores,
+ * carimbos e marcas da fileira) tenham capacidade para o índice id,
+ * zerando as posições novas dos carimbos e das marcas. */
+static int brain_grow_scratch(Brain *b, int id)
 {
-    int id = web_add_neuron(&b->web, region, spec);
-    if (id < 0)
-        return -1;
-    /* Garante o rascunho de ativações do tamanho da rede. */
     if ((size_t)id >= b->prev_cap) {
         size_t ncap = b->prev_cap ? b->prev_cap * 2 : 8;
+        double *p;
         while (ncap <= (size_t)id)
             ncap *= 2;
-        double *p = (double *)realloc(b->prev_activation, ncap * sizeof(double));
+        p = (double *)realloc(b->prev_activation, ncap * sizeof(double));
         if (!p)
             return -1;
         b->prev_activation = p;
         b->prev_cap = ncap;
     }
+    if ((size_t)id >= b->stamp_cap) {
+        size_t ncap = b->stamp_cap ? b->stamp_cap * 2 : 8;
+        uint64_t *p;
+        while (ncap <= (size_t)id)
+            ncap *= 2;
+        p = (uint64_t *)realloc(b->active_stamp, ncap * sizeof(uint64_t));
+        if (!p)
+            return -1;
+        memset(p + b->stamp_cap, 0,
+               (ncap - b->stamp_cap) * sizeof(uint64_t));
+        b->active_stamp = p;
+        b->stamp_cap = ncap;
+    }
+    if ((size_t)id >= b->in_cap) {
+        size_t ncap = b->in_cap ? b->in_cap * 2 : 8;
+        unsigned char *p;
+        while (ncap <= (size_t)id)
+            ncap *= 2;
+        p = (unsigned char *)realloc(b->in_active, ncap * sizeof(unsigned char));
+        if (!p)
+            return -1;
+        memset(p + b->in_cap, 0, (ncap - b->in_cap) * sizeof(unsigned char));
+        b->in_active = p;
+        b->in_cap = ncap;
+    }
+    return 0;
+}
+
+int brain_add_neuron(Brain *b, int region, int spec)
+{
+    int id = web_add_neuron(&b->web, region, spec);
+    if (id < 0)
+        return -1;
+    if (brain_grow_scratch(b, id) != 0)
+        return -1;
     return id;
 }
 
@@ -64,12 +129,39 @@ int brain_connect(Brain *b, int from, int to, double weight)
     return web_connect(&b->web, from, to, weight);
 }
 
+void brain_touch(Brain *b, int id)
+{
+    if (id < 0 || (size_t)id >= b->web.n_neurons)
+        return;
+    /* O carimbo usa o número do passo em curso (entre passos, o
+     * próximo): quem é tocado agora está ativo neste passo. */
+    b->active_stamp[id] = b->step_count + 1;
+    if (b->in_active[id])
+        return;
+    if (b->n_active >= b->cap_active) {
+        size_t ncap = b->cap_active ? b->cap_active * 2 : 8;
+        int *p = (int *)realloc(b->active_list, ncap * sizeof(int));
+        if (!p)
+            return;
+        b->active_list = p;
+        b->cap_active = ncap;
+    }
+    b->active_list[b->n_active++] = id;
+    b->in_active[id] = 1;
+}
+
+size_t brain_active_count(const Brain *b)
+{
+    return b->n_active;
+}
+
 int brain_inject(Brain *b, int id, double value)
 {
     Neuron *n = web_neuron(&b->web, id);
     if (!n)
         return -1;
     neuron_add_input(n, value);
+    brain_touch(b, id);
     return 0;
 }
 
@@ -78,18 +170,37 @@ double brain_activity(const Brain *b)
     return b->activity;
 }
 
+/* Expira da fileira quem não dispara nem recebe entrada há mais de
+ * BRAIN_ACTIVE_WINDOW passos. Custa O(ativos): é uma compactação da
+ * própria lista, sem tocar na população dormente. */
+static void brain_expire_active(Brain *b, uint64_t step)
+{
+    size_t r, w = 0;
+    for (r = 0; r < b->n_active; r++) {
+        int id = b->active_list[r];
+        if (step - b->active_stamp[id] <= BRAIN_ACTIVE_WINDOW) {
+            b->active_list[w++] = id;
+        } else {
+            b->in_active[id] = 0;
+        }
+    }
+    b->n_active = w;
+}
+
 void brain_regulate(Brain *b)
 {
     double delta = 0.0;
+    size_t i;
     if (b->activity > BRAIN_ACTIVITY_HIGH)
         delta = BRAIN_THRESHOLD_UP;
     else if (b->activity < BRAIN_ACTIVITY_LOW)
         delta = -BRAIN_THRESHOLD_DOWN;
     if (delta == 0.0)
         return;
-    size_t i;
-    for (i = 0; i < b->web.n_neurons; i++) {
-        Neuron *n = &b->web.neurons[i];
+    /* Só a fileira é regulada: o limiar de um neurônio dormente fica
+     * congelado até ele voltar a ser ativado. */
+    for (i = 0; i < b->n_active; i++) {
+        Neuron *n = &b->web.neurons[b->active_list[i]];
         n->threshold += delta;
         if (n->threshold > NEURON_THRESHOLD_MAX)
             n->threshold = NEURON_THRESHOLD_MAX;
@@ -100,41 +211,80 @@ void brain_regulate(Brain *b)
 
 void brain_step(Brain *b)
 {
-    size_t i;
+    size_t i, n_sources;
+    uint64_t step = b->step_count + 1;
     uint64_t fired = 0;
 
-    /* 1. Propaga os sinais (ativações do passo anterior). */
-    web_propagate(&b->web, b->step_count + 1);
+    /* 0. Expira da fileira quem está quieto há mais que a janela. */
+    brain_expire_active(b, step);
 
-    /* 2. Guarda as ativações atuais: são o "pré" da plasticidade
-     * (o sinal que chegou neste passo foi disparado no passo anterior). */
-    for (i = 0; i < b->web.n_neurons; i++)
-        b->prev_activation[i] = b->web.neurons[i].activation;
+    /* 1. Propaga os sinais (ativações do passo anterior): só as
+     * sinapses cuja ORIGEM disparou — quem tem activation > 0 está
+     * necessariamente na fileira. O destino que recebe entrada != 0
+     * entra na fileira. (A varredura completa continua disponível
+     * em web_propagate para uso direto da rede.) */
+    n_sources = b->n_active;
+    for (i = 0; i < n_sources; i++) {
+        int id = b->active_list[i];
+        Neuron *pre = &b->web.neurons[id];
+        int sidx;
+        if (pre->activation == 0.0)
+            continue;
+        for (sidx = b->web.out_head[id]; sidx >= 0;
+             sidx = b->web.syn_next_out[sidx]) {
+            Synapse *s = &b->web.synapses[sidx];
+            Neuron *post = &b->web.neurons[s->to];
+            double out = synapse_output(s, pre->activation);
+            if (out != 0.0) {
+                neuron_add_input(post, out);
+                s->use_count++;
+                s->last_step = step;
+                brain_touch(b, s->to);
+            }
+        }
+    }
 
-    /* 3. Atualiza cada neurônio. */
-    for (i = 0; i < b->web.n_neurons; i++) {
-        neuron_step(&b->web.neurons[i]);
-        if (b->web.neurons[i].activation > 0.0)
+    /* 2. Guarda as ativações atuais da fileira: são o "pré" da
+     * plasticidade (o sinal que chegou neste passo foi disparado no
+     * passo anterior). Dormentes têm ativação 0 por invariante. */
+    for (i = 0; i < b->n_active; i++) {
+        int id = b->active_list[i];
+        b->prev_activation[id] = b->web.neurons[id].activation;
+    }
+
+    /* 3. Atualiza cada neurônio DA FILEIRA. Disparar renova o
+     * carimbo: quem dispara permanece na fileira. */
+    for (i = 0; i < b->n_active; i++) {
+        int id = b->active_list[i];
+        Neuron *n = &b->web.neurons[id];
+        neuron_step(n);
+        if (n->activation > 0.0) {
             fired++;
+            b->active_stamp[id] = step;
+        }
     }
     b->total_firings += fired;
     b->activity = b->web.n_neurons > 0
         ? (double)fired / (double)b->web.n_neurons
         : 0.0;
 
-    /* 4. Plasticidade Hebbiana nas sinapses. */
-    for (i = 0; i < b->web.n_synapses; i++) {
-        Synapse *s = &b->web.synapses[i];
-        Neuron *pre = web_neuron(&b->web, s->from);
-        Neuron *post = web_neuron(&b->web, s->to);
-        if (!pre || !post)
+    /* 4. Plasticidade Hebbiana: só sinapses cuja origem disparou no
+     * passo anterior (nas demais, o Hebb é no-op por definição:
+     * pré inativo -> nada muda). */
+    for (i = 0; i < b->n_active; i++) {
+        int id = b->active_list[i];
+        int sidx;
+        if (b->prev_activation[id] <= 0.0)
             continue;
-        int pre_fired = b->prev_activation[s->from] > 0.0;
-        int post_fired = post->activation > 0.0;
-        synapse_hebb(s, pre_fired, post_fired);
+        for (sidx = b->web.out_head[id]; sidx >= 0;
+             sidx = b->web.syn_next_out[sidx]) {
+            Synapse *s = &b->web.synapses[sidx];
+            Neuron *post = &b->web.neurons[s->to];
+            synapse_hebb(s, 1, post->activation > 0.0);
+        }
     }
 
-    /* 5. Regulação da atividade. */
+    /* 5. Regulação da atividade (só a fileira). */
     brain_regulate(b);
 
     b->step_count++;

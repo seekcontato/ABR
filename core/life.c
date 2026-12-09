@@ -199,3 +199,22 @@ void life_develop(Life *l, Brain *b)
     life_replace_weak(l, b);
     life_birth(l, b);
 }
+
+/* Semeadura: nasce em lotes até a população alvo. Para no alvo, no
+ * teto, ou se um lote não fizer a rede crescer (ex.: sem regiões). */
+void life_seed(Life *l, Brain *b, int target)
+{
+    size_t want;
+
+    if (target <= 0)
+        target = LIFE_DEFAULT_NEURONS;
+    want = (size_t)target;
+    if (want > (size_t)LIFE_MAX_NEURONS)
+        want = (size_t)LIFE_MAX_NEURONS;
+    while (b->web.n_neurons < want) {
+        size_t before = b->web.n_neurons;
+        life_birth(l, b);
+        if (b->web.n_neurons == before)
+            break;
+    }
+}

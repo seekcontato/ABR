@@ -31,6 +31,10 @@ void web_init(NeuralWeb *web)
     web->regions = NULL;
     web->n_regions = 0;
     web->cap_regions = 0;
+    web->out_head = NULL;
+    web->cap_out_head = 0;
+    web->syn_next_out = NULL;
+    web->cap_syn_next_out = 0;
 }
 
 void web_free(NeuralWeb *web)
@@ -38,6 +42,8 @@ void web_free(NeuralWeb *web)
     free(web->neurons);
     free(web->synapses);
     free(web->regions);
+    free(web->out_head);
+    free(web->syn_next_out);
     web_init(web);
 }
 
@@ -64,9 +70,13 @@ int web_add_neuron(NeuralWeb *web, int region_id, int spec)
     if (grow((void **)&web->neurons, &web->cap_neurons,
              web->n_neurons + 1, sizeof(Neuron)) != 0)
         return -1;
+    if (grow((void **)&web->out_head, &web->cap_out_head,
+             web->n_neurons + 1, sizeof(int)) != 0)
+        return -1;
     int id = (int)web->n_neurons;
     neuron_init(&web->neurons[web->n_neurons], id, spec);
     web->neurons[web->n_neurons].region = region_id;
+    web->out_head[id] = -1;
     web->n_neurons++;
     return id;
 }
@@ -82,7 +92,13 @@ int web_connect(NeuralWeb *web, int from, int to, double weight)
     if (grow((void **)&web->synapses, &web->cap_synapses,
              web->n_synapses + 1, sizeof(Synapse)) != 0)
         return -1;
+    if (grow((void **)&web->syn_next_out, &web->cap_syn_next_out,
+             web->n_synapses + 1, sizeof(int)) != 0)
+        return -1;
     synapse_init(&web->synapses[web->n_synapses], from, to, weight);
+    /* Encadeia na lista de saída da origem (inserção na cabeça, O(1)). */
+    web->syn_next_out[web->n_synapses] = web->out_head[from];
+    web->out_head[from] = (int)web->n_synapses;
     web->n_synapses++;
     return (int)(web->n_synapses - 1);
 }

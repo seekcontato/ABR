@@ -31,7 +31,8 @@
 #define LIFE_BIRTH_BATCH 2      /* neurônios novos por ciclo de desenvolvimento */
 #define LIFE_BIRTH_LINKS 3      /* sinapses criadas para cada neurônio novo */
 #define LIFE_BIRTH_WEIGHT 0.1   /* peso inicial das sinapses de um recém-nascido */
-#define LIFE_MAX_NEURONS 512    /* teto de neurônios: o crescimento é gradual */
+#define LIFE_MAX_NEURONS 1000000 /* horizonte do núcleo: 1 milhão de neurônios (decisão do Sergio, 2026-12-08) */
+#define LIFE_DEFAULT_NEURONS 2000 /* população padrão do núcleo (decisão do Sergio, 2026-12-08) */
 #define LIFE_WEAK_MIN_AGE 200   /* idade mínima para um neurônio ser "fraco" */
 
 typedef struct {
@@ -65,5 +66,11 @@ void life_maintenance(Life *l, Brain *b, uint64_t idle_steps, double min_weight)
  *   região com mais neurônios), cada um ligado a poucos neurônios
  *   existentes com peso LIFE_BIRTH_WEIGHT. */
 void life_develop(Life *l, Brain *b);
+
+/* Semeadura: faz o núcleo nascer até a população alvo (target <= 0
+ * usa LIFE_DEFAULT_NEURONS), sempre pelas regras de nascimento —
+ * cada neurônio novo já nasce ligado por sinapses. Nunca passa de
+ * LIFE_MAX_NEURONS. */
+void life_seed(Life *l, Brain *b, int target);
 
 #endif /* ABR_LIFE_H */

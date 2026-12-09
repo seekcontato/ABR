@@ -31,6 +31,14 @@ typedef struct {
     Region *regions;
     size_t n_regions;
     size_t cap_regions;
+    /* Lista de adjacência de saída (para a propagação esparsa do
+     * cérebro): out_head[n] é o índice da primeira sinapse de saída
+     * do neurônio n (ou -1); syn_next_out[s] é a próxima sinapse com
+     * a mesma origem da sinapse s (ou -1). Mantidas por web_connect. */
+    int *out_head;
+    size_t cap_out_head;
+    int *syn_next_out;
+    size_t cap_syn_next_out;
 } NeuralWeb;
 
 /* Inicializa uma rede vazia. */

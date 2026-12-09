@@ -47,9 +47,36 @@
  *                   — o `conversar` e o `servir` também aprendem
  *                   sozinhos com as conversas (log em data/conversas.txt)
  */
+#define _POSIX_C_SOURCE 200809L /* clock_gettime, getrusage com -std=c11 */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
+#include <sys/resource.h>
+
+/* ---------- interface do terminal ----------
+ * Cores ANSI só quando a saída é um terminal de verdade (TTY);
+ * em pipe/arquivo, tudo sai texto puro. O raciocínio continua
+ * sempre visível — só que organizado. */
+static const char *UI_RESET = "";
+static const char *UI_DIM = "";
+static const char *UI_ABR = "";
+static const char *UI_VOCE = "";
+static const char *UI_OK = "";
+static const char *UI_NAO = "";
+
+static void ui_init(void)
+{
+    if (isatty(1)) {
+        UI_RESET = "\033[0m";
+        UI_DIM = "\033[2m";
+        UI_ABR = "\033[1;32m";
+        UI_VOCE = "\033[1;36m";
+        UI_OK = "\033[32m";
+        UI_NAO = "\033[31m";
+    }
+}
 #include "core/brain.h"
 #include "core/life.h"
 #include "runtime/scheduler.h"
@@ -75,6 +102,7 @@ static void usage(const char *prog)
     printf("  %s --version        mostra a versão\n", prog);
     printf("  %s demo             demonstra o Núcleo Neural\n", prog);
     printf("  %s demo-vivo        demonstra o Sistema Neural Vivo\n", prog);
+    printf("  %s nucleo           semeia o núcleo até 1 milhão de neurônios e mede a ativação esparsa\n", prog);
     printf("  %s tokens \"texto\"   codifica e decodifica um texto\n", prog);
     printf("  %s treinar <arq.txt> [epocas] [saida]  treina a rede e salva o modelo (padrão: 100 épocas, abr.bin)\n", prog);
     printf("  %s continuar <modelo> <novo.txt> [epocas] [saida] [replay.txt]  continua o treino com texto novo (padrão: 50 épocas, atualiza o modelo)\n", prog);
@@ -225,6 +253,98 @@ static int demo_vivo(void)
            web_neuron(&b.web, n0)->energy,
            web_neuron(&b.web, n0)->fatigue,
            (unsigned long long)web_neuron(&b.web, n0)->fired_count);
+
+    /* População padrão do núcleo: semear até LIFE_DEFAULT_NEURONS —
+     * cada neurônio novo já nasce com sinapses. */
+    life_seed(&s.life, &b, LIFE_DEFAULT_NEURONS);
+    printf("\npopulacao padrao: %d neuronios | rede agora: %zu neuronios, %zu sinapses | nascidos no total: %llu\n",
+           LIFE_DEFAULT_NEURONS, b.web.n_neurons, b.web.n_synapses,
+           (unsigned long long)s.life.born);
+
+    brain_free(&b);
+    return 0;
+}
+
+/* Núcleo em escala: semeia em lotes de 100 mil até o horizonte de
+ * 1 milhão de neurônios (cada um já nasce com 3 sinapses, ligadas a
+ * neurônios anteriores por escolha determinística, no espírito de
+ * life_birth), injeta um estímulo pequeno na região de entrada e
+ * roda 30 passos medindo o custo da ativação esparsa. */
+static double nucleo_agora(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
+
+static int cmd_nucleo(void)
+{
+    Brain b;
+    int regs[4];
+    const char *nomes[4] = {"entrada", "processamento", "saida", "memoria"};
+    const int specs[4] = {NEURON_SPEC_ENTRADA, NEURON_SPEC_GERAL,
+                          NEURON_SPEC_SAIDA, NEURON_SPEC_MEMORIA};
+    const int alvo = LIFE_MAX_NEURONS;   /* 1.000.000 */
+    const int lote = 100000;
+    double t0, t_seed, t1, maior_fileira = 0;
+    int id, ciclo;
+    struct rusage ru;
+
+    brain_init(&b);
+    for (id = 0; id < 4; id++)
+        regs[id] = brain_add_region(&b, nomes[id]);
+
+    printf("ABR %s — núcleo em escala (horizonte: %d neurônios)\n",
+           ABR_VERSION, alvo);
+    printf("semeando em lotes de %d (crescimento gradual, nunca gigante de uma vez)...\n",
+           lote);
+
+    t0 = nucleo_agora();
+    for (id = 0; id < alvo; id++) {
+        int r = id % 4;
+        int novo = brain_add_neuron(&b, regs[r], specs[r]);
+        int link;
+        if (novo < 0) {
+            printf("erro: sem memória na semeadura (id %d)\n", id);
+            brain_free(&b);
+            return 1;
+        }
+        for (link = 0; link < 3 && novo > 0; link++) {
+            uint64_t h = (uint64_t)novo * 31u + (uint64_t)link * 17u + 7u;
+            int outro = (int)(h % (uint64_t)novo);
+            if (link % 2 == 0)
+                brain_connect(&b, outro, novo, LIFE_BIRTH_WEIGHT);
+            else
+                brain_connect(&b, novo, outro, LIFE_BIRTH_WEIGHT);
+        }
+        if ((id + 1) % lote == 0)
+            printf("  %7d neurônios | %7zu sinapses | %.1fs\n",
+                   id + 1, b.web.n_synapses, nucleo_agora() - t0);
+    }
+    t_seed = nucleo_agora() - t0;
+
+    /* Estímulo pequeno: 16 neurônios da região de entrada. */
+    for (id = 0; id < 16; id++)
+        brain_inject(&b, id * 4, 2.0);
+
+    t1 = nucleo_agora();
+    for (ciclo = 0; ciclo < 30; ciclo++) {
+        brain_step(&b);
+        if ((double)brain_active_count(&b) > maior_fileira)
+            maior_fileira = (double)brain_active_count(&b);
+    }
+
+    getrusage(RUSAGE_SELF, &ru);
+    printf("\nresultado:\n");
+    printf("  neurônios: %zu | sinapses: %zu\n", b.web.n_neurons, b.web.n_synapses);
+    printf("  tempo de semeadura: %.2f s\n", t_seed);
+    printf("  fileira ativa: %zu agora | pico de %d nos 30 passos (de %zu neurônios)\n",
+           brain_active_count(&b), (int)maior_fileira, b.web.n_neurons);
+    printf("  disparos totais: %llu | tempo médio por passo: %.3f ms\n",
+           (unsigned long long)b.total_firings,
+           (nucleo_agora() - t1) / 30.0 * 1000.0);
+    printf("  memória do processo (ru_maxrss): %ld KB (%.0f MB)\n",
+           ru.ru_maxrss, (double)ru.ru_maxrss / 1024.0);
 
     brain_free(&b);
     return 0;
@@ -612,12 +732,11 @@ static void print_passos(const GenStep *steps, size_t n)
     size_t i;
     int k;
     for (i = 0; i < n; i++) {
-        printf("  passo %d: '%s' (%.2f) |", (int)i + 1,
+        printf("  %s│%s %d. '%s' (%.2f)", UI_DIM, UI_RESET, (int)i + 1,
                steps[i].chosen, steps[i].prob_chosen);
-        for (k = 0; k < steps[i].n_cand; k++)
-            printf(" %d. %s %.2f%s", k + 1, steps[i].cand_word[k],
-                   steps[i].cand_prob[k],
-                   k + 1 < steps[i].n_cand ? "," : "");
+        for (k = 1; k < steps[i].n_cand; k++)
+            printf(" %s· %s %.2f%s", UI_DIM, steps[i].cand_word[k],
+                   steps[i].cand_prob[k], UI_RESET);
         printf("\n");
     }
 }
@@ -1211,8 +1330,16 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
     }
     mem_set_context(&m, "conversa com o usuário");
     auto_init(&ap);
-    printf("ABR %s — conversar (pensando e gerando palavra por palavra)\n", ABR_VERSION);
-    printf("comandos: /memoria /consolidar /episodios /associar A B /sair\n\n");
+    ui_init();
+    printf("%s╭───────────────────────────────────────────────%s\n", UI_DIM, UI_RESET);
+    printf("%s│%s  %sABR%s · Assistente Bioinspirado Reativo %s(v%s)%s\n",
+           UI_DIM, UI_RESET, UI_ABR, UI_RESET, UI_DIM, ABR_VERSION, UI_RESET);
+    if (has_net)
+        printf("%s│%s  %s%d palavras · modelo %s%s\n", UI_DIM, UI_RESET,
+               UI_DIM, (int)vocab_size(&v), model_path, UI_RESET);
+    printf("%s╰───────────────────────────────────────────────%s\n", UI_DIM, UI_RESET);
+    printf("%scomandos: /memoria /consolidar /episodios /associar A B /sair%s\n\n",
+           UI_DIM, UI_RESET);
 
     while (fgets(linha, sizeof(linha), stdin)) {
         ChatReply r;
@@ -1257,33 +1384,39 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
         /* Uma fala do usuário: pensa e responde. */
         mem_tick(&m);
         mem_remember(&m, linha);
-        printf("você: %s\n", linha);
+        printf("%svocê ›%s %s\n", UI_VOCE, UI_RESET, linha);
         if (ment_reply(&eng, linha, &r, &sim) != 0) {
             printf("erro: nao consegui responder\n\n");
             continue;
         }
-        printf("pensando:\n");
+        printf("  %s┌ pensando%s\n", UI_DIM, UI_RESET);
         for (i = 0; i < r.cog.n_thoughts; i++) {
-            printf("  %d. [%s %.2f] %s\n", (int)i + 1,
+            printf("  %s│%s %d. %s[%s %.2f]%s %s\n", UI_DIM, UI_RESET,
+                   (int)i + 1, UI_DIM,
                    cog_thought_kind_name(r.cog.thoughts[i].kind),
-                   r.cog.thoughts[i].confidence,
+                   r.cog.thoughts[i].confidence, UI_RESET,
                    r.cog.thoughts[i].text);
         }
         print_simulacao(&sim);
         if (r.from_fact) {
-            printf("resposta (fato, confiança %.2f): %s\n",
-                   sim.confidence, sim.answer);
+            printf("  %s└ via base de conceitos (confiança %.2f)%s\n",
+                   UI_DIM, sim.confidence, UI_RESET);
+            printf("%sABR ›%s %s\n", UI_ABR, UI_RESET, sim.answer);
         } else if (r.nao_sei) {
-            printf("resposta (não sei): %s\n", sim.answer);
+            printf("  %s└ não sei%s\n", UI_DIM, UI_RESET);
+            printf("%sABR ›%s %s\n", UI_ABR, UI_RESET, sim.answer);
         } else if (sim.rejeitou_tudo) {
-            printf("resposta gerada rejeitada (%s)\n", sim.motivo);
-            printf("ABR: %s\n", sim.answer);
+            printf("  %s└ geração rejeitada (%s)%s\n", UI_DIM, sim.motivo,
+                   UI_RESET);
+            printf("%sABR ›%s %s\n", UI_ABR, UI_RESET, sim.answer);
         } else {
             if (r.n_steps > 0) {
-                printf("gerando palavra por palavra:\n");
+                printf("  %s├ gerando palavra por palavra%s\n", UI_DIM,
+                       UI_RESET);
                 print_passos(r.steps, r.n_steps);
             }
-            printf("ABR: %s\n", sim.answer);
+            printf("  %s└%s\n", UI_DIM, UI_RESET);
+            printf("%sABR ›%s %s\n", UI_ABR, UI_RESET, sim.answer);
         }
         /* Treino autônomo (v0.9.3): depois de responder — a resposta
          * já foi mostrada, o treino não a atrasa. A troca pendente
@@ -1423,20 +1556,24 @@ static void print_simulacao(const MentResult *s)
 {
     size_t i;
     if (s->n_hyps == 0) {
-        printf("simulação: nenhuma hipótese para testar (%s).\n",
-               s->motivo);
+        printf("  %s├ simulação:%s nenhuma hipótese para testar (%s)\n",
+               UI_DIM, UI_RESET, s->motivo);
     } else {
-        printf("simulação:\n");
+        printf("  %s├ simulação%s\n", UI_DIM, UI_RESET);
         for (i = 0; i < s->n_hyps; i++) {
             const MentHypothesis *h = &s->hyps[i];
-            printf("  hipótese %d [%s, nível %d, confiança %.2f, nota %.2f, %s]: %s\n",
-                   (int)i + 1, ment_hyp_kind_name(h->kind), h->level,
-                   h->confidence, h->eval.score,
-                   h->eval.accepted ? "aceita" : "rejeitada", h->text);
-            printf("    %s\n", h->eval.motivo);
+            printf("  %s│%s %s%s%s hipótese %d %s[%s · nível %d · confiança %.2f · nota %.2f]%s %s\n",
+                   UI_DIM, UI_RESET,
+                   h->eval.accepted ? UI_OK : UI_NAO,
+                   h->eval.accepted ? "✓" : "✗", UI_RESET,
+                   (int)i + 1, UI_DIM, ment_hyp_kind_name(h->kind),
+                   h->level, h->confidence, h->eval.score, UI_RESET,
+                   h->text);
+            printf("  %s│   %s%s\n", UI_DIM, h->eval.motivo, UI_RESET);
         }
     }
-    printf("estado interno: %s\n", ment_state_name(s->state));
+    printf("  %s├ estado interno:%s %s\n", UI_DIM, UI_RESET,
+           ment_state_name(s->state));
 }
 
 /* Imprime os pensamentos intermediários, a simulação e a resposta
@@ -1663,6 +1800,8 @@ int main(int argc, char **argv)
         return demo();
     if (strcmp(argv[1], "demo-vivo") == 0)
         return demo_vivo();
+    if (strcmp(argv[1], "nucleo") == 0)
+        return cmd_nucleo();
     if (strcmp(argv[1], "tokens") == 0) {
         if (argc < 3) {
             printf("Uso: %s tokens \"texto\"\n", argv[0]);

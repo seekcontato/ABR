@@ -397,7 +397,10 @@ static void teste_brain(void)
     for (i = 0; i < 4; i++)
         CHECA(approx(web_neuron(&b3.web, i)->threshold, 1.05));
 
-    /* Regulação: atividade baixa reduz os limiares. */
+    /* Regulação esparsa (decisão do Sergio, 2026-12-08): neurônio
+     * nunca estimulado está DORMENTE e CONGELADO — a regulação
+     * homeostática só alcança a fileira ativa. Sem estímulo, o
+     * limiar NÃO se move (antes: regulação global baixava a 0.98). */
     Brain b4;
     brain_init(&b4);
     r = brain_add_region(&b4, "tudo");
@@ -405,8 +408,9 @@ static void teste_brain(void)
     brain_add_neuron(&b4, r, NEURON_SPEC_GERAL);
     brain_step(&b4);
     CHECA(approx(brain_activity(&b4), 0.0));
-    CHECA(approx(web_neuron(&b4.web, 0)->threshold, 0.98));
-    CHECA(approx(web_neuron(&b4.web, 1)->threshold, 0.98));
+    CHECA(brain_active_count(&b4) == 0);
+    CHECA(approx(web_neuron(&b4.web, 0)->threshold, 1.0));
+    CHECA(approx(web_neuron(&b4.web, 1)->threshold, 1.0));
 
     /* Atividade parcial. */
     Brain b5;
@@ -663,6 +667,101 @@ static void teste_scheduler(void)
 }
 
 /* ---------------- Vocabulário ---------------- */
+
+static void teste_life_semeadura(void)
+{
+    Brain b;
+    Life l;
+    int r;
+
+    life_init(&l);
+    brain_init(&b);
+    r = brain_add_region(&b, "tudo");
+    CHECA(r >= 0);
+    life_seed(&l, &b, LIFE_DEFAULT_NEURONS);
+    CHECA(b.web.n_neurons == (size_t)LIFE_DEFAULT_NEURONS);
+    CHECA(l.born == (uint64_t)LIFE_DEFAULT_NEURONS);
+    /* Cada neurônio (menos o primeiro) nasce com sinapses. */
+    CHECA(b.web.n_synapses >= (size_t)(LIFE_DEFAULT_NEURONS - 1));
+    /* A semeadura padrão (2.000) NÃO é mais o teto: com o horizonte
+     * de 1 milhão (LIFE_MAX_NEURONS), desenvolver faz nascer mais
+     * um lote — o crescimento continua em lotes rumo ao teto. */
+    life_develop(&l, &b);
+    CHECA(b.web.n_neurons == (size_t)LIFE_DEFAULT_NEURONS + LIFE_BIRTH_BATCH);
+    brain_free(&b);
+}
+
+/* ---------------- Ativação inteligente (esparsa) ---------------- */
+
+static void teste_brain_esparso(void)
+{
+    /* (c) Constantes do milhão: horizonte de 1M, semeadura de 2 mil. */
+    CHECA(LIFE_MAX_NEURONS == 1000000);
+    CHECA(LIFE_DEFAULT_NEURONS == 2000);
+
+    /* (a) Dormente congelado: nunca tocado, o neurônio atravessa os
+     * passos com potencial intacto e sem envelhecer. */
+    {
+        Brain b;
+        int r, i;
+        Neuron *n;
+        brain_init(&b);
+        r = brain_add_region(&b, "tudo");
+        brain_add_neuron(&b, r, NEURON_SPEC_GERAL);
+        n = web_neuron(&b.web, 0);
+        n->potential = 0.7;
+        for (i = 0; i < 10; i++)
+            brain_step(&b);
+        CHECA(approx(n->potential, 0.7));
+        CHECA(n->age == 0);
+        CHECA(brain_active_count(&b) == 0);
+        brain_free(&b);
+    }
+
+    /* (b) A ativação se espalha ao vizinho pela sinapse e a fileira
+     * esvazia após a janela sem novos estímulos. */
+    {
+        Brain b;
+        int r, a, c, i;
+        brain_init(&b);
+        r = brain_add_region(&b, "tudo");
+        a = brain_add_neuron(&b, r, NEURON_SPEC_ENTRADA);
+        c = brain_add_neuron(&b, r, NEURON_SPEC_SAIDA);
+        brain_connect(&b, a, c, 1.0);
+        brain_inject(&b, a, 2.0);
+        CHECA(brain_active_count(&b) == 1);
+        brain_step(&b);   /* a dispara */
+        CHECA(approx(web_neuron(&b.web, a)->activation, 1.0));
+        brain_step(&b);   /* o sinal atravessa e c dispara */
+        CHECA(approx(web_neuron(&b.web, c)->activation, 1.0));
+        CHECA(brain_active_count(&b) == 2);
+        for (i = 0; i < BRAIN_ACTIVE_WINDOW + 5; i++)
+            brain_step(&b);
+        CHECA(brain_active_count(&b) == 0);
+        brain_free(&b);
+    }
+
+    /* (d) População grande dormente + estímulo pequeno: o passo é
+     * correto, a fileira fica pequena e o dormente nem percebe. */
+    {
+        Brain b;
+        Life l;
+        int r, i;
+        brain_init(&b);
+        life_init(&l);
+        r = brain_add_region(&b, "tudo");
+        life_seed(&l, &b, 5000);
+        CHECA(b.web.n_neurons == 5000);
+        brain_inject(&b, 2500, 2.0);
+        for (i = 0; i < 5; i++)
+            brain_step(&b);
+        CHECA(b.total_firings == 1);          /* só o estimulado dispara (peso 0,1 não propaga) */
+        CHECA(brain_active_count(&b) < 100);  /* fileira pequena */
+        CHECA(web_neuron(&b.web, 4000)->age == 0);
+        CHECA(approx(web_neuron(&b.web, 4000)->potential, 0.0));
+        brain_free(&b);
+    }
+}
 
 static void teste_vocab(void)
 {
@@ -3175,6 +3274,8 @@ int main(void)
     teste_brain();
     teste_life();
     teste_life_desenvolvimento();
+    teste_life_semeadura();
+    teste_brain_esparso();
     teste_scheduler();
     teste_vocab();
     teste_tokenizer();
