@@ -14,7 +14,7 @@
 
 #include <stddef.h>
 
-#define VOCAB_MAX_DEFAULT 10000  /* limite padrão de palavras */
+#define VOCAB_MAX_DEFAULT 1000000  /* limite padrão de palavras (o armazenamento é dinâmico; o teto antigo de 10 mil abortava o treino com textos grandes — achado de 2026-12-09) */
 
 typedef struct {
     char **words;      /* palavra por id */

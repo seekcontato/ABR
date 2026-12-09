@@ -213,9 +213,16 @@ static double ar_step_bufs(AutoregressiveNet *net, const Vocabulary *v,
 
     if (ar_forward(net, v, ctx, hidden, probs) != 0)
         return -1.0;
-    if (target < 0 || (size_t)target >= vs || probs[target] <= 0.0f)
+    if (target < 0 || (size_t)target >= vs)
         return -1.0;
-    loss = -log((double)probs[target]);
+    /* Palavra rara em vocabulário grande: a probabilidade dela pode
+     * sofrer underflow a 0.0f no softmax (expf de um logit muito
+     * abaixo do máximo). Isso NÃO é erro de treino: o gradiente
+     * (p - onehot) continua válido com p = 0 e é justamente o que
+     * levanta a palavra rara. Só a perda precisa de um piso para o
+     * log. (Antes, este caso abortava o treino contínuo inteiro em
+     * textos grandes — achado de 2026-12-09 com o livro de 900 KB.) */
+    loss = -log((double)(probs[target] > 0.0f ? probs[target] : 1e-12f));
 
     /* Gradiente da oculta (com os pesos ANTES da atualização): soma
      * dos gradientes dos logits ponderados pela linha de saída. */
