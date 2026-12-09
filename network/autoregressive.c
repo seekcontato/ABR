@@ -17,6 +17,28 @@
 #include <string.h>
 #include "autoregressive.h"
 #include "language/tokenizer.h"
+#ifdef ABR_HAVE_OPENCL
+#include "gpu_opencl.h"
+
+/* Limiar do caminho GPU: abaixo de vocab*dim ≈ 200 mil, o custo de
+ * lançar kernels por passo não compensa (ver GPU.md). */
+#define AR_GPU_MIN_WORK 200000.0
+
+/* ABR_GPU=0 força CPU; ABR_GPU=1 força a tentativa de GPU (ignora o
+ * limiar); sem a variável, vale o limiar. Sem dispositivo OpenCL
+ * utilizável, cai para a CPU silenciosamente. */
+static int ar_gpu_mode(void)
+{
+    const char *e = getenv("ABR_GPU");
+    if (!e || !*e)
+        return 0;
+    if (e[0] == '0')
+        return -1;
+    if (e[0] == '1')
+        return 1;
+    return 0;
+}
+#endif
 
 /* PRNG determinístico (xorshift32): pesos iniciais reproduzíveis. */
 static uint32_t ar_rng_state = 123456789u;
@@ -301,6 +323,27 @@ double ar_train_ids(AutoregressiveNet *net, Vocabulary *v,
         return -1.0;
     if (ar_ensure_vocab(net, vocab_size(v)) != 0)
         return -1.0;
+#ifdef ABR_HAVE_OPENCL
+    {
+        int gm = ar_gpu_mode();
+        size_t vs = vocab_size(v);
+        if (gm >= 0 &&
+            (gm == 1 || (double)vs * (double)net->dim >= AR_GPU_MIN_WORK)) {
+            double gl = -1.0;
+            uint64_t gsteps = 0;
+            if (abr_gpu_train(net->emb, net->w, net->bias,
+                              (int)vs, net->dim, net->context,
+                              ids, n_ids, epochs, net->lr,
+                              &gl, &gsteps) == 0) {
+                net->trained_tokens += gsteps;
+                net->epochs += (uint64_t)epochs;
+                return gl;
+            }
+            /* Falhou (sem dispositivo, erro de driver...): segue
+             * para a CPU com as matrizes intactas. */
+        }
+    }
+#endif
     ctx = (int *)malloc((size_t)net->context * sizeof(int));
     hidden = (float *)malloc((size_t)net->dim * sizeof(float));
     probs = (float *)malloc(vocab_size(v) * sizeof(float));

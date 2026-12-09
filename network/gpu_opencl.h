@@ -1,0 +1,48 @@
+/* ABR — Artificial Brain Runtime
+ * network/gpu_opencl.h — Aceleração OpenCL do treino da rede
+ * autorregressiva (ver GPU.md).
+ *
+ * OpenCL é a única API de computação que cobre ao mesmo tempo as
+ * GPUs Mali dos Androids (o alvo principal), NVIDIA, AMD e Intel.
+ * Este módulo é OPCIONAL: só entra no build com `make gpu`
+ * (-DABR_HAVE_OPENCL). Sem ele, o ABR é exatamente o de sempre.
+ *
+ * Desenho: as matrizes (emb, W, bias) e a sequência de ids moram na
+ * GPU durante toda a chamada; cada passo SGD é uma sequência de 6
+ * kernels pequenos na fila em-ordem, sem tráfego por passo além dos
+ * argumentos escalares. A perda é acumulada no dispositivo e lida
+ * uma vez por época. A semântica é a MESMA do caminho CPU
+ * (ar_step_bufs): SGD sequencial, passo a passo, gradiente com os
+ * pesos de antes da atualização — só a ordem de soma dos produtos
+ * em ponto flutuante pode diferir.
+ */
+#ifndef ABR_GPU_OPENCL_H
+#define ABR_GPU_OPENCL_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* Inicialização preguiçosa: procura uma plataforma OpenCL e um
+ * dispositivo (GPU primeiro; qualquer tipo — ex.: a CPU via POCL —
+ * se não houver GPU). Compila os kernels. Retorna 1 se o caminho
+ * GPU está utilizável, 0 se não (o chamador cai para a CPU,
+ * silenciosamente). O resultado fica em cache. */
+int abr_gpu_available(void);
+
+/* Nome do dispositivo em uso (ex.: "Mali-G710", "pocl ...").
+ * NULL se indisponível. Ponteiro para buffer estático. */
+const char *abr_gpu_device_name(void);
+
+/* Treina `epochs` épocas sobre ids[0..n_ids) com SGD idêntico ao de
+ * ar_train_ids, usando a GPU. emb/w/bias são as matrizes do modelo
+ * (vocab linhas de dim floats; bias com vocab floats): são enviadas
+ * no início e DEVOLVIDAS atualizadas no fim — em caso de erro (-1)
+ * elas ficam INTOCADAS, para o chamador poder refazer tudo na CPU.
+ * Em sucesso (0): *out_last_loss recebe a perda média da última
+ * época e *out_steps o total de passos executados. */
+int abr_gpu_train(float *emb, float *w, float *bias,
+                  int vocab, int dim, int context,
+                  const int *ids, size_t n_ids, int epochs, float lr,
+                  double *out_last_loss, uint64_t *out_steps);
+
+#endif /* ABR_GPU_OPENCL_H */

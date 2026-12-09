@@ -22,6 +22,12 @@ $(BIN): $(OBJ)
 %.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
+# Build OPCIONAL com aceleração OpenCL (ver GPU.md): compila tudo de
+# uma vez (sem reutilizar .o do build normal) para o binário abr-gpu.
+# O build padrão (make) NÃO muda em nada.
+gpu:
+	$(CC) $(CFLAGS) -DABR_HAVE_OPENCL -o abr-gpu $(SRC) network/gpu_opencl.c -lOpenCL $(LDLIBS)
+
 test: $(TEST_BIN)
 	./$(TEST_BIN)
 
@@ -29,6 +35,6 @@ $(TEST_BIN): $(TEST_SRC)
 	$(CC) $(CFLAGS) -o $@ $(TEST_SRC) $(LDLIBS)
 
 clean:
-	rm -f $(OBJ) $(BIN) $(TEST_BIN)
+	rm -f $(OBJ) $(BIN) $(TEST_BIN) abr-gpu
 
-.PHONY: all test clean
+.PHONY: all test clean gpu
