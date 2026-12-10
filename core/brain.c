@@ -16,8 +16,8 @@
  * BRAIN_ACTIVE_WINDOW passos sem disparar nem receber entrada.
  * Fora da fileira, o neurônio fica DORMENTE e CONGELADO: potencial,
  * energia, fadiga, limiar e idade não mudam, e ele não custa nada
- * por passo — com a fileira vazia, o passo é ~grátis mesmo com um
- * milhão de dormentes. Todas as varreduras do passo custam
+ * por passo — com a fileira vazia, o passo é ~grátis mesmo com
+ * milhões de dormentes. Todas as varreduras do passo custam
  * O(ativos), nunca O(população).
  */
 #include <stdlib.h>
@@ -45,6 +45,8 @@ void brain_init(Brain *b)
     b->cap_active = 0;
     b->in_active = NULL;
     b->in_cap = 0;
+    b->word_label = NULL;
+    b->word_cap = 0;
 }
 
 void brain_free(Brain *b)
@@ -63,6 +65,9 @@ void brain_free(Brain *b)
     free(b->in_active);
     b->in_active = NULL;
     b->in_cap = 0;
+    free(b->word_label);
+    b->word_label = NULL;
+    b->word_cap = 0;
 }
 
 int brain_add_region(Brain *b, const char *name)
@@ -111,6 +116,23 @@ static int brain_grow_scratch(Brain *b, int id)
         b->in_active = p;
         b->in_cap = ncap;
     }
+    /* Rótulos de palavras: -1 = sem rótulo. */
+    if ((size_t)id >= b->word_cap) {
+        size_t ncap = b->word_cap ? b->word_cap * 2 : 8;
+        int *p;
+        while (ncap <= (size_t)id)
+            ncap *= 2;
+        p = (int *)realloc(b->word_label, ncap * sizeof(int));
+        if (!p)
+            return -1;
+        {
+            size_t k;
+            for (k = b->word_cap; k < ncap; k++)
+                p[k] = -1;
+        }
+        b->word_label = p;
+        b->word_cap = ncap;
+    }
     return 0;
 }
 
@@ -153,6 +175,25 @@ void brain_touch(Brain *b, int id)
 size_t brain_active_count(const Brain *b)
 {
     return b->n_active;
+}
+
+int brain_set_word_label(Brain *b, int id, int word_id)
+{
+    if (!b || id < 0 || (size_t)id >= b->web.n_neurons)
+        return -1;
+    if (brain_grow_scratch(b, id) != 0)
+        return -1;
+    b->word_label[id] = word_id;
+    return 0;
+}
+
+int brain_word_label(const Brain *b, int id)
+{
+    if (!b || id < 0 || (size_t)id >= b->web.n_neurons)
+        return -1;
+    if ((size_t)id >= b->word_cap)
+        return -1;
+    return b->word_label[id];
 }
 
 int brain_inject(Brain *b, int id, double value)

@@ -31,7 +31,7 @@
 #define LIFE_BIRTH_BATCH 2      /* neurônios novos por ciclo de desenvolvimento */
 #define LIFE_BIRTH_LINKS 3      /* sinapses criadas para cada neurônio novo */
 #define LIFE_BIRTH_WEIGHT 0.1   /* peso inicial das sinapses de um recém-nascido */
-#define LIFE_MAX_NEURONS 1000000 /* horizonte do núcleo: 1 milhão de neurônios (decisão do Sergio, 2026-12-08) */
+#define LIFE_MAX_NEURONS 5000000 /* horizonte do núcleo: 5 milhões de neurônios (decisão do Sergio, 2026-12-09 — teto; a semeadura continua 2.000 e o crescimento é gradual, em lotes, para nunca estourar a RAM do celular) */
 #define LIFE_DEFAULT_NEURONS 2000 /* população padrão do núcleo (decisão do Sergio, 2026-12-08) */
 #define LIFE_WEAK_MIN_AGE 200   /* idade mínima para um neurônio ser "fraco" */
 

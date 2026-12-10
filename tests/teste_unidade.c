@@ -11,6 +11,9 @@
 #include <unistd.h>
 #include "core/brain.h"
 #include "core/life.h"
+#include "core/reconstrucao.h"
+#include "core/nucleo5.h"
+#include "core/nucleo_memoria.h"
 #include "runtime/scheduler.h"
 #include "language/tokenizer.h"
 #include "language/vocabulary.h"
@@ -61,6 +64,8 @@ static const char *tmp_teste_arquivos[] = {
     "abr_teste_conversas.txt",
     "abr_teste_modelo.bin",
     "abr_teste_modelo.bin.tmp",
+    "abr_teste_nucleo.bin",
+    "abr_teste_nucleo_trunc.bin",
     NULL
 };
 
@@ -542,22 +547,28 @@ static void teste_life_desenvolvimento(void)
     CHECA(l.born == 2 * LIFE_BIRTH_BATCH);
     brain_free(&b);
 
-    /* Teto: o crescimento para em LIFE_MAX_NEURONS. */
+    /* Teto: o crescimento para em LIFE_MAX_NEURONS.
+     * Materializar 5M de neurônios só para o teste custaria ~1,2 GB
+     * (e quebraria o `make test` no celular), então o teste coloca a
+     * rede "no teto" e verifica que a semeadura não faz nascer mais
+     * ninguém: com a população no teto, life_seed não entra no laço
+     * de nascimento — e life_birth retorna antes de tocar nos arrays
+     * quando existing >= LIFE_MAX_NEURONS. O valor do teto em si é
+     * pinado em teste_brain_esparso. */
     {
         Life l2;
         Brain b2;
-        int i;
+        size_t real_n;
         life_init(&l2);
         brain_init(&b2);
         r = brain_add_region(&b2, "tudo");
-        for (i = 0; i < LIFE_MAX_NEURONS - 1; i++)
-            brain_add_neuron(&b2, r, NEURON_SPEC_GERAL);
-        life_develop(&l2, &b2);
-        CHECA(b2.web.n_neurons == LIFE_MAX_NEURONS); /* só coube 1 do lote */
-        CHECA(l2.born == 1);
-        life_develop(&l2, &b2);
-        CHECA(b2.web.n_neurons == LIFE_MAX_NEURONS); /* teto respeitado */
-        CHECA(l2.born == 1);
+        brain_add_neuron(&b2, r, NEURON_SPEC_GERAL);
+        real_n = b2.web.n_neurons;
+        b2.web.n_neurons = (size_t)LIFE_MAX_NEURONS; /* rede "no teto" */
+        life_seed(&l2, &b2, LIFE_MAX_NEURONS + 100); /* alvo acima do teto */
+        CHECA(b2.web.n_neurons == (size_t)LIFE_MAX_NEURONS); /* nada nasceu */
+        CHECA(l2.born == 0);
+        b2.web.n_neurons = real_n; /* devolve antes de liberar */
         brain_free(&b2);
     }
 
@@ -684,10 +695,20 @@ static void teste_life_semeadura(void)
     /* Cada neurônio (menos o primeiro) nasce com sinapses. */
     CHECA(b.web.n_synapses >= (size_t)(LIFE_DEFAULT_NEURONS - 1));
     /* A semeadura padrão (2.000) NÃO é mais o teto: com o horizonte
-     * de 1 milhão (LIFE_MAX_NEURONS), desenvolver faz nascer mais
+     * de 5 milhões (LIFE_MAX_NEURONS), desenvolver faz nascer mais
      * um lote — o crescimento continua em lotes rumo ao teto. */
     life_develop(&l, &b);
     CHECA(b.web.n_neurons == (size_t)LIFE_DEFAULT_NEURONS + LIFE_BIRTH_BATCH);
+    /* Crescimento gradual: mais 10 ciclos nascem 10 lotes de 2, sem
+     * pulo e sem estouro — a população sobe aos poucos rumo ao teto. */
+    {
+        int c;
+        for (c = 0; c < 10; c++)
+            life_develop(&l, &b);
+        CHECA(b.web.n_neurons == (size_t)LIFE_DEFAULT_NEURONS + 11 * LIFE_BIRTH_BATCH);
+        CHECA(l.born == (uint64_t)LIFE_DEFAULT_NEURONS + 11 * LIFE_BIRTH_BATCH);
+        CHECA(l.replaced == 0); /* ninguém fraco: idades zeradas */
+    }
     brain_free(&b);
 }
 
@@ -695,8 +716,8 @@ static void teste_life_semeadura(void)
 
 static void teste_brain_esparso(void)
 {
-    /* (c) Constantes do milhão: horizonte de 1M, semeadura de 2 mil. */
-    CHECA(LIFE_MAX_NEURONS == 1000000);
+    /* (c) Constantes dos 5 milhões: teto de 5M, semeadura de 2 mil. */
+    CHECA(LIFE_MAX_NEURONS == 5000000);
     CHECA(LIFE_DEFAULT_NEURONS == 2000);
 
     /* (a) Dormente congelado: nunca tocado, o neurônio atravessa os
@@ -750,6 +771,7 @@ static void teste_brain_esparso(void)
         brain_init(&b);
         life_init(&l);
         r = brain_add_region(&b, "tudo");
+        (void)r;
         life_seed(&l, &b, 5000);
         CHECA(b.web.n_neurons == 5000);
         brain_inject(&b, 2500, 2.0);
@@ -2652,6 +2674,603 @@ static void teste_conversa(void)
     kb_free(&kb);
 }
 
+/* ---------------- Reconstrução no núcleo (modo único) ---------------- */
+
+/* A reconstrução: rótulos de palavra nos neurônios, a fase antes
+ * de responder e o ensino por experiência. */
+static void teste_reconstrucao(void)
+{
+    /* Rótulos: o neurônio nasce sem rótulo (-1); rotular e ler
+     * de volta; id inválido não rotula nem lê. */
+    {
+        Brain b;
+        int r_in, n0, n1;
+        brain_init(&b);
+        r_in = brain_add_region(&b, "entrada");
+        n0 = brain_add_neuron(&b, r_in, NEURON_SPEC_ENTRADA);
+        n1 = brain_add_neuron(&b, r_in, NEURON_SPEC_ENTRADA);
+        CHECA(brain_word_label(&b, n0) == -1);
+        CHECA(brain_set_word_label(&b, n0, 42) == 0);
+        CHECA(brain_word_label(&b, n0) == 42);
+        CHECA(brain_word_label(&b, n1) == -1);
+        CHECA(brain_set_word_label(&b, 9999, 7) == -1);
+        CHECA(brain_word_label(&b, 9999) == -1);
+        brain_free(&b);
+    }
+
+    /* rec_reconstruir: estimular com palavras dispara os neurônios
+     * rotulados e devolve as palavras deles. Núcleo vazio ou sem
+     * palavras não reconstrói nada. */
+    {
+        Brain b;
+        Life l;
+        int r_in, n0;
+        RecResultado rec;
+        int palavras[2] = {5, 9};
+        brain_init(&b);
+        life_init(&l);
+        r_in = brain_add_region(&b, "entrada");
+        n0 = brain_add_neuron(&b, r_in, NEURON_SPEC_ENTRADA);
+        brain_connect(&b, n0, n0, 0.0);
+        rec_reconstruir(&b, palavras, 2, 2, &rec);
+        CHECA(rec.estimulados >= 1);
+        CHECA(rec.disparos >= 1);
+        CHECA(rec.n_palavras >= 1);
+        CHECA(rec.n_palavras <= REC_MAX_PALAVRAS);
+        {
+            size_t i;
+            int achou = 0;
+            for (i = 0; i < rec.n_palavras; i++) {
+                if (rec.palavras[i] == 5 || rec.palavras[i] == 9)
+                    achou = 1;
+            }
+            CHECA(achou == 1);
+        }
+        memset(&rec, 0, sizeof(rec));
+        rec_reconstruir(&b, palavras, 0, 2, &rec);
+        CHECA(rec.estimulados == 0);
+        CHECA(rec.n_palavras == 0);
+        brain_free(&b);
+    }
+
+    /* chat_reply com núcleo: a reconstrução roda antes de responder
+     * (fato e geração), sem mudar a resposta certa; sem núcleo, o
+     * traço fica zerado (o caminho antigo continua intacto). */
+    {
+        static const char *texto_kb =
+            "[CONCEITO]\n"
+            "Nome: Gato\n"
+            "Categoria: Animal\n"
+            "Definição: O gato é um animal doméstico que dorme no sofá.\n"
+            "Propriedades: Pelo, bigode e rabo.\n"
+            "Relações: Sofá, casa, senhor.\n"
+            "[/CONCEITO]\n";
+        KnowledgeBase kb;
+        Memory mem;
+        CogEngine eng, eng_sem;
+        AutoregressiveNet net;
+        Vocabulary v;
+        Brain nucleo;
+        Life vida;
+        ChatReply r;
+        double perda;
+
+        kb_init(&kb);
+        CHECA(kb_parse(&kb, texto_kb) >= 0);
+        mem_init(&mem);
+        CHECA(ar_init(&net, 0, 0, 0) == 0);
+        vocab_init(&v, 0);
+        perda = ar_train_text(&net, &v,
+            "oi. oi, senhor. tchau. tchau, senhor. "
+            "oi. oi, senhor. tchau. tchau, senhor. "
+            "oi. oi, senhor. tchau. tchau, senhor.",
+            100);
+        CHECA(perda > 0.0);
+        CHECA(cog_init(&eng, &kb, &mem, &net, &v) == 0);
+        CHECA(cog_init(&eng_sem, &kb, &mem, &net, &v) == 0);
+        brain_init(&nucleo);
+        life_init(&vida);
+        /* Sem região, o nascimento não cria nada: semear exige as
+         * regiões primeiro (mesma regra do `abr nucleo`). */
+        brain_add_region(&nucleo, "entrada");
+        brain_add_region(&nucleo, "processamento");
+        brain_add_region(&nucleo, "saida");
+        brain_add_region(&nucleo, "memoria");
+        life_seed(&vida, &nucleo, 200);
+        CHECA(nucleo.web.n_neurons == 200);
+        cog_usar_nucleo(&eng, &nucleo);
+
+        /* Saudação com núcleo: reconstrói e gera. */
+        CHECA(chat_reply(&eng, "oi", &r) == 0);
+        CHECA(r.usou_reconstrucao == 1);
+        CHECA(r.n_passos_reconstrucao == REC_PASSOS);
+        CHECA(r.n_neuronios_ativos > 0);
+        CHECA(r.n_disparos_reconstrucao > 0);
+        CHECA(r.n_palavras_reconstruidas > 0);
+        CHECA(r.from_fact == 0);
+        CHECA(r.nao_sei == 0);
+        CHECA(r.answer[0] != '\0');
+
+        /* Fato com núcleo: a reconstrução aparece no traço e a
+         * resposta continua o fato da base. */
+        CHECA(chat_reply(&eng, "quem é o gato?", &r) == 0);
+        CHECA(r.usou_reconstrucao == 1);
+        CHECA(r.from_fact == 1);
+        CHECA(strstr(r.answer, "animal doméstico") != NULL);
+
+        /* Sem núcleo: nenhum traço, mesma resposta. */
+        CHECA(chat_reply(&eng_sem, "oi", &r) == 0);
+        CHECA(r.usou_reconstrucao == 0);
+        CHECA(r.n_passos_reconstrucao == 0);
+        CHECA(r.answer[0] != '\0');
+
+        /* Ensino por experiência: "o que é abacaxi?" não sabe e
+         * convida; a explicação vira conceito; a mesma pergunta
+         * depois responde com o fato ensinado. */
+        CHECA(chat_reply(&eng, "o que é abacaxi?", &r) == 0);
+        CHECA(r.nao_sei == 1);
+        CHECA(strstr(r.answer, "Me ensina?") != NULL);
+        CHECA(chat_ensinar(&eng, "abacaxi",
+                           "abacaxi é uma fruta tropical doce.") == 0);
+        CHECA(kb_find(&kb, "abacaxi") != NULL);
+        CHECA(chat_reply(&eng, "o que é abacaxi?", &r) == 0);
+        CHECA(r.nao_sei == 0);
+        CHECA(r.from_fact == 1);
+        CHECA(strstr(r.answer, "fruta tropical") != NULL);
+
+        /* Ensinar de novo atualiza (não duplica) e o erro é
+         * rejeitado. */
+        CHECA(chat_ensinar(&eng, "abacaxi",
+                           "abacaxi é uma fruta tropical amarela.") == 1);
+        CHECA(kb_count(&kb) == 2);
+        CHECA(chat_ensinar(&eng, "abacaxi", "") == -1);
+        CHECA(chat_ensinar(&eng, "", "alguma coisa") == -1);
+        CHECA(chat_ensinar(NULL, "abacaxi", "fruta") == -1);
+
+        brain_free(&nucleo);
+        ar_free(&net);
+        vocab_free(&v);
+        mem_free(&mem);
+        kb_free(&kb);
+    }
+}
+
+/* ---------------- Núcleo compacto 5M (INT8) ---------------- */
+
+static void teste_nucleo5(void)
+{
+    Nucleo5 n;
+    N5Rec rec;
+
+    /* Quantização INT8: ida e volta, com saturação. */
+    CHECA(n5_q8(0.5) == 64);
+    CHECA(n5_q8(1.0) == 127);
+    CHECA(n5_q8(-1.0) == -127);
+    CHECA(n5_q8(2.0) == 127);
+    CHECA(n5_q8(-2.0) == -127);
+    CHECA(n5_q8(0.0) == 0);
+    CHECA(approx(n5_dq8(127), 1.0));
+    CHECA(approx(n5_dq8(-127), -1.0));
+    CHECA(n5_dq8(n5_q8(0.1)) > 0.09 && n5_dq8(n5_q8(0.1)) < 0.11);
+
+    /* Divisão 50/45/5 e densidades 32/8/8. */
+    CHECA(n5_base_neuronios(N5_ATIVACAO) == 2500000);
+    CHECA(n5_base_neuronios(N5_MEMORIA) == 2250000);
+    CHECA(n5_base_neuronios(N5_TOKENS) == 250000);
+    CHECA(n5_densidade(N5_ATIVACAO) == 32);
+    CHECA(n5_densidade(N5_MEMORIA) == 8);
+    CHECA(n5_densidade(N5_TOKENS) == 8);
+    CHECA(strcmp(n5_regiao_nome(N5_ATIVACAO), "ativacao") == 0);
+    CHECA(strcmp(n5_regiao_nome(N5_MEMORIA), "memoria") == 0);
+    CHECA(strcmp(n5_regiao_nome(N5_TOKENS), "tokens") == 0);
+
+    /* RAM da fórmula: base 5M = 421.000.000 B (401,50 MiB);
+     * teto 6.310.720 = 531.362.624 B (506,75 MiB). */
+    CHECA(n5_bytes_estimados(5000000) == 421000000u);
+    CHECA(n5_bytes_estimados(6310720) == 531362624u);
+    CHECA(n5_bytes_estimados(0) == 0);
+
+    /* Degraus = floor(sqrt(livros)), no máximo 4. */
+    CHECA(n5_degraus_para_livros(0) == 0);
+    CHECA(n5_degraus_para_livros(1) == 1);
+    CHECA(n5_degraus_para_livros(3) == 1);
+    CHECA(n5_degraus_para_livros(4) == 2);
+    CHECA(n5_degraus_para_livros(8) == 2);
+    CHECA(n5_degraus_para_livros(9) == 3);
+    CHECA(n5_degraus_para_livros(15) == 3);
+    CHECA(n5_degraus_para_livros(16) == 4);
+    CHECA(n5_degraus_para_livros(200) == 4);
+
+    /* Semeadura pequena: divisão exata e bytes == fórmula. */
+    n5_init(&n);
+    CHECA(n5_semear(&n, 0) == -1);
+    CHECA(n5_semear(&n, 2000) == 0);
+    CHECA(n5_semear(&n, 2000) == -1); /* semear duas vezes não vale */
+    CHECA(n5_n_neuronios(&n) == 2000);
+    CHECA(n5_n_neuronios_regiao(&n, N5_ATIVACAO) == 1000);
+    CHECA(n5_n_neuronios_regiao(&n, N5_MEMORIA) == 900);
+    CHECA(n5_n_neuronios_regiao(&n, N5_TOKENS) == 100);
+    CHECA(n5_n_sinapses_regiao(&n, N5_ATIVACAO) == 32000);
+    CHECA(n5_n_sinapses_regiao(&n, N5_MEMORIA) == 7200);
+    CHECA(n5_n_sinapses_regiao(&n, N5_TOKENS) == 800);
+    CHECA(n5_n_sinapses(&n) == 40000);
+    CHECA(n5_bytes(&n) == n5_bytes_estimados(2000));
+    CHECA(n5_bytes(&n) == 168400u);
+
+    /* Sem núcleo: estimular e reconstruir não fazem nada. */
+    {
+        Nucleo5 vazio;
+        N5Rec rv;
+        n5_init(&vazio);
+        CHECA(n5_estimular_palavra(&vazio, 7) == -1);
+        n5_reconstruir(&vazio, (const int[]){7}, 1, 4, &rv);
+        CHECA(rv.estimulados == 0);
+        n5_free(&vazio);
+    }
+
+    /* Reconstrução: as palavras entram por Tokens, o sinal passa
+     * pelas três regiões (pontes + espelhos) e as palavras voltam. */
+    {
+        int palavras[] = {10, 25, 42};
+        size_t k;
+        int ok = 1;
+        n5_reconstruir(&n, palavras, 3, 4, &rec);
+        CHECA(rec.estimulados == 3);
+        CHECA(rec.disparos > 0);
+        CHECA(rec.n_palavras >= 1);
+        CHECA(rec.disp_regiao[0] + rec.disp_regiao[1] +
+                  rec.disp_regiao[2] ==
+              (size_t)rec.disparos);
+        CHECA(rec.disp_regiao[0] > 0); /* ativação trabalhou */
+        CHECA(rec.disp_regiao[1] > 0); /* memória trabalhou */
+        CHECA(rec.disp_regiao[2] > 0); /* tokens trabalharam */
+        for (k = 0; k < rec.n_palavras; k++) {
+            if (rec.palavras[k] != 10 && rec.palavras[k] != 25 &&
+                rec.palavras[k] != 42)
+                ok = 0;
+        }
+        CHECA(ok); /* só voltam palavras que o núcleo conhece */
+    }
+
+    /* Aprender dobra os traços sem mudar o tamanho. */
+    n5_aprender(&n);
+    CHECA(n5_bytes(&n) >= n5_bytes_estimados(2000));
+
+    /* Guarda de RAM: com teto de 200 KB, o degrau não cabe. */
+    n5_set_ram_max(&n, 200 * 1024);
+    CHECA(n5_crescer_degrau(&n) == 1);
+    CHECA(n.teto_travado == 1);
+    CHECA(n5_n_neuronios(&n) == 2000);
+    CHECA(n.degraus == 0);
+
+    /* Com teto folgado, o degrau cresce exatos 327.680. (4 degraus
+     * a partir de 2000 custam ~105,4 MiB — o teto precisa cobrir.) */
+    n5_set_ram_max(&n, 200 * 1024 * 1024);
+    CHECA(n5_crescer_degrau(&n) == 0);
+    CHECA(n.degraus == 1);
+    CHECA(n5_n_neuronios(&n) == 2000 + 327680);
+    CHECA(n5_n_neuronios_regiao(&n, N5_ATIVACAO) ==
+          1000 + 163840);
+    CHECA(n5_n_neuronios_regiao(&n, N5_MEMORIA) == 900 + 147456);
+    CHECA(n5_n_neuronios_regiao(&n, N5_TOKENS) == 100 + 16384);
+    /* bytes() == fórmula + o rascunho da fileira (cap_ativos x 4 B,
+     * que cresceu na reconstrução): dentro de 64 KB da fórmula. */
+    CHECA(n5_bytes(&n) >= n5_bytes_estimados(2000 + 327680));
+    CHECA(n5_bytes(&n) < n5_bytes_estimados(2000 + 327680) + 65536);
+
+    /* Crescer por livros: 9 livros -> 3 degraus no total. */
+    CHECA(n5_crescer_livros(&n, 9) == 2); /* já tinha 1 */
+    CHECA(n.degraus == 3);
+    CHECA(n5_n_neuronios(&n) == 2000 + 3 * 327680);
+    CHECA(n5_crescer_livros(&n, 16) == 1); /* 4º degrau */
+    CHECA(n.degraus == 4);
+    CHECA(n5_crescer_livros(&n, 200) == 0); /* teto: não cresce */
+    CHECA(n5_crescer_degrau(&n) == 1);      /* 5º degrau travado */
+    CHECA(n.teto_travado == 1);
+    CHECA(n5_n_neuronios(&n) == 2000 + 4 * 327680);
+
+    /* Reciclagem no teto: substitui fracos sem crescer, e poda. */
+    {
+        int rec_n = n5_reciclar(&n);
+        CHECA(rec_n == 64);
+        CHECA(n.reciclados == 64);
+        CHECA(n.podadas > 0);
+        CHECA(n5_n_neuronios(&n) == 2000 + 4 * 327680);
+        CHECA(n5_reciclar(&n) == 64); /* ainda há fracos */
+    }
+    n5_free(&n);
+}
+
+/* ---------------- Persistência do núcleo ---------------- */
+
+static void teste_persistencia_nucleo(void)
+{
+    Brain b, b2;
+    Life vida, vida2;
+    Nucleo5 n5, n52;
+    const char *arq = "abr_teste_nucleo.bin";
+    int tem_n5 = 0;
+    size_t i, k;
+    uint64_t fc0;
+    double peso0;
+    int8_t w_n5_0;
+    int achou_42 = 0;
+
+    /* Monta um núcleo vivido: semeia pouco, rotula palavras,
+     * estimula e roda passos (pesos, traços e contadores mudam). */
+    brain_init(&b);
+    life_init(&vida);
+    brain_add_region(&b, "entrada");
+    brain_add_region(&b, "processamento");
+    brain_add_region(&b, "saida");
+    brain_add_region(&b, "memoria");
+    life_seed(&vida, &b, 20);
+    CHECA(b.web.n_neurons == 20);
+    CHECA(brain_set_word_label(&b, 0, 7) == 0);
+    CHECA(brain_set_word_label(&b, 1, 42) == 0);
+    CHECA(brain_set_word_label(&b, 2, 99) == 0);
+    CHECA(nucleo_n_rotulos(&b) == 3);
+    brain_inject(&b, 0, 2.0);
+    for (i = 0; i < 10; i++)
+        brain_step(&b);
+    CHECA(b.web.neurons[0].fired_count > 0); /* o estímulo trabalhou */
+    CHECA(b.step_count == 10);
+    fc0 = b.web.neurons[0].fired_count;
+    peso0 = b.web.n_synapses > 0 ? b.web.synapses[0].weight : 0.0;
+
+    n5_init(&n5);
+    CHECA(n5_semear(&n5, 200) == 0);
+    CHECA(n5_estimular_palavra(&n5, 42) == 0);
+    {
+        int palavras[] = {42, 7};
+        N5Rec rec;
+        n5_reconstruir(&n5, palavras, 2, 4, &rec);
+        CHECA(rec.estimulados == 2);
+        CHECA(rec.disparos > 0);
+    }
+    for (i = 0; i < n5.token_cap; i++)
+        if (n5.token_palavra[i] == 42)
+            achou_42 = 1;
+    CHECA(achou_42); /* o rótulo da palavra 42 está em Tokens */
+    CHECA(nucleo_n_rotulos_n5(&n5) >= 1);
+    w_n5_0 = n5.regiao[N5_ATIVACAO].blocos[0].w[0];
+
+    /* Salva: o arquivo é proporcional ao vivo (2.000 neurônios
+     * dariam ~500 KB — aqui, 20 + 200 neurônios: poucos KB). */
+    CHECA(nucleo_salvar(arq, &b, &vida, &n5) == 0);
+    {
+        size_t nf, sf, nn5, sn5;
+        long bytes = 0;
+        CHECA(nucleo_info(arq, &nf, &sf, &nn5, &sn5, &bytes) == 0);
+        CHECA(nf == 20);
+        CHECA(sf == b.web.n_synapses);
+        CHECA(nn5 == 200);
+        CHECA(sn5 == 4000); /* 100x32 + 90x8 + 10x8 */
+        CHECA(bytes > 0 && bytes < 1024 * 1024);
+    }
+
+    /* Carrega em estruturas frescas: tudo volta igual. */
+    brain_init(&b2);
+    life_init(&vida2);
+    n5_init(&n52);
+    CHECA(nucleo_carregar(arq, &b2, &vida2, &n52, &tem_n5) == 0);
+    CHECA(tem_n5 == 1);
+    CHECA(b2.web.n_neurons == 20);
+    CHECA(b2.web.n_synapses == b.web.n_synapses);
+    CHECA(b2.web.n_regions == 4);
+    CHECA(strcmp(b2.web.regions[1].name, "processamento") == 0);
+    CHECA(brain_word_label(&b2, 0) == 7);
+    CHECA(brain_word_label(&b2, 1) == 42);
+    CHECA(brain_word_label(&b2, 2) == 99);
+    CHECA(nucleo_n_rotulos(&b2) == 3);
+    CHECA(b2.web.neurons[0].fired_count == fc0);
+    CHECA(b2.web.neurons[0].age == b.web.neurons[0].age);
+    CHECA(b2.step_count == 10);
+    CHECA(b2.total_firings == b.total_firings);
+    CHECA(vida2.born == vida.born);
+    if (b.web.n_synapses > 0)
+        CHECA(b2.web.synapses[0].weight == peso0);
+    /* Comparação completa: todos os neurônios e sinapses voltam
+     * byte a byte (menos ativação/entrada, transitórias). */
+    {
+        int igual = 1;
+        for (i = 0; i < b.web.n_neurons; i++) {
+            const Neuron *a = &b.web.neurons[i];
+            const Neuron *c = &b2.web.neurons[i];
+            if (a->potential != c->potential ||
+                a->threshold != c->threshold ||
+                a->energy != c->energy ||
+                a->fatigue != c->fatigue ||
+                a->resting != c->resting ||
+                a->refractory != c->refractory || a->age != c->age ||
+                a->fired_count != c->fired_count ||
+                a->specialization != c->specialization ||
+                a->region != c->region)
+                igual = 0;
+        }
+        for (i = 0; i < b.web.n_synapses; i++) {
+            const Synapse *a = &b.web.synapses[i];
+            const Synapse *c = &b2.web.synapses[i];
+            if (a->from != c->from || a->to != c->to ||
+                a->weight != c->weight ||
+                a->plasticity != c->plasticity ||
+                a->direction != c->direction ||
+                a->active != c->active ||
+                a->use_count != c->use_count ||
+                a->last_step != c->last_step)
+                igual = 0;
+        }
+        CHECA(igual);
+    }
+    /* Compacto: população, rótulos, contadores e bytes voltam. */
+    CHECA(n5_n_neuronios(&n52) == 200);
+    CHECA(n5_n_sinapses(&n52) == 4000);
+    CHECA(n52.passos == n5.passos);
+    CHECA(n52.disparos == n5.disparos);
+    CHECA(n52.token_cap == n5.token_cap);
+    {
+        int achou = 0;
+        for (i = 0; i < n52.token_cap; i++)
+            if (n52.token_palavra[i] == 42)
+                achou = 1;
+        CHECA(achou);
+    }
+    CHECA(n52.regiao[N5_ATIVACAO].blocos[0].w[0] == w_n5_0);
+    {
+        int igual = 1;
+        for (i = 0; i < (size_t)N5_N_REGIOES; i++) {
+            int dens = n5_densidade((int)i);
+            size_t bl;
+            for (bl = 0; bl < n5.regiao[i].n_blocos; bl++) {
+                const N5Bloco *a = &n5.regiao[i].blocos[bl];
+                const N5Bloco *c = &n52.regiao[i].blocos[bl];
+                size_t nn = a->n_neuronios;
+                size_t total = nn * (size_t)dens;
+                if (c->n_neuronios != nn)
+                    igual = 0;
+                if (memcmp(a->v, c->v, nn) != 0 ||
+                    memcmp(a->e, c->e, nn) != 0 ||
+                    memcmp(a->th, c->th, nn) != 0 ||
+                    memcmp(a->w, c->w, total) != 0 ||
+                    memcmp(a->tgt, c->tgt, total * sizeof(uint16_t)) !=
+                        0 ||
+                    memcmp(a->tr, c->tr, total) != 0)
+                    igual = 0;
+                /* Flags: só o histórico de vida persiste (os bits
+                 * de passo são transitórios e zerados na carga). */
+                for (k = 0; k < nn; k++) {
+                    if ((a->fl[k] & (N5_FL_JA_DISPAROU |
+                                     N5_FL_RECICLADO)) !=
+                        (c->fl[k] & (N5_FL_JA_DISPAROU |
+                                     N5_FL_RECICLADO)))
+                        igual = 0;
+                }
+            }
+        }
+        CHECA(igual);
+    }
+    /* O núcleo carregado continua vivo: passo e reconstrução
+     * funcionam e usam os rótulos restaurados. */
+    brain_step(&b2);
+    CHECA(b2.step_count == 11);
+    {
+        RecResultado rr;
+        int palavras[] = {7};
+        rec_reconstruir(&b2, palavras, 1, 4, &rr);
+        CHECA(rr.estimulados == 1);
+        CHECA(rr.n_palavras >= 1 && rr.palavras[0] == 7);
+    }
+    {
+        int palavras[] = {42};
+        N5Rec rec;
+        n5_reconstruir(&n52, palavras, 1, 4, &rec);
+        CHECA(rec.estimulados == 1);
+        CHECA(rec.n_palavras >= 1 && rec.palavras[0] == 42);
+    }
+    brain_free(&b2);
+    n5_free(&n52);
+
+    /* Arquivo inexistente: 1 (semeie fresco, sem aviso). */
+    {
+        Brain bx;
+        Life vx;
+        Nucleo5 nx;
+        int t5 = -1;
+        brain_init(&bx);
+        life_init(&vx);
+        n5_init(&nx);
+        CHECA(nucleo_carregar("abr_teste_nucleo_inexistente.bin", &bx,
+                              &vx, &nx, &t5) == 1);
+        CHECA(t5 == 0);
+        brain_free(&bx);
+        n5_free(&nx);
+    }
+
+    /* Arquivo corrompido (lixo): -1, sem travar. */
+    {
+        FILE *f = fopen("abr_teste_nucleo_trunc.bin", "wb");
+        Brain bx;
+        Life vx;
+        Nucleo5 nx;
+        int t5 = -1;
+        unsigned char lixo[64];
+        memset(lixo, 0xAA, sizeof lixo);
+        if (f) {
+            fwrite(lixo, 1, sizeof lixo, f);
+            fclose(f);
+        }
+        brain_init(&bx);
+        life_init(&vx);
+        n5_init(&nx);
+        CHECA(nucleo_carregar("abr_teste_nucleo_trunc.bin", &bx, &vx,
+                              &nx, &t5) == -1);
+        CHECA(bx.web.n_neurons == 0); /* ficou vazio: pode semear */
+        brain_free(&bx);
+        n5_free(&nx);
+    }
+
+    /* Versão incompatível: -1. */
+    {
+        FILE *f = fopen(arq, "r+b");
+        Brain bx;
+        Life vx;
+        Nucleo5 nx;
+        int t5 = -1;
+        if (f) {
+            uint32_t v99 = 99;
+            fseek(f, 8, SEEK_SET);
+            fwrite(&v99, 1, sizeof v99, f);
+            fclose(f);
+        }
+        brain_init(&bx);
+        life_init(&vx);
+        n5_init(&nx);
+        CHECA(nucleo_carregar(arq, &bx, &vx, &nx, &t5) == -1);
+        brain_free(&bx);
+        n5_free(&nx);
+    }
+
+    /* Truncado (cabeçalho + 10 bytes de payload): -1. */
+    {
+        FILE *orig = NULL;
+        FILE *trunc = fopen("abr_teste_nucleo_trunc.bin", "wb");
+        Brain bx;
+        Life vx;
+        Nucleo5 nx;
+        int t5 = -1;
+        unsigned char buf[74];
+        size_t lidos = 0;
+        /* Restaura a versão antes de truncar. */
+        orig = fopen(arq, "r+b");
+        if (orig) {
+            uint32_t v1 = 1;
+            fseek(orig, 8, SEEK_SET);
+            fwrite(&v1, 1, sizeof v1, orig);
+            fclose(orig);
+            orig = NULL;
+        }
+        orig = fopen(arq, "rb");
+        if (orig && trunc) {
+            lidos = fread(buf, 1, sizeof buf, orig);
+            fwrite(buf, 1, lidos, trunc);
+        }
+        if (orig)
+            fclose(orig);
+        if (trunc)
+            fclose(trunc);
+        brain_init(&bx);
+        life_init(&vx);
+        n5_init(&nx);
+        CHECA(nucleo_carregar("abr_teste_nucleo_trunc.bin", &bx, &vx,
+                              &nx, &t5) == -1);
+        brain_free(&bx);
+        n5_free(&nx);
+    }
+
+    brain_free(&b);
+    n5_free(&n5);
+}
+
 /* ---------------- Ambiente mental ---------------- */
 
 static void teste_mental(void)
@@ -3541,6 +4160,9 @@ int main(void)
     teste_giria();
     teste_calculo();
     teste_conversa();
+    teste_reconstrucao();
+    teste_nucleo5();
+    teste_persistencia_nucleo();
     teste_mental();
     teste_servidor();
     teste_autonomo();

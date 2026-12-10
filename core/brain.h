@@ -38,6 +38,18 @@ typedef struct {
     size_t cap_active;
     unsigned char *in_active; /* 1 se o neurônio está na fileira */
     size_t in_cap;
+    /* --- Rótulos de palavras (v1.0.0 — reconstrução) ---
+     * Cada neurônio pode carregar o id de UMA palavra do
+     * vocabulário do modelo (-1 = sem rótulo): a palavra que o
+     * ativou pela última vez. É o que liga a fileira ativa às
+     * palavras: quando o núcleo reconstrói, os neurônios que
+     * mais dispararam devolvem suas palavras, e a geração as
+     * usa para reconstruir a resposta — não a mesma palavra, a
+     * melhor palavra que o núcleo encontrou. O rótulo é da
+     * sessão (o núcleo nasce sem rótulos); trocar de palavra
+     * reescreve o rótulo, não duplica. */
+    int *word_label;
+    size_t word_cap;
 } Brain;
 
 /* Inicializa um cérebro vazio. */
@@ -65,6 +77,15 @@ size_t brain_active_count(const Brain *b);
 
 /* Um passo completo de simulação (ver MODELO.md §7). */
 void brain_step(Brain *b);
+
+/* Rotula um neurônio com uma palavra do vocabulário (id >= 0):
+ * a palavra que o ativou. `word_id` < 0 tira o rótulo.
+ * Retorna 0 ou -1 (id inválido). */
+int brain_set_word_label(Brain *b, int id, int word_id);
+
+/* O rótulo de palavra de um neurônio (id do vocabulário, ou -1
+ * quando não há rótulo / id inválido). */
+int brain_word_label(const Brain *b, int id);
 
 /* Regulação homeostática: atividade alta demais eleva os limiares,
  * atividade baixa demais reduz os limiares (ver MODELO.md §8).

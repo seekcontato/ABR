@@ -65,10 +65,12 @@ static const char *UI_ABR = "";
 static const char *UI_VOCE = "";
 static const char *UI_OK = "";
 static const char *UI_NAO = "";
+static int UI_TTY = 0;          /* 1 = saída num terminal (interativo) */
 
 static void ui_init(void)
 {
     if (isatty(1)) {
+        UI_TTY = 1;
         UI_RESET = "\033[0m";
         UI_DIM = "\033[2m";
         UI_ABR = "\033[1;32m";
@@ -79,6 +81,8 @@ static void ui_init(void)
 }
 #include "core/brain.h"
 #include "core/life.h"
+#include "core/nucleo5.h"
+#include "core/nucleo_memoria.h"
 #include "runtime/scheduler.h"
 #include "language/tokenizer.h"
 #include "network/autoregressive.h"
@@ -102,7 +106,8 @@ static void usage(const char *prog)
     printf("  %s --version        mostra a versão\n", prog);
     printf("  %s demo             demonstra o Núcleo Neural\n", prog);
     printf("  %s demo-vivo        demonstra o Sistema Neural Vivo\n", prog);
-    printf("  %s nucleo           semeia o núcleo até 1 milhão de neurônios e mede a ativação esparsa\n", prog);
+    printf("  %s nucleo           semeia 2.000 neurônios (teto: 5 milhões) e mede a ativação esparsa\n", prog);
+    printf("  %s nucleo cheio     materializa o núcleo compacto de 5M (INT8, 4 B/sinapse) e mede a RAM\n", prog);
     printf("  %s tokens \"texto\"   codifica e decodifica um texto\n", prog);
     printf("  %s treinar <arq.txt> [epocas] [saida]  treina a rede e salva o modelo (padrão: 100 épocas, abr.bin)\n", prog);
     printf("  %s continuar <modelo> <novo.txt> [epocas] [saida] [replay.txt]  continua o treino com texto novo (padrão: 50 épocas, atualiza o modelo)\n", prog);
@@ -265,11 +270,14 @@ static int demo_vivo(void)
     return 0;
 }
 
-/* Núcleo em escala: semeia em lotes de 100 mil até o horizonte de
- * 1 milhão de neurônios (cada um já nasce com 3 sinapses, ligadas a
+/* Núcleo em escala: o teto é de 5 milhões de neurônios, mas a
+ * semeadura é só a padrão (2.000) — crescer até o teto é gradual,
+ * em lotes, pelo desenvolvimento (life_develop), nunca de uma vez:
+ * semear 5M custaria ~1,2 GB de RAM e travaria o celular. O comando
+ * semeia os 2.000 (cada um já nasce com 3 sinapses, ligadas a
  * neurônios anteriores por escolha determinística, no espírito de
- * life_birth), injeta um estímulo pequeno na região de entrada e
- * roda 30 passos medindo o custo da ativação esparsa. */
+ * life_birth), injeta um estímulo espalhado por eles e roda 100
+ * passos medindo o custo da ativação esparsa. */
 static double nucleo_agora(void)
 {
     struct timespec ts;
@@ -284,7 +292,8 @@ static int cmd_nucleo(void)
     const char *nomes[4] = {"entrada", "processamento", "saida", "memoria"};
     const int specs[4] = {NEURON_SPEC_ENTRADA, NEURON_SPEC_GERAL,
                           NEURON_SPEC_SAIDA, NEURON_SPEC_MEMORIA};
-    const int alvo = LIFE_MAX_NEURONS;   /* 1.000.000 */
+    const int teto = LIFE_MAX_NEURONS;       /* 5.000.000 (capacidade) */
+    const int semeados = LIFE_DEFAULT_NEURONS; /* 2.000 (semeadura padrão) */
     const int lote = 100000;
     double t0, t_seed, t1, maior_fileira = 0;
     int id, ciclo;
@@ -294,13 +303,13 @@ static int cmd_nucleo(void)
     for (id = 0; id < 4; id++)
         regs[id] = brain_add_region(&b, nomes[id]);
 
-    printf("ABR %s — núcleo em escala (horizonte: %d neurônios)\n",
-           ABR_VERSION, alvo);
-    printf("semeando em lotes de %d (crescimento gradual, nunca gigante de uma vez)...\n",
-           lote);
+    printf("ABR %s — núcleo em escala (teto: %d neurônios; semeadura padrão: %d)\n",
+           ABR_VERSION, teto, semeados);
+    printf("semeando %d neurônios (o crescimento até o teto é gradual, nunca gigante de uma vez)...\n",
+           semeados);
 
     t0 = nucleo_agora();
-    for (id = 0; id < alvo; id++) {
+    for (id = 0; id < semeados; id++) {
         int r = id % 4;
         int novo = brain_add_neuron(&b, regs[r], specs[r]);
         int link;
@@ -321,17 +330,19 @@ static int cmd_nucleo(void)
             printf("  %7d neurônios | %7zu sinapses | %.1fs\n",
                    id + 1, b.web.n_synapses, nucleo_agora() - t0);
     }
+    printf("  %7d neurônios | %7zu sinapses | %.1fs\n",
+           semeados, b.web.n_synapses, nucleo_agora() - t0);
     t_seed = nucleo_agora() - t0;
 
-    /* Estímulo espalhado: 1024 neurônios distribuídos por todo o
-     * milhão (um a cada ~976), para que a fileira encha de verdade.
+    /* Estímulo espalhado: 1024 neurônios distribuídos pela população
+     * semeada (um a cada ~2), para que a fileira encha de verdade.
      * Com peso 0,1, uma única sinapse nunca dispara o vizinho (o
      * potencial satura em 0,1/(1-0,85) = 0,67 < limiar 1,0), então
      * o tamanho da fileira é dado pela largura do estímulo — e não
      * pela janela. Cada estimulado toca ~1 alvo, e a janela de 500
      * passos segura todos na fileira durante a medição. */
     for (id = 0; id < 1024; id++)
-        brain_inject(&b, id * 976, 2.0);
+        brain_inject(&b, (id * semeados) / 1024, 2.0);
 
     t1 = nucleo_agora();
     for (ciclo = 0; ciclo < 100; ciclo++) {
@@ -342,7 +353,8 @@ static int cmd_nucleo(void)
 
     getrusage(RUSAGE_SELF, &ru);
     printf("\nresultado:\n");
-    printf("  neurônios: %zu | sinapses: %zu\n", b.web.n_neurons, b.web.n_synapses);
+    printf("  teto do núcleo: %d neurônios | semeados: %zu | sinapses: %zu\n",
+           teto, b.web.n_neurons, b.web.n_synapses);
     printf("  tempo de semeadura: %.2f s\n", t_seed);
     printf("  fileira ativa: %zu agora | pico de %d nos 100 passos (de %zu neurônios)\n",
            brain_active_count(&b), (int)maior_fileira, b.web.n_neurons);
@@ -352,7 +364,119 @@ static int cmd_nucleo(void)
     printf("  memória do processo (ru_maxrss): %ld KB (%.0f MB)\n",
            ru.ru_maxrss, (double)ru.ru_maxrss / 1024.0);
 
+    /* A divisão do núcleo compacto (5M, INT8): o plano de escala
+     * do modo único — Ativação processa, Memória guarda o contexto
+     * dos livros, Tokens é a porta das palavras. */
+    {
+        int r;
+        printf("\n  divisão do núcleo compacto (5M, INT8, 4 B/sinapse):\n");
+        for (r = 0; r < N5_N_REGIOES; r++) {
+            size_t nn = n5_base_neuronios(r);
+            printf("    %-10s %7zu neurônios (%zu%%) | %9zu sinapses (%d/neurônio)\n",
+                   n5_regiao_nome(r), nn, n5_regiao_fracao(r),
+                   nn * (size_t)n5_densidade(r), n5_densidade(r));
+        }
+        printf("    total: 5.000.000 neurônios | 100.000.000 sinapses\n");
+        printf("    RAM estimada (base 5M): %.2f MiB | teto (6.310.720, 4 degraus): %.2f MiB (guarda: %d MiB)\n",
+               (double)n5_bytes_estimados(N5_BASE_NEURONIOS) / 1048576.0,
+               (double)n5_bytes_estimados(6310720) / 1048576.0,
+               N5_RAM_MAX_MB);
+    }
+
+    /* Memória persistida: se um `conversar` já salvou o núcleo, o
+     * próximo acorda de onde parou em vez de nascer zerado. */
+    {
+        size_t nf, sf, nn5, sn5;
+        long bytes_nucleo;
+        if (nucleo_info(NUCLEO_MEMORIA_PATH, &nf, &sf, &nn5, &sn5,
+                         &bytes_nucleo) == 0)
+            printf("\n  memória persistida: '%s' (%zu neurônios, %zu sinapses; compacto %zu neurônios, %zu sinapses; %ld bytes) — o próximo `conversar` restaura este núcleo.\n",
+                   NUCLEO_MEMORIA_PATH, nf, sf, nn5, sn5, bytes_nucleo);
+        else
+            printf("\n  memória persistida: nenhuma (sem '%s' — o próximo `conversar` semeia um núcleo novo e o salva ao sair).\n",
+                   NUCLEO_MEMORIA_PATH);
+    }
+
     brain_free(&b);
+    return 0;
+}
+
+/* Núcleo compacto em escala cheia: materializa os 5M de neurônios
+ * com 100M de sinapses INT8, mostra a divisão por região e a RAM
+ * medida, mede o passo esparso e demonstra o ciclo de vida
+ * completo — crescimento por livros (sqrt), trava no teto e
+ * reciclagem/poda. */
+static int cmd_nucleo_cheio(void)
+{
+    Nucleo5 n;
+    double t0, t1, t2;
+    struct rusage ru;
+    int r, ciclo, aplicados;
+    double maior_fileira = 0;
+    int w;
+
+    n5_init(&n);
+    printf("ABR %s — núcleo compacto em escala cheia (5M, INT8, 4 B/sinapse)\n",
+           ABR_VERSION);
+    t0 = nucleo_agora();
+    if (n5_semear(&n, N5_BASE_NEURONIOS) != 0) {
+        printf("erro: sem memória para semear 5M\n");
+        n5_free(&n);
+        return 1;
+    }
+    t1 = nucleo_agora();
+    printf("semeados %zu neurônios em %.1fs\n",
+           n5_n_neuronios(&n), t1 - t0);
+    printf("\n  %-10s %10s %10s %12s\n", "região", "neurônios",
+           "sinapses", "RAM (MiB)");
+    for (r = 0; r < N5_N_REGIOES; r++) {
+        size_t nn = n5_n_neuronios_regiao(&n, r);
+        size_t ns = n5_n_sinapses_regiao(&n, r);
+        double mib = (nn * 4.0 + ns * 4.0 +
+                      (r == N5_TOKENS ? nn * 4.0 : 0.0)) / 1048576.0;
+        printf("  %-10s %10zu %10zu %12.2f\n", n5_regiao_nome(r), nn,
+               ns, mib);
+    }
+    printf("  %-10s %10zu %10zu %12.2f\n", "TOTAL",
+           n5_n_neuronios(&n), n5_n_sinapses(&n),
+           (double)n5_bytes(&n) / 1048576.0);
+    printf("  RAM estimada: %.2f MiB | RAM alocada: %.2f MiB\n",
+           (double)n5_bytes_estimados(N5_BASE_NEURONIOS) / 1048576.0,
+           (double)n5_bytes(&n) / 1048576.0);
+
+    /* Passo esparso: estimula 1024 neurônios de Tokens (palavras
+     * 0..1023) e roda 100 passos medindo a fileira. */
+    for (w = 0; w < 1024; w++)
+        n5_estimular_palavra(&n, w);
+    t2 = nucleo_agora();
+    for (ciclo = 0; ciclo < 100; ciclo++) {
+        n5_passo(&n);
+        if ((double)n5_n_ativos(&n) > maior_fileira)
+            maior_fileira = (double)n5_n_ativos(&n);
+    }
+    printf("\n  passo esparso (100 passos, 1024 estímulos): fileira pico %.0f | disparos %llu | %.3f ms/passo\n",
+           maior_fileira, (unsigned long long)n5_disparos(&n),
+           (nucleo_agora() - t2) / 100.0 * 1000.0);
+
+    /* Crescimento: 16 livros -> floor(sqrt(16)) = 4 degraus (teto). */
+    t2 = nucleo_agora();
+    aplicados = n5_crescer_livros(&n, 16);
+    printf("\n  crescimento (16 livros -> %d degraus, %.1fs): %zu neurônios | %zu sinapses | %.2f MiB\n",
+           aplicados, nucleo_agora() - t2, n5_n_neuronios(&n),
+           n5_n_sinapses(&n), (double)n5_bytes(&n) / 1048576.0);
+    printf("  5º degrau: %s\n",
+           n5_crescer_degrau(&n) == 1
+               ? "TRAVADO (teto: 4 degraus / 512 MiB) — só reciclagem"
+               : "cresceu (não devia!)");
+    {
+        int rec = n5_reciclar(&n);
+        printf("  reciclagem no teto: %d neurônios fracos substituídos (herdando as conexões) | %llu sinapses podadas\n",
+               rec, (unsigned long long)n.podadas);
+    }
+    getrusage(RUSAGE_SELF, &ru);
+    printf("\n  memória do processo (ru_maxrss): %ld KB (%.0f MB)\n",
+           ru.ru_maxrss, (double)ru.ru_maxrss / 1024.0);
+    n5_free(&n);
     return 0;
 }
 
@@ -732,7 +856,10 @@ static int cmd_info(const char *model_path)
 
 /* Imprime os passos de uma geração verbosa: a palavra escolhida
  * (sempre a de maior probabilidade) e as 3 candidatas de cada
- * passo. */
+ * passo. No terminal, cada palavra sai com ritmo (60 ms): o
+ * pensamento acontece na tela, palavra por palavra, em vez de
+ * aparecer pronto de uma vez. Em pipe/arquivo não há pausa — a
+ * saída continua instantânea e sem travar. */
 static void print_passos(const GenStep *steps, size_t n)
 {
     size_t i;
@@ -744,6 +871,13 @@ static void print_passos(const GenStep *steps, size_t n)
             printf(" %s· %s %.2f%s", UI_DIM, steps[i].cand_word[k],
                    steps[i].cand_prob[k], UI_RESET);
         printf("\n");
+        if (UI_TTY) {
+            struct timespec ts;
+            fflush(stdout);
+            ts.tv_sec = 0;
+            ts.tv_nsec = 60000000L; /* 60 ms por palavra */
+            nanosleep(&ts, NULL);
+        }
     }
 }
 
@@ -1266,6 +1400,38 @@ static void trim_linha(char *s)
  * depois, junto com print_resposta_mental. */
 static void print_simulacao(const MentResult *s);
 
+/* 1 se a linha parece uma pergunta (tem '?' ou começa com palavra
+ * de pergunta): uma pergunta nova não é ensino — o ensino pendente
+ * é a explicação, não outra pergunta. */
+static int eh_pergunta_simples(const char *linha)
+{
+    static const char *prefixos[] = {
+        "o que", "quem", "como", "onde", "por que", "porque",
+        "qual", "quando", "quanto", "cadê", NULL
+    };
+    char dobrada[256];
+    size_t len, i;
+    if (!linha)
+        return 0;
+    if (strchr(linha, '?') != NULL)
+        return 1;
+    len = strlen(linha);
+    if (len >= sizeof(dobrada))
+        len = sizeof(dobrada) - 1;
+    memcpy(dobrada, linha, len);
+    dobrada[len] = '\0';
+    for (i = 0; dobrada[i] != '\0'; i++) {
+        unsigned char c = (unsigned char)dobrada[i];
+        if (c >= 'A' && c <= 'Z')
+            dobrada[i] = (char)(c - 'A' + 'a');
+    }
+    for (i = 0; prefixos[i]; i++) {
+        if (strncmp(dobrada, prefixos[i], strlen(prefixos[i])) == 0)
+            return 1;
+    }
+    return 0;
+}
+
 static int cmd_conversar(const char *mem_path, const char *kb_path,
                          const char *model_path)
 {
@@ -1275,7 +1441,13 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
     Vocabulary v;
     AutoregressiveNet net;
     AutoAprendiz ap;
+    Brain nucleo;
+    Life vida;
+    int tem_nucleo = 0;
+    Nucleo5 nucleo5;
+    int tem_nucleo5 = 0;
     char linha[2048];
+    char ensino_alvo[128];
     int has_net = 0;
 
     mem_init(&m);
@@ -1283,6 +1455,16 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
         printf("memória carregada de '%s' (longo prazo: %d, episódios: %d).\n",
                mem_path, (int)mem_count(&m, MEM_LONGO_PRAZO),
                (int)mem_count(&m, MEM_EPISODICA));
+    /* Sem base passada, usa conceitos.txt quando existe (é onde o
+     * `aprender` e o ensino guardam os conceitos): sem ela, o
+     * ensino valeria só nesta sessão. */
+    if (!kb_path) {
+        FILE *f = fopen("conceitos.txt", "rb");
+        if (f) {
+            fclose(f);
+            kb_path = "conceitos.txt";
+        }
+    }
     kb_init(&kb);
     if (kb_path && kb_load(&kb, kb_path) >= 0) {
         int n_imp = mem_import_kb(&m, &kb);
@@ -1334,8 +1516,63 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
         kb_free(&kb);
         return 1;
     }
+    /* O núcleo é o cérebro do modo único. Primeiro tenta
+     * RESTAURAR a memória persistida (`nucleo.bin`, como a
+     * memoria.txt faz com a conversa): se o arquivo existe e está
+     * íntegro, o cérebro acorda com os rótulos e traços da sessão
+     * anterior — nada de semeadura fresca. Sem arquivo, semeia os
+     * 2.000 padrão; arquivo corrompido ou incompatível, avisa e
+     * semeia fresco (nunca trava a sessão). */
+    brain_init(&nucleo);
+    life_init(&vida);
+    n5_init(&nucleo5);
+    {
+        int rc_nucleo = nucleo_carregar(NUCLEO_MEMORIA_PATH, &nucleo,
+                                        &vida, &nucleo5, &tem_nucleo5);
+        if (rc_nucleo == 0) {
+            cog_usar_nucleo(&eng, &nucleo);
+            tem_nucleo = 1;
+            if (tem_nucleo5)
+                cog_usar_nucleo5(&eng, &nucleo5);
+            printf("núcleo restaurado de '%s' (%d neurônios, %d com rótulo de palavra; compacto %zu neurônios, %zu rótulos).\n",
+                   NUCLEO_MEMORIA_PATH, (int)nucleo.web.n_neurons,
+                   (int)nucleo_n_rotulos(&nucleo),
+                   n5_n_neuronios(&nucleo5),
+                   nucleo_n_rotulos_n5(&nucleo5));
+        } else {
+            if (rc_nucleo < 0)
+                printf("aviso: '%s' corrompido ou incompatível — semeando um núcleo novo.\n",
+                       NUCLEO_MEMORIA_PATH);
+            /* As regiões precisam existir antes da semeadura: o
+             * nascimento escolhe a região com mais neurônios — sem
+             * região, nada nasce (life_birth retorna sem criar). */
+            brain_add_region(&nucleo, "entrada");
+            brain_add_region(&nucleo, "processamento");
+            brain_add_region(&nucleo, "saida");
+            brain_add_region(&nucleo, "memoria");
+            life_seed(&vida, &nucleo, LIFE_DEFAULT_NEURONS);
+            cog_usar_nucleo(&eng, &nucleo);
+            tem_nucleo = 1;
+            printf("núcleo: %d neurônios semeados (teto %d).\n",
+                   (int)nucleo.web.n_neurons, LIFE_MAX_NEURONS);
+            /* O núcleo compacto (5M, INT8) nasce junto, na escala
+             * da sessão (2.000 neurônios, 50/45/5): a reconstrução
+             * passa também por ele — Tokens -> Ativação -> Memória
+             * -> Tokens. */
+            if (n5_semear(&nucleo5, LIFE_DEFAULT_NEURONS) == 0) {
+                cog_usar_nucleo5(&eng, &nucleo5);
+                tem_nucleo5 = 1;
+                printf("núcleo compacto: %zu neurônios semeados (ativação %zu, memória %zu, tokens %zu).\n",
+                       n5_n_neuronios(&nucleo5),
+                       n5_n_neuronios_regiao(&nucleo5, N5_ATIVACAO),
+                       n5_n_neuronios_regiao(&nucleo5, N5_MEMORIA),
+                       n5_n_neuronios_regiao(&nucleo5, N5_TOKENS));
+            }
+        }
+    }
     mem_set_context(&m, "conversa com o usuário");
     auto_init(&ap);
+    ensino_alvo[0] = '\0';
     ui_init();
     printf("%s╭───────────────────────────────────────────────%s\n", UI_DIM, UI_RESET);
     printf("%s│%s  %sABR%s · Assistente Bioinspirado Reativo %s(v%s)%s\n",
@@ -1391,6 +1628,46 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
         mem_tick(&m);
         mem_remember(&m, linha);
         printf("%svocê ›%s %s\n", UI_VOCE, UI_RESET, linha);
+
+        /* Ensino pendente: o modelo disse que não conhecia algo e
+         * convidou o ensino ("Me ensina?"). A próxima fala que não
+         * é pergunta é a explicação — vira conceito na base (e é
+         * salva no arquivo da base), não uma resposta gerada. Uma
+         * pergunta nova cancela o ensino pendente. */
+        if (ensino_alvo[0] != '\0') {
+            if (eh_pergunta_simples(linha)) {
+                ensino_alvo[0] = '\0';
+            } else {
+                const char *destino = kb_path ? kb_path : "conceitos.txt";
+                int ens = chat_ensinar(&eng, ensino_alvo, linha);
+                char alvo_guardado[128];
+                snprintf(alvo_guardado, sizeof(alvo_guardado), "%s",
+                         ensino_alvo);
+                ensino_alvo[0] = '\0';
+                if (ens >= 0) {
+                    if (kb_save(&kb, destino) == 0) {
+                        printf("%sABR ›%s Aprendi! Guardei '%s' em '%s' — na próxima vez que perguntarem, eu respondo.\n",
+                               UI_ABR, UI_RESET, alvo_guardado, destino);
+                    } else {
+                        printf("%sABR ›%s Aprendi '%s' (só nesta sessão — não consegui salvar em '%s').\n",
+                               UI_ABR, UI_RESET, alvo_guardado, destino);
+                    }
+                    {
+                        char episodio[256];
+                        snprintf(episodio, sizeof(episodio),
+                                 "abr disse: aprendi o que é '%s'.",
+                                 alvo_guardado);
+                        mem_episode(&m, episodio);
+                    }
+                } else {
+                    printf("%sABR ›%s Não consegui aprender isso — me explica de novo?\n",
+                           UI_ABR, UI_RESET);
+                }
+                printf("\n");
+                continue;
+            }
+        }
+
         if (ment_reply(&eng, linha, &r, &sim) != 0) {
             printf("erro: nao consegui responder\n\n");
             continue;
@@ -1404,6 +1681,29 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
                    r.cog.thoughts[i].text);
         }
         print_simulacao(&sim);
+        /* A reconstrução aparece no raciocínio: quantos passos a
+         * fileira rodou, quantos neurônios trabalharam e quais
+         * palavras o núcleo encontrou — antes da resposta sair. */
+        if (r.usou_reconstrucao) {
+            printf("  %s├ reconstrução no núcleo: %d passos, %d neurônio(s) ativo(s), %llu disparo(s)%s\n",
+                   UI_DIM, r.n_passos_reconstrucao,
+                   (int)r.n_neuronios_ativos,
+                   (unsigned long long)r.n_disparos_reconstrucao,
+                   UI_RESET);
+            if (r.palavras_reconstruidas[0] != '\0')
+                printf("  %s│  palavras reconstruídas: %s%s\n",
+                       UI_DIM, r.palavras_reconstruidas, UI_RESET);
+        }
+        if (r.usou_nucleo5) {
+            if (r.palavras_n5[0] != '\0')
+                printf("  %s├ reconstrução compacta: %s (disparos ativação %zu, memória %zu, tokens %zu)%s\n",
+                       UI_DIM, r.palavras_n5, r.disp_n5[0],
+                       r.disp_n5[1], r.disp_n5[2], UI_RESET);
+            else
+                printf("  %s├ reconstrução compacta: (sem palavras de volta; disparos ativação %zu, memória %zu, tokens %zu)%s\n",
+                       UI_DIM, r.disp_n5[0], r.disp_n5[1],
+                       r.disp_n5[2], UI_RESET);
+        }
         if (r.from_fact) {
             printf("  %s└ via base de conceitos (confiança %.2f)%s\n",
                    UI_DIM, sim.confidence, UI_RESET);
@@ -1433,6 +1733,15 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
             printf("  %s└%s\n", UI_DIM, UI_RESET);
             printf("%sABR ›%s %s\n", UI_ABR, UI_RESET, sim.answer);
         }
+        /* "Não sei" com alvo: a próxima fala pode ser o ensino
+         * (a explicação vira conceito). Qualquer outra resposta
+         * limpa o ensino pendente. */
+        if (r.nao_sei && r.cog.target[0] != '\0' &&
+            (r.cog.type == COG_O_QUE || r.cog.type == COG_QUEM))
+            snprintf(ensino_alvo, sizeof(ensino_alvo), "%s",
+                     r.cog.target);
+        else
+            ensino_alvo[0] = '\0';
         /* Treino autônomo (v0.9.3): depois de responder — a resposta
          * já foi mostrada, o treino não a atrasa. A troca pendente
          * só é treinada se esta fala não a corrige. */
@@ -1453,6 +1762,10 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
 
     if (mem_save(&m, mem_path) != 0) {
         printf("erro: nao consegui salvar a memória em '%s'\n", mem_path);
+        if (tem_nucleo)
+            brain_free(&nucleo);
+        if (tem_nucleo5)
+            n5_free(&nucleo5);
         if (has_net) {
             ar_free(&net);
             vocab_free(&v);
@@ -1465,6 +1778,32 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
            mem_path, (int)mem_count(&m, MEM_LONGO_PRAZO),
            (int)mem_count(&m, MEM_EPISODICA),
            (int)mem_count(&m, MEM_ASSOCIATIVA));
+    /* A memória do núcleo persiste junto (só a população viva —
+     * rótulos, pesos, traços e contadores): na próxima sessão o
+     * cérebro acorda de onde parou, em vez de nascer zerado. */
+    if (tem_nucleo || tem_nucleo5) {
+        if (nucleo_salvar(NUCLEO_MEMORIA_PATH,
+                           tem_nucleo ? &nucleo : NULL, &vida,
+                           tem_nucleo5 ? &nucleo5 : NULL) == 0) {
+            size_t nf, sf, nn5, sn5;
+            long bytes_nucleo;
+            if (nucleo_info(NUCLEO_MEMORIA_PATH, &nf, &sf, &nn5,
+                             &sn5, &bytes_nucleo) == 0)
+                printf("núcleo salvo em '%s' (%zu neurônios, %zu com rótulo de palavra; compacto %zu neurônios, %zu rótulos; %ld bytes).\n",
+                       NUCLEO_MEMORIA_PATH, nf,
+                       nucleo_n_rotulos(&nucleo), nn5,
+                       nucleo_n_rotulos_n5(&nucleo5), bytes_nucleo);
+            else
+                printf("núcleo salvo em '%s'.\n", NUCLEO_MEMORIA_PATH);
+        } else {
+            printf("aviso: nao consegui salvar o núcleo em '%s'.\n",
+                   NUCLEO_MEMORIA_PATH);
+        }
+    }
+    if (tem_nucleo)
+        brain_free(&nucleo);
+    if (tem_nucleo5)
+        n5_free(&nucleo5);
     if (has_net) {
         ar_free(&net);
         vocab_free(&v);
@@ -1815,8 +2154,11 @@ int main(int argc, char **argv)
         return demo();
     if (strcmp(argv[1], "demo-vivo") == 0)
         return demo_vivo();
-    if (strcmp(argv[1], "nucleo") == 0)
+    if (strcmp(argv[1], "nucleo") == 0) {
+        if (argc >= 3 && strcmp(argv[2], "cheio") == 0)
+            return cmd_nucleo_cheio();
         return cmd_nucleo();
+    }
     if (strcmp(argv[1], "tokens") == 0) {
         if (argc < 3) {
             printf("Uso: %s tokens \"texto\"\n", argv[0]);

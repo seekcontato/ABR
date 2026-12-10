@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "conversa.h"
+#include "core/nucleo5.h"
 #include "language/giria.h"
 #include "language/tokenizer.h"
 
@@ -562,13 +563,180 @@ static int alvo_eh_voce(const char *alvo)
     return strcmp(copia, "você") == 0 || strcmp(copia, "voce") == 0;
 }
 
+/* ---------------- aprendizado por experiência ----------------
+ *
+ * Quando o modelo diz que não conhece algo ("Não sei o que é
+ * 'Python', Senhor. Me ensina?"), a explicação seguinte do
+ * usuário é o ensino: vira conceito na base e episódio na
+ * memória. Na próxima vez, a pergunta encontra o conceito e a
+ * resposta é o fato ensinado — o modelo aprendeu com a
+ * experiência, não decorou uma resposta pronta (o conceito é
+ * conhecimento guardado, como qualquer outro da base). */
+
+int chat_ensinar(CogEngine *eng, const char *alvo,
+                 const char *explicacao)
+{
+    Concept c;
+    char alvo_limpo[128];
+    char expl_limpa[1024];
+    int rc;
+    if (!eng || !eng->kb || !alvo || !explicacao)
+        return -1;
+    copiar_curto(alvo_limpo, sizeof(alvo_limpo), alvo);
+    copiar_curto(expl_limpa, sizeof(expl_limpa), explicacao);
+    if (alvo_limpo[0] == '\0' || expl_limpa[0] == '\0')
+        return -1;
+    /* A explicação vira a definição do conceito. Os campos
+     * apontam para a pilha — o kb_add copia (novo) ou duplica
+     * (atualização), nunca toma posse deles. */
+    concept_init(&c);
+    c.name = alvo_limpo;
+    c.definition = expl_limpa;
+    rc = kb_add(eng->kb, &c);
+    if (rc < 0)
+        return -1;
+    /* A troca fica registrada: o ensino é um episódio da
+     * conversa (a memória de episódios alimenta a geração e o
+     * reforço de conhecimento). */
+    if (eng->mem) {
+        char episodio[1200];
+        snprintf(episodio, sizeof(episodio),
+                 "usuário ensinou o que é '%s': %s",
+                 alvo_limpo, expl_limpa);
+        mem_episode(eng->mem, episodio);
+    }
+    return rc;
+}
+
 int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
 {
+    int rec_ids[REC_MAX_PALAVRAS];
+    size_t n_rec = 0;
+    RecResultado rec;
     if (!eng || !fala || !out)
         return -1;
     memset(out, 0, sizeof(*out));
+    memset(&rec, 0, sizeof(rec));
     if (cog_ask(eng, fala, &out->cog) != 0)
         return -1;
+
+    /* RECONSTRUÇÃO (modo único): antes de responder — fato, "não
+     * sei" ou geração — o modelo analisa a fala dentro dos
+     * neurônios. As palavras de conteúdo da fala estimulam a
+     * fileira (cada uma acorda e rotula o seu neurônio), a fileira
+     * processa por REC_PASSOS passos, e os neurônios que mais
+     * dispararam devolvem suas palavras. Sem núcleo (o motor não
+     * tem um) ou sem palavra conhecida, não há reconstrução e o
+     * traço fica zerado — a resposta segue o caminho de sempre.
+     * As palavras reconstruídas entram no reforço da geração
+     * junto com as do conhecimento (ver abaixo): a resposta é
+     * construída a partir do que o núcleo encontrou, não só da
+     * tabela. Resposta instantânea não existe mais quando há
+     * núcleo: toda resposta passa por esta fase. */
+    if (eng->brain && eng->vocab) {
+        int prompt_rec[512];
+        int palavras_rec[512];
+        int n_pr, i;
+        size_t n_pal = 0;
+        n_pr = montar_prompt(eng->vocab, fala, prompt_rec, 512);
+        for (i = 0; i < n_pr; i++) {
+            const char *w = vocab_word(eng->vocab, prompt_rec[i]);
+            if (!w || tokenizer_is_punct(w) || eh_stopword(w) ||
+                eh_senhor(w) || strcmp(w, "abr") == 0)
+                continue;
+            if (id_no_conjunto(palavras_rec, n_pal, prompt_rec[i]))
+                continue;
+            if (n_pal >= 512)
+                break;
+            palavras_rec[n_pal++] = prompt_rec[i];
+        }
+        if (n_pal > 0) {
+            rec_reconstruir(eng->brain, palavras_rec, n_pal,
+                            REC_PASSOS, &rec);
+            if (rec.estimulados > 0) {
+                size_t k;
+                out->usou_reconstrucao = 1;
+                out->n_passos_reconstrucao = REC_PASSOS;
+                out->n_neuronios_ativos = rec.ativos;
+                out->n_disparos_reconstrucao = rec.disparos;
+                out->n_palavras_reconstruidas = rec.n_palavras;
+                out->palavras_reconstruidas[0] = '\0';
+                for (k = 0; k < rec.n_palavras; k++) {
+                    const char *w =
+                        vocab_word(eng->vocab, rec.palavras[k]);
+                    size_t len;
+                    if (!w)
+                        continue;
+                    len = strlen(out->palavras_reconstruidas);
+                    if (len + strlen(w) + 3 >
+                        sizeof(out->palavras_reconstruidas))
+                        break;
+                    if (len > 0)
+                        strcat(out->palavras_reconstruidas, ", ");
+                    strcat(out->palavras_reconstruidas, w);
+                    if (n_rec < REC_MAX_PALAVRAS)
+                        rec_ids[n_rec++] = rec.palavras[k];
+                }
+            }
+        }
+    }
+
+    /* RECONSTRUÇÃO COMPACTA (núcleo 5M, INT8): as mesmas palavras
+     * de conteúdo passam também pelo núcleo compacto — entram
+     * pelos neurônios de Tokens, atravessam Ativação e Memória
+     * pelas pontes e voltam como palavras. As que voltam entram
+     * no reforço da geração junto com as do núcleo float (o
+     * mesmo conjunto rec_ids): a resposta é construída a partir
+     * do que os DOIS núcleos encontraram. Sem núcleo compacto
+     * ligado, nada muda. */
+    if (eng->nucleo5 && eng->vocab && n_rec < REC_MAX_PALAVRAS) {
+        int prompt_rec2[512];
+        int palavras_rec2[512];
+        size_t n_pal2 = 0;
+        int n_pr2 = montar_prompt(eng->vocab, fala, prompt_rec2, 512);
+        int i2;
+        N5Rec rec5;
+        for (i2 = 0; i2 < n_pr2; i2++) {
+            const char *w = vocab_word(eng->vocab, prompt_rec2[i2]);
+            if (!w || tokenizer_is_punct(w) || eh_stopword(w) ||
+                eh_senhor(w) || strcmp(w, "abr") == 0)
+                continue;
+            if (id_no_conjunto(palavras_rec2, n_pal2, prompt_rec2[i2]))
+                continue;
+            if (n_pal2 >= 512)
+                break;
+            palavras_rec2[n_pal2++] = prompt_rec2[i2];
+        }
+        if (n_pal2 > 0) {
+            size_t k;
+            memset(&rec5, 0, sizeof rec5);
+            n5_reconstruir(eng->nucleo5, palavras_rec2, n_pal2,
+                           REC_PASSOS, &rec5);
+            if (rec5.estimulados > 0) {
+                out->usou_nucleo5 = 1;
+                out->n_palavras_n5 = rec5.n_palavras;
+                out->palavras_n5[0] = '\0';
+                for (k = 0; k < 3; k++)
+                    out->disp_n5[k] = rec5.disp_regiao[k];
+                for (k = 0; k < rec5.n_palavras; k++) {
+                    const char *w =
+                        vocab_word(eng->vocab, rec5.palavras[k]);
+                    size_t len;
+                    if (!w)
+                        continue;
+                    len = strlen(out->palavras_n5);
+                    if (len + strlen(w) + 3 > sizeof(out->palavras_n5))
+                        break;
+                    if (len > 0)
+                        strcat(out->palavras_n5, ", ");
+                    strcat(out->palavras_n5, w);
+                    if (n_rec < REC_MAX_PALAVRAS &&
+                        !id_no_conjunto(rec_ids, n_rec, rec5.palavras[k]))
+                        rec_ids[n_rec++] = rec5.palavras[k];
+                }
+            }
+        }
+    }
 
     /* Conta calculada pela regra: a resposta é o cálculo, não um
      * fato da base nem geração (MODELO.md §19.3). */
@@ -680,6 +848,21 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
             snprintf(out->conhecimento, sizeof(out->conhecimento),
                      "%s", nomes);
             out->n_reforcadas = 0;
+            /* As palavras reconstruídas pelo núcleo entram no
+             * reforço junto com as do conhecimento: a geração
+             * escolhe entre as palavras que o núcleo encontrou
+             * ao processar a fala — a melhor palavra, não a
+             * mesma palavra da tabela. */
+            {
+                size_t m;
+                for (m = 0; m < n_rec; m++) {
+                    if (id_no_conjunto(boost_ids, n_boost, rec_ids[m]))
+                        continue;
+                    if (n_boost >= GEN_KNOWLEDGE_MAX_WORDS)
+                        break;
+                    boost_ids[n_boost++] = rec_ids[m];
+                }
+            }
             n_gerados = gen_generate_top3_knowledge(
                             eng->net, eng->vocab,
                             prompt_ids, (size_t)n_prompt,
@@ -743,6 +926,25 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
             out->n_steps = n_steps - offset;
         } else {
             out->n_steps = 0;
+        }
+        /* Quantas palavras escolhidas vieram da fileira: a medida
+         * de quanto a reconstrução pesou na resposta (a palavra
+         * reconstruída competiu com a tabela e ganhou). */
+        {
+            size_t k;
+            out->n_reforcadas_reconstrucao = 0;
+            for (k = 0; k < out->n_steps; k++) {
+                int id = vocab_id(eng->vocab, out->steps[k].chosen);
+                size_t m;
+                if (id < 0)
+                    continue;
+                for (m = 0; m < n_rec; m++) {
+                    if (rec_ids[m] == id) {
+                        out->n_reforcadas_reconstrucao++;
+                        break;
+                    }
+                }
+            }
         }
         {
             char texto[CHAT_ANSWER_MAX];

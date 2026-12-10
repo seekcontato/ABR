@@ -42,7 +42,9 @@
 #define ABR_CONVERSA_H
 
 #include <stddef.h>
+#include <stdint.h>
 #include "cognition/thinking.h"
+#include "core/reconstrucao.h"
 #include "language/generation.h"
 
 #define CHAT_MAX_TOKENS 40      /* maior resposta gerada, em tokens */
@@ -66,6 +68,27 @@ typedef struct {
     char conhecimento[256];     /* nomes dos conceitos consultados,
                                  * separados por ", " (vazio = só
                                  * memória, sem conceito) */
+    /* --- Reconstrução no núcleo (v1.0.0, modo único) ---
+     * Antes de responder, o modelo analisa a fala e reconstrói as
+     * palavras lá dentro dos neurônios (a fase roda antes das
+     * saídas de fato e de "não sei": o traço aparece no raciocínio
+     * mesmo quando a resposta é um fato da base). */
+    int usou_reconstrucao;      /* 1 = o núcleo reconstruiu */
+    int n_passos_reconstrucao;  /* passos da fileira na reconstrução */
+    size_t n_neuronios_ativos;  /* neurônios na fileira após reconstruir */
+    uint64_t n_disparos_reconstrucao; /* disparos durante a reconstrução */
+    size_t n_palavras_reconstruidas;  /* palavras devolvidas pelo núcleo */
+    char palavras_reconstruidas[256]; /* nomes das palavras, ", " */
+    size_t n_reforcadas_reconstrucao; /* palavras escolhidas que vieram
+                                 * da fileira (não só do conhecimento) */
+    /* --- Reconstrução compacta (núcleo 5M, INT8) ---
+     * As palavras que voltaram do núcleo compacto (Tokens ->
+     * Ativação -> Memória -> Tokens) entram no reforço junto com
+     * as do núcleo float. */
+    int usou_nucleo5;           /* 1 = o compacto reconstruiu */
+    size_t n_palavras_n5;       /* palavras devolvidas pelo compacto */
+    char palavras_n5[256];      /* nomes das palavras, ", " */
+    size_t disp_n5[3];          /* disparos por região no compacto */
     char answer[CHAT_ANSWER_MAX];
     GenStep steps[CHAT_MAX_STEPS];
     size_t n_steps;             /* passos verbosos (0 quando é fato
@@ -77,5 +100,17 @@ typedef struct {
  * gerada vira episódio na memória (quando o motor tem uma).
  * Retorna 0 ou -1 (motor sem base, fala NULL). */
 int chat_reply(CogEngine *eng, const char *fala, ChatReply *out);
+
+/* Ensina um conceito novo ao modelo (aprendizado por experiência):
+ * o usuário explica o que é `alvo` ("Python é uma linguagem de
+ * programação...") e a explicação vira um conceito na base (nome =
+ * alvo, definição = explicação) e um episódio na memória — na
+ * próxima vez que perguntarem, a resposta é o fato ensinado, não
+ * o "não sei". Devolve 0 (conceito novo) ou 1 (atualizou um
+ * conceito com o mesmo nome), ou -1 em erro (motor sem base, alvo
+ * ou explicação vazios). Quem chama decide a persistência
+ * (kb_save) — sem salvar, o ensino vale só nesta sessão. */
+int chat_ensinar(CogEngine *eng, const char *alvo,
+                 const char *explicacao);
 
 #endif /* ABR_CONVERSA_H */

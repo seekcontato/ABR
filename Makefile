@@ -8,11 +8,11 @@
 CC ?= cc
 CFLAGS = -std=c11 -Wall -Wextra -O2 -I.
 LDLIBS = -lm
-SRC = main.c core/neuron.c core/synapse.c core/neural_web.c core/brain.c core/life.c runtime/scheduler.c language/tokenizer.c language/vocabulary.c language/generation.c language/giria.c network/autoregressive.c training/continuous.c training/autonomo.c knowledge/concept.c memory/memory.c cognition/thinking.c cognition/reasoning.c cognition/association.c cognition/conversa.c cognition/calculo.c mental/environment.c mental/simulation.c web/server.c
+SRC = main.c core/neuron.c core/synapse.c core/neural_web.c core/brain.c core/life.c core/reconstrucao.c core/nucleo5.c core/nucleo_memoria.c runtime/scheduler.c language/tokenizer.c language/vocabulary.c language/generation.c language/giria.c network/autoregressive.c training/continuous.c training/autonomo.c knowledge/concept.c memory/memory.c cognition/thinking.c cognition/reasoning.c cognition/association.c cognition/conversa.c cognition/calculo.c mental/environment.c mental/simulation.c web/server.c
 OBJ = $(SRC:.c=.o)
 BIN = abr
 TEST_BIN = tests/teste_unidade
-TEST_SRC = tests/teste_unidade.c core/neuron.c core/synapse.c core/neural_web.c core/brain.c core/life.c runtime/scheduler.c language/tokenizer.c language/vocabulary.c language/generation.c language/giria.c network/autoregressive.c training/continuous.c training/autonomo.c knowledge/concept.c memory/memory.c cognition/thinking.c cognition/reasoning.c cognition/association.c cognition/conversa.c cognition/calculo.c mental/environment.c mental/simulation.c web/server.c
+TEST_SRC = tests/teste_unidade.c core/neuron.c core/synapse.c core/neural_web.c core/brain.c core/life.c core/reconstrucao.c core/nucleo5.c core/nucleo_memoria.c runtime/scheduler.c language/tokenizer.c language/vocabulary.c language/generation.c language/giria.c network/autoregressive.c training/continuous.c training/autonomo.c knowledge/concept.c memory/memory.c cognition/thinking.c cognition/reasoning.c cognition/association.c cognition/conversa.c cognition/calculo.c mental/environment.c mental/simulation.c web/server.c
 
 all: $(BIN)
 

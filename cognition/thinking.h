@@ -30,6 +30,8 @@
 #define ABR_COG_THINKING_H
 
 #include <stddef.h>
+#include "core/brain.h"
+#include "core/nucleo5.h"
 #include "knowledge/concept.h"
 #include "memory/memory.h"
 #include "network/autoregressive.h"
@@ -83,18 +85,32 @@ typedef struct {
 
 /* O motor: base de conhecimento (obrigatória), memória (opcional),
  * rede + vocabulário (opcionais — sem eles, não há pensamento do
- * modelo). O motor não é dono de nenhum dos três. */
+ * modelo) e núcleo (opcional — sem ele, não há reconstrução: a
+ * geração usa só a tabela). O motor não é dono de nenhum deles. */
 typedef struct {
     KnowledgeBase *kb;
     Memory *mem;                    /* NULL = sem memória */
     const AutoregressiveNet *net;   /* NULL = sem modelo */
     Vocabulary *vocab;              /* NULL = sem modelo */
+    Brain *brain;                   /* NULL = sem núcleo */
+    Nucleo5 *nucleo5;               /* NULL = sem núcleo compacto
+                                     * (5M, INT8) */
 } CogEngine;
 
 /* Inicializa o motor (kb é obrigatório; os demais podem ser NULL).
  * Retorna 0 ou -1. */
 int cog_init(CogEngine *e, KnowledgeBase *kb, Memory *mem,
              const AutoregressiveNet *net, Vocabulary *vocab);
+
+/* Liga o núcleo ao motor (v1.0.0 — reconstrução): a partir daí o
+ * `chat_reply` reconstrói as palavras dentro dos neurônios antes
+ * de gerar. `b` NULL desliga. O motor não é dono do núcleo. */
+void cog_usar_nucleo(CogEngine *e, Brain *b);
+
+/* Liga o núcleo COMPACTO (5M, INT8) ao motor: a reconstrução
+ * passa também por ele (Tokens -> Ativação -> Memória -> Tokens).
+ * `n` NULL desliga. O motor não é dono do núcleo. */
+void cog_usar_nucleo5(CogEngine *e, Nucleo5 *n);
 
 /* Interpreta a pergunta: detecta o tipo e extrai o alvo (o texto
  * depois do prefixo, sem artigos e sem '?'). Escreve o alvo em

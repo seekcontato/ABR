@@ -482,7 +482,23 @@ int cog_init(CogEngine *e, KnowledgeBase *kb, Memory *mem,
     e->mem = mem;
     e->net = net;
     e->vocab = vocab;
+    e->brain = NULL;
+    e->nucleo5 = NULL;
     return 0;
+}
+
+void cog_usar_nucleo(CogEngine *e, Brain *b)
+{
+    if (!e)
+        return;
+    e->brain = b;
+}
+
+void cog_usar_nucleo5(CogEngine *e, Nucleo5 *n)
+{
+    if (!e)
+        return;
+    e->nucleo5 = n;
 }
 
 int cog_ask(CogEngine *e, const char *question, CogAnswer *ans)
