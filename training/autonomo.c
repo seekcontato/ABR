@@ -88,6 +88,37 @@ int auto_eh_correcao(const char *fala)
     return 0;
 }
 
+/* 1 se a resposta é uma recusa ("não sei..."): o fallback pronto
+ * ("não sei responder isso, Senhor."), o "não sei" honesto de
+ * conceito sem resposta ("Não sei o que é 'X', Senhor. Me
+ * ensina?") ou a geração degenerada ("não sei o que é?"). Uma
+ * recusa NÃO pode entrar no treino autônomo como resposta: o
+ * modelo aprenderia "pergunta curta -> não sei" e passaria a
+ * responder "não sei" até para "oi" — medido em réplica, uma
+ * sessão com 3 recusas cortou P('oi' | "oi") de 0,60 para 0,22,
+ * e a troca seguinte treinou a própria recusa ("oi" -> "não
+ * sei o que é?"), piorando de novo (ciclo vicioso). A recusa
+ * honesta não precisa de treino para existir: ela vem da regra
+ * do motor cognitivo, não da rede. Só o prefixo conta ("eu
+ * leio ... não sei" não é recusa). Sem resposta, também é
+ * recusa (nada para aprender dela: treina só a fala). */
+int auto_eh_recusa(const char *resposta)
+{
+    char copia[AUTO_RESPOSTA_MAX];
+    const char *p;
+    if (!resposta || !*resposta)
+        return 1;
+    snprintf(copia, sizeof(copia), "%s", resposta);
+    dobrar_auto(copia);
+    p = copia;
+    while (*p == ' ' || *p == '\t')
+        p++;
+    return strncmp(p, "não sei", 8) == 0 ||
+           strncmp(p, "nao sei", 7) == 0 ||
+           strncmp(p, "eu não sei", 11) == 0 ||
+           strncmp(p, "eu nao sei", 10) == 0;
+}
+
 /* ---------------- log e texto da troca ---------------- */
 
 /* Declaração antecipada: definida abaixo, junto com
@@ -232,9 +263,11 @@ int auto_troca(AutoAprendiz *a, AutoregressiveNet *net, Vocabulary *v,
         return -1;
     if (a->tem_pendente) {
         int corrigida = auto_eh_correcao(fala);
+        int recusa = auto_eh_recusa(a->resposta);
         int r = auto_aprender_troca(net, v, log_path, model_path,
                                      a->fala,
-                                     corrigida ? NULL : a->resposta);
+                                     (corrigida || recusa)
+                                         ? NULL : a->resposta);
         if (r < 0)
             rc = -1;
         else if (r == 0 && net)

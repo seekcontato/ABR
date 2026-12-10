@@ -73,6 +73,17 @@ void auto_init(AutoAprendiz *a);
  * §21.1. Retorna 0 ou 1. */
 int auto_eh_correcao(const char *fala);
 
+/* 1 se a resposta é uma recusa ("não sei..."): o fallback pronto,
+ * o "não sei" honesto de conceito sem resposta ou a geração
+ * degenerada. Uma recusa nunca entra no treino autônomo como
+ * resposta — treinar "pergunta curta -> não sei" faz o modelo
+ * responder "não sei" até para "oi" (ciclo vicioso medido em
+ * réplica: P('oi' | "oi") 0,60 -> 0,22 numa sessão). A recusa
+ * honesta não precisa de treino: ela vem da regra do motor
+ * cognitivo, não da rede. Só o prefixo conta. Sem resposta,
+ * também é recusa. Retorna 0 ou 1. */
+int auto_eh_recusa(const char *resposta);
+
 /* Registra uma troca no log (formato data/conversa.txt: "Senhor:
  * ...\nABR: ...\n"). `resposta` NULL registra só a fala. Retorna
  * 0 ou -1 (não conseguiu abrir o log — o treino continua mesmo
@@ -100,8 +111,9 @@ int auto_aprender_troca(AutoregressiveNet *net, Vocabulary *v,
                         const char *fala, const char *resposta);
 
 /* Processa uma fala nova DEPOIS de responder: valida a troca
- * pendente (se a fala atual corrige a resposta anterior, treina
- * só a fala anterior; senão, treina a troca anterior inteira) e
+ * pendente (se a fala atual corrige a resposta anterior, ou se a
+ * resposta anterior foi uma recusa ("não sei..."), treina só a
+ * fala anterior; senão, treina a troca anterior inteira) e
  * guarda a troca atual (fala + resposta) como pendente. Retorna
  * 0 ou -1 (a validação falhou — a troca atual fica pendente do
  * mesmo jeito). */

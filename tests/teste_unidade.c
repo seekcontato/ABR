@@ -3842,6 +3842,25 @@ static void teste_autonomo(void)
     CHECA(!auto_eh_correcao(""));
     CHECA(!auto_eh_correcao(NULL));
 
+    /* Detecção de recusa: a resposta é "não sei..." — fallback
+     * pronto, "não sei" honesto ou geração degenerada. Só o
+     * prefixo conta: "não sei" no meio da frase não é recusa. */
+    CHECA(auto_eh_recusa("não sei responder isso, Senhor."));
+    CHECA(auto_eh_recusa("Não sei o que é 'oq', Senhor."));
+    CHECA(auto_eh_recusa("Não sei quem é 'dono do gato', Senhor. Me ensina?"));
+    CHECA(auto_eh_recusa("não sei o que é?"));
+    CHECA(auto_eh_recusa("eu não sei, senhor, e você?"));
+    CHECA(auto_eh_recusa("NÃO SEI O QUE É?"));
+    CHECA(auto_eh_recusa("nao sei responder isso"));
+    CHECA(auto_eh_recusa("  não sei responder isso, Senhor."));
+    CHECA(auto_eh_recusa(NULL));
+    CHECA(auto_eh_recusa(""));
+    CHECA(!auto_eh_recusa("oi, senhor."));
+    CHECA(!auto_eh_recusa("eu sou feito de redes neurais."));
+    CHECA(!auto_eh_recusa("vou bem, senhor."));
+    CHECA(!auto_eh_recusa("eu leio arquivos de texto para aprender."));
+    CHECA(!auto_eh_recusa("não ser assim é difícil."));
+
     /* Log de conversa: formato de data/conversa.txt, uma linha
      * por fala, com os marcadores. */
     remove(log);
@@ -4012,6 +4031,52 @@ static void teste_autonomo(void)
                              "oi", "oi") == -1);
             CHECA(auto_troca(&ap, &net, &v, log, modelo, "", "oi") == -1);
         }
+        ar_free(&net);
+        vocab_free(&v);
+    }
+
+    /* Fluxo com recusa: a resposta "não sei..." nunca entra no
+     * treino — treina só a fala anterior, como na correção. Sem
+     * isso, o modelo aprenderia "pergunta curta -> não sei" e
+     * passaria a responder "não sei" até para "oi". */
+    {
+        AutoregressiveNet net;
+        Vocabulary v;
+        AutoAprendiz ap;
+        char tx[AUTO_TEXTO_TROCA_MAX];
+        size_t n_hashes;
+
+        ar_init(&net, 0, 0, 0);
+        vocab_init(&v, 0);
+        remove(modelo);
+        CHECA(cont_train_new_text(&net, &v,
+            "o gato dorme no sofá. o gato brinca com a bola.",
+            NULL, 100, NULL) > 0.0);
+        n_hashes = net.n_text_hashes;
+        auto_init(&ap);
+        /* Troca 1 (resposta é recusa) fica pendente. */
+        CHECA(auto_troca(&ap, &net, &v, log, modelo,
+                         "blz valeu",
+                         "não sei responder isso, Senhor.") == 0);
+        CHECA(net.n_text_hashes == n_hashes);
+        /* Troca 2 valida a 1: treina só a fala, nunca a recusa. */
+        CHECA(auto_troca(&ap, &net, &v, log, modelo,
+                         "oi", "oi, senhor.") == 0);
+        CHECA(net.n_text_hashes == n_hashes + 1);
+        CHECA(auto_texto_troca("blz valeu",
+                               "não sei responder isso, Senhor.",
+                               tx, sizeof(tx)) == 0);
+        CHECA(!ar_hash_has(&net, cont_hash(tx, strlen(tx))));
+        CHECA(auto_texto_troca("blz valeu", NULL,
+                               tx, sizeof(tx)) == 0);
+        CHECA(ar_hash_has(&net, cont_hash(tx, strlen(tx))));
+        /* Troca 3 valida a 2 (resposta boa): treina inteira. */
+        CHECA(auto_troca(&ap, &net, &v, log, modelo,
+                         "tchau", "tchau, senhor.") == 0);
+        CHECA(net.n_text_hashes == n_hashes + 2);
+        CHECA(auto_texto_troca("oi", "oi, senhor.",
+                               tx, sizeof(tx)) == 0);
+        CHECA(ar_hash_has(&net, cont_hash(tx, strlen(tx))));
         ar_free(&net);
         vocab_free(&v);
     }
