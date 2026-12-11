@@ -52,6 +52,10 @@ typedef struct {
     char resposta[AUTO_RESPOSTA_MAX];
     int tem_pendente;   /* 1 = há uma troca aguardando validação */
     int aprendeu_alguma; /* 1 = treinou ao menos uma troca (salvar o modelo) */
+    double forca;        /* força do treino da troca pendente
+                          * (saliência/amígdala: rotina treina
+                          * fraco, correção/novidade forte;
+                          * 1,0 = força de sempre) */
 } AutoAprendiz;
 
 /* Resultado de uma varredura de `abr observar`. */
@@ -106,6 +110,15 @@ int auto_texto_troca(const char *fala, const char *resposta,
  * (`net` NULL), só registra no log. Retorna 0 (treinou — ou só
  * logou, sem modelo), 1 (texto já treinado: duplicado) ou -1
  * (erro). */
+/* Como auto_aprender_troca, com a força do treino modulada pela
+ * saliência (neuromoduladores): épocas e lr escalam com `forca`
+ * (0,35 = rotina calma, 2,2 = correção/novidade). Nunca zero:
+ * o treino autônomo continua ligado. */
+int auto_aprender_troca_forca(AutoregressiveNet *net, Vocabulary *v,
+                        const char *log_path, const char *model_path,
+                        const char *fala, const char *resposta,
+                        double forca);
+
 int auto_aprender_troca(AutoregressiveNet *net, Vocabulary *v,
                         const char *log_path, const char *model_path,
                         const char *fala, const char *resposta);

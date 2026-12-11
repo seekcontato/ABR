@@ -30,6 +30,7 @@
 #define ABR_COG_THINKING_H
 
 #include <stddef.h>
+#include "cognition/cerebro_humano.h"
 #include "core/brain.h"
 #include "core/nucleo5.h"
 #include "knowledge/concept.h"
@@ -97,6 +98,10 @@ typedef struct {
     Brain *brain;                   /* NULL = sem núcleo */
     Nucleo5 *nucleo5;               /* NULL = sem núcleo compacto
                                      * (5M, INT8) */
+    CerebroHumano ch;               /* sistemas do cérebro humano:
+                                     * neuromoduladores, hipocampo,
+                                     * gânglios da base, homeostase
+                                     * (cerebro_humano.h) */
     CerebroGen *cerebro;            /* NULL = geração pela tabela;
                                      * não-NULL = o modelo mora no
                                      * núcleo e a geração nasce dele

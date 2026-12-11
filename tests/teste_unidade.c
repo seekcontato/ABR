@@ -29,6 +29,7 @@
 #include "cognition/reasoning.h"
 #include "cognition/conversa.h"
 #include "cognition/calculo.h"
+#include "cognition/cerebro_humano.h"
 #include "mental/simulation.h"
 #include "web/server.h"
 
@@ -58,6 +59,7 @@ static const char *tmp_teste_arquivos[] = {
     "abr_teste_v1.bin",
     "abr_teste_v1_resave.bin",
     "abr_teste_conceitos.txt",
+    "abr_teste_hipocampo.bin",
     "abr_teste_conceitos2.txt",
     "abr_teste_memoria.txt",
     "abr_teste_memoria2.txt",
@@ -5453,6 +5455,119 @@ static void teste_autonomo(void)
     }
 }
 
+/* ---------------- Cérebro humano (sistemas) ---------------- */
+
+static void teste_cerebro_humano(void)
+{
+    CerebroHumano ch;
+    double sal_rotina, sal_correcao, sim;
+    ChEpisodio ep;
+    char resp[512];
+    int i;
+
+    printf("\n-- cérebro humano: neuromoduladores --\n");
+    ch_init(&ch);
+    /* Rotina calma: saliência baixa, treino fraco (anti-deriva). */
+    sal_rotina = ch_observar_turno(&ch, 0.1, 0.1, 0, 0);
+    CHECA(sal_rotina < 0.45);
+    CHECA(ch_forca_treino(&ch) < 1.0);
+    CHECA(ch_forca_treino(&ch) >= 0.35); /* nunca desliga */
+    /* Correção: dopamina sobe, saliência alta, treino forte. */
+    sal_correcao = ch_observar_turno(&ch, 0.5, 0.7, 1, 0);
+    CHECA(sal_correcao >= 0.75);
+    CHECA(ch.mod.dopamina > 0.6);
+    CHECA(ch_forca_treino(&ch) > 1.4);
+    CHECA(ch_epocas_treino(&ch, 3) >= 4);
+    CHECA(ch_epocas_treino(&ch, 3) <= 6);
+    /* Novidade sobe a acetilcolina; surpresa, a noradrenalina. */
+    ch_init(&ch);
+    ch_observar_turno(&ch, 1.0, 0.0, 0, 0);
+    CHECA(ch.mod.acetilcolina > 0.7);
+    ch_init(&ch);
+    ch_observar_turno(&ch, 0.0, 1.0, 0, 0);
+    CHECA(ch.mod.noradrenalina > 0.6);
+
+    printf("\n-- cérebro humano: hipocampo --\n");
+    ch_init(&ch);
+    CHECA(ch_hip_registrar(&ch, NULL, "o gato dorme no sofá",
+                           "o gato dorme muito, senhor.", 0.8) == 0);
+    CHECA(ch_hip_registrar(&ch, NULL, "o cachorro corre no parque",
+                           "o cachorro corre, senhor.", 0.4) == 0);
+    CHECA(ch.hip.n == 2);
+    /* Completação: pista parcial recupera o episódio inteiro. */
+    CHECA(ch_hip_recuperar(&ch, "gato sofá", &ep, &sim) == 1);
+    CHECA(strstr(ep.resposta, "gato dorme") != NULL);
+    CHECA(sim > 0.45);
+    /* Separação: episódios parecidos, assinaturas distintas. */
+    CHECA(ch.hip.eps[0].assinatura != ch.hip.eps[1].assinatura);
+    /* Pista sem relação não recupera nada. */
+    CHECA(ch_hip_recuperar(&ch, "foguete lua marte", &ep, &sim) == 0);
+    CHECA(ch_hip_registrar(&ch, NULL, "", "x", 0.5) == -1);
+
+    printf("\n-- cérebro humano: gânglios da base --\n");
+    ch_init(&ch);
+    CHECA(ch_gan_valor(&ch, "oi", "oi, senhor.") == 0.0);
+    for (i = 0; i < 4; i++)
+        ch_gan_atualizar(&ch, "oi", "oi, senhor.", 1.0);
+    CHECA(ch_gan_valor(&ch, "oi", "oi, senhor.") > 0.65);
+    /* Hábito formado: caminho rápido. */
+    CHECA(ch_gan_habito(&ch, "oi", resp, sizeof(resp)) == 1);
+    CHECA(strcmp(resp, "oi, senhor.") == 0);
+    /* Correção derruba o valor e desfaz o hábito. */
+    ch_gan_atualizar(&ch, "oi", "oi, senhor.", -1.0);
+    ch_gan_atualizar(&ch, "oi", "oi, senhor.", -1.0);
+    CHECA(ch_gan_valor(&ch, "oi", "oi, senhor.") < 0.65);
+    CHECA(ch_gan_habito(&ch, "oi", resp, sizeof(resp)) == 0);
+
+    printf("\n-- cérebro humano: tálamo e homeostase --\n");
+    ch_init(&ch);
+    CHECA(ch_talamo_limite(&ch) >= 8 && ch_talamo_limite(&ch) <= 64);
+    {
+        int aberto, fechado;
+        ch.mod.saliencia = 1.0;
+        ch.mod.acetilcolina = 1.0;
+        ch.hom.energia = 1.0;
+        aberto = ch_talamo_limite(&ch);
+        ch.mod.saliencia = 0.0;
+        ch.mod.acetilcolina = 0.0;
+        ch.hom.energia = 0.1;
+        fechado = ch_talamo_limite(&ch);
+        CHECA(aberto > fechado);
+    }
+    ch_init(&ch);
+    CHECA(ch_precisa_dormir(&ch) == 0);
+    for (i = 0; i < 40; i++)
+        ch_homeostase_turno(&ch, 0.8);
+    CHECA(ch.hom.energia < 0.25);
+    CHECA(ch_precisa_dormir(&ch) == 1);
+
+    printf("\n-- cérebro humano: sono e persistência --\n");
+    ch_init(&ch);
+    ch_hip_registrar(&ch, NULL, "oi", "oi, senhor.", 0.9);
+    ch_hip_registrar(&ch, NULL, "tchau", "tchau, senhor.", 0.3);
+    ch_gan_atualizar(&ch, "oi", "oi, senhor.", 1.0);
+    ch.hom.energia = 0.2;
+    ch.hom.necessidade_sono = 0.9;
+    {
+        ChSonoResultado sono;
+        CHECA(ch_dormir(&ch, NULL, NULL, NULL, NULL, 16, &sono) == 0);
+        CHECA(ch.hom.energia == 1.0);
+        CHECA(ch.hom.necessidade_sono == 0.0);
+        CHECA(ch_precisa_dormir(&ch) == 0);
+    }
+    CHECA(ch_salvar(&ch, "abr_teste_hipocampo.bin") == 0);
+    {
+        CerebroHumano ch2;
+        ch_init(&ch2);
+        CHECA(ch_carregar(&ch2, "abr_teste_hipocampo.bin") == 0);
+        CHECA(ch2.hip.n == 2);
+        CHECA(ch_hip_recuperar(&ch2, "oi", &ep, &sim) == 1);
+        CHECA(ch_gan_valor(&ch2, "oi", "oi, senhor.") > 0.0);
+        CHECA(ch_carregar(&ch2, "abr_nao_existe.bin") == 1);
+    }
+    remove("abr_teste_hipocampo.bin");
+}
+
 int main(void)
 {
     printf("ABR — testes da v0.9.3\n\n");
@@ -5487,6 +5602,7 @@ int main(void)
     teste_mental();
     teste_servidor();
     teste_autonomo();
+    teste_cerebro_humano();
     limpa_temporarios_teste();
     printf("\n%d ok, %d falharam\n", checks_ok, checks_fail);
     if (checks_fail == 0) {

@@ -187,6 +187,32 @@ static int extrair_flag_dim(int *argc, char **argv)
     return achou;
 }
 
+/* Extrai a flag --lr=X de argv (a partir de argv[2]): devolve X
+ * ou 0 se ausente; -1 se o valor for inválido. Só vale para
+ * continuar/retomar: troca a taxa de aprendizado do treino (o
+ * ajuste fino de um modelo já afiado pede lr bem menor que a do
+ * treino original — com a lr cheia, uma época de dataset pequeno
+ * apaga a ortografia aprendida). A lr nova fica salva no modelo. */
+static double extrair_flag_lr(int *argc, char **argv)
+{
+    int a;
+    double achou = 0.0;
+    for (a = 2; a < *argc; a++) {
+        if (strncmp(argv[a], "--lr=", 5) == 0) {
+            int b;
+            char *fim = NULL;
+            achou = strtod(argv[a] + 5, &fim);
+            if (!fim || *fim != '\0' || achou <= 0.0 || achou > 1.0)
+                achou = -1.0;
+            for (b = a; b + 1 < *argc; b++)
+                argv[b] = argv[b + 1];
+            (*argc)--;
+            a--;
+        }
+    }
+    return achou;
+}
+
 /* Aplica o pedido --mlp numa rede já criada/carregada: ativa a
  * camada escondida (H = dimensão quando mlp_req == -1, com a
  * inicialização identidade que preserva a função atual) ou valida
@@ -257,8 +283,8 @@ static void usage(const char *prog)
     printf("  %s nucleo cheio     materializa o núcleo compacto de 5M (INT8, 4 B/sinapse) e mede a RAM\n", prog);
     printf("  %s tokens \"texto\"   codifica e decodifica um texto\n", prog);
     printf("  %s treinar <arq.txt> [epocas] [saida] [--char] [--mlp[=H]] [--dim=N]  treina a rede e salva o modelo (padrão: 100 épocas, abr.bin)\n", prog);
-    printf("  %s continuar <modelo> <novo.txt> [epocas] [saida] [replay.txt] [--char] [--mlp[=H]]  continua o treino com texto novo (padrão: 50 épocas, atualiza o modelo)\n", prog);
-    printf("  %s retomar <checkpoint> <texto.txt> [epocas] [saida] [--char] [--mlp[=H]]  continua um treino interrompido (padrão: 50 épocas)\n", prog);
+    printf("  %s continuar <modelo> <novo.txt> [epocas] [saida] [replay.txt] [--char] [--mlp[=H]] [--lr=X]  continua o treino com texto novo (padrão: 50 épocas, atualiza o modelo)\n", prog);
+    printf("  %s retomar <checkpoint> <texto.txt> [epocas] [saida] [--char] [--mlp[=H]] [--lr=X]  continua um treino interrompido (padrão: 50 épocas)\n", prog);
     printf("  %s info <modelo>  mostra os dados do modelo salvo\n", prog);
     printf("  %s gerar \"texto\" [n] [modelo] [-v] [--char] [--cerebro]  gera texto a partir do prompt (padrão: 20 tokens, abr.bin; -v mostra as 3 candidatas de cada palavra gerada)\n", prog);
     printf("  %s aprender <arquivo.txt> [base]  aprende conceitos [CONCEITO] (padrão: conceitos.txt)\n", prog);
@@ -267,7 +293,7 @@ static void usage(const char *prog)
     printf("  %s frases <base> [saida]  gera frases de treino dos conceitos (padrão: conceitos-treino.txt)\n", prog);
     printf("  %s ensinar <base> [modelo] [epocas]  treina a rede com as frases dos conceitos (padrão: abr.bin, 50 épocas)\n", prog);
     printf("  %s demo-memoria   demonstra o sistema de memória\n", prog);
-    printf("  %s conversar [memoria.txt] [conceitos.txt] [modelo.bin] [--char] [--cerebro]  conversa gerativa com o ambiente mental (testa a resposta antes de dizer; comandos: /memoria /consolidar /episodios /associar A B /sair; aprende com as conversas — v0.9.3)\n", prog);
+    printf("  %s conversar [memoria.txt] [conceitos.txt] [modelo.bin] [--char] [--cerebro]  conversa gerativa com o ambiente mental (testa a resposta antes de dizer; comandos: /memoria /consolidar /episodios /associar A B /dormir /sair; aprende com as conversas)\n", prog);
     printf("  %s memoria [memoria.txt]  mostra o estado da memória salva (padrão: memoria.txt)\n", prog);
     printf("  %s perguntar \"pergunta\" [base] [memoria.txt] [modelo.bin]  pensa e simula antes de responder (mostra os pensamentos, as hipóteses testadas e o estado interno)\n", prog);
     printf("  %s pensar [base] [memoria.txt] [modelo.bin]  modo interativo com o ambiente mental (/sair salva a memória)\n", prog);
@@ -275,6 +301,7 @@ static void usage(const char *prog)
     printf("  %s demo-mental  demonstra o ambiente mental: hipóteses, avaliação, encadeamento e rejeição honesta\n", prog);
     printf("  %s servir [porta] [memoria.txt] [conceitos.txt] [modelo.bin]  interface de chat web em http://127.0.0.1:PORTA (só local; padrão: 8080, memoria.txt, data/conceitos.txt, conversa.bin)\n", prog);
     printf("  %s observar <pasta> [modelo] [epocas]  treino autônomo: treina cada .txt novo da pasta e move para <pasta>/treinados/ (padrão: conversa.bin, 50 épocas; o `servir` varre data/novos/ ao iniciar)\n", prog);
+    printf("  %s dormir [memoria.txt] [conceitos.txt] [modelo.bin]  sono: replay dos episódios salientes do hipocampo, consolidação e poda do núcleo (ver CEREBRO-HUMANO.md)\n", prog);
     printf("  %s test             roda a suíte de testes\n", prog);
     printf("  --char  modo caracteres: gera letra por letra com alfabeto fixo de 62 caracteres (ver MODO-CARACTERES.md); em treinar, cria o modelo; nos demais, só valida o modo do arquivo\n");
     printf("  --mlp[=H]  camada escondida MLP (tanh) sobre a média de contexto, formato v5 (ver MODELO.md §13.5d e CEREBRO-GERACAO.md); sem número, H = dimensão do modelo e a inicialização é identidade (parte da função atual); num modelo que já tem MLP, só valida o tamanho; o cérebro realiza a camada como grupos de neurônios com limiares diferentes\n");
@@ -813,7 +840,7 @@ static int cmd_treinar(const char *path, int epochs, const char *out_path,
 static int continuar_texto_mem(const char *model_path, const char *texto,
                                long len, const char *replay, int epochs,
                                const char *out_path, int char_req,
-                               int mlp_req)
+                               int mlp_req, double lr_req)
 {
     Vocabulary v;
     AutoregressiveNet net;
@@ -842,6 +869,8 @@ static int continuar_texto_mem(const char *model_path, const char *texto,
         vocab_free(&v);
         return 1;
     }
+    if (lr_req > 0.0)
+        net.lr = (float)lr_req;
     printf("ABR %s — treino contínuo\n", ABR_VERSION);
     printf("modelo: %s (modo: %s, vocabulario: %d %s, %llu epocas, %d texto(s) treinado(s))\n",
            model_path, net.char_mode ? "caracteres" : "palavras",
@@ -885,7 +914,7 @@ static int continuar_texto_mem(const char *model_path, const char *texto,
 static int cmd_continuar(const char *model_path, const char *path,
                          int epochs, const char *out_path,
                          const char *replay_path, int char_req,
-                         int mlp_req)
+                         int mlp_req, double lr_req)
 {
     char *texto, *replay = NULL;
     long len = 0, rlen = 0;
@@ -905,7 +934,7 @@ static int cmd_continuar(const char *model_path, const char *path,
         }
     }
     printf("texto novo: %s (%ld bytes)\n", path, len);
-    rc = continuar_texto_mem(model_path, texto, len, replay, epochs, out_path, char_req, mlp_req);
+    rc = continuar_texto_mem(model_path, texto, len, replay, epochs, out_path, char_req, mlp_req, lr_req);
     free(texto);
     free(replay);
     return rc;
@@ -916,7 +945,7 @@ static int cmd_continuar(const char *model_path, const char *path,
  * (-1 = sem checar); `mlp_req` é o pedido --mlp (0 = nenhum). */
 static int cmd_retomar(const char *ckpt_path, const char *path,
                        int epochs, const char *out_path, int char_req,
-                       int mlp_req)
+                       int mlp_req, double lr_req)
 {
     char *texto;
     long len = 0;
@@ -955,6 +984,8 @@ static int cmd_retomar(const char *ckpt_path, const char *path,
         vocab_free(&v);
         return 1;
     }
+    if (lr_req > 0.0)
+        net.lr = (float)lr_req;
     printf("ABR %s — retomada do treino\n", ABR_VERSION);
     printf("checkpoint: %s (modo: %s, vocabulario: %d %s, %llu epocas ja treinadas)\n",
            ckpt_path, net.char_mode ? "caracteres" : "palavras",
@@ -1550,7 +1581,7 @@ static int cmd_ensinar(const char *base_path, const char *model_path,
         fclose(f);
         printf("modelo '%s' existe: treino contínuo (sem replay).\n", model_path);
         rc = continuar_texto_mem(model_path, texto, (long)strlen(texto),
-                                 NULL, epochs, model_path, -1, 0);
+                                 NULL, epochs, model_path, -1, 0, 0.0);
     } else {
         printf("modelo '%s' nao existe: treino inicial.\n", model_path);
         rc = treinar_texto_mem(texto, (long)strlen(texto), epochs, model_path, 0, 0, 0);
@@ -1896,6 +1927,18 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
         kb_free(&kb);
         return 1;
     }
+    /* Hipocampo + gânglios + homeostase persistem ao lado do
+     * nucleo.bin: o cérebro acorda lembrando os episódios e os
+     * valores aprendidos. Sem arquivo, estado basal. */
+    {
+        int rc_ch = ch_carregar(&eng.ch, CH_HIPOCAMPO_PATH);
+        if (rc_ch == 0)
+            printf("hipocampo restaurado de '%s' (%zu episódio(s), %zu valor(es) nos gânglios).\n",
+                   CH_HIPOCAMPO_PATH, eng.ch.hip.n, eng.ch.gan.n);
+        else if (rc_ch < 0)
+            printf("aviso: '%s' corrompido ou incompatível — hipocampo novo.\n",
+                   CH_HIPOCAMPO_PATH);
+    }
     /* O núcleo é o cérebro do modo único. Primeiro tenta
      * RESTAURAR a memória persistida (`nucleo.bin`, como a
      * memoria.txt faz com a conversa): se o arquivo existe e está
@@ -1999,7 +2042,7 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
         printf("%s│%s  %sgeração no cérebro (modelo dentro do núcleo)%s\n",
                UI_DIM, UI_RESET, UI_DIM, UI_RESET);
     printf("%s╰───────────────────────────────────────────────%s\n", UI_DIM, UI_RESET);
-    printf("%scomandos: /memoria /consolidar /episodios /associar A B /sair%s\n\n",
+    printf("%scomandos: /memoria /consolidar /episodios /associar A B /dormir /sair%s\n\n",
            UI_DIM, UI_RESET);
 
     while (fgets(linha, sizeof(linha), stdin)) {
@@ -2020,6 +2063,23 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
             int n_cons = mem_consolidate(&m);
             printf("consolidados: %d | longo prazo: %d item(ns)\n",
                    n_cons, (int)mem_count(&m, MEM_LONGO_PRAZO));
+            continue;
+        }
+        if (strcmp(linha, "/dormir") == 0) {
+            /* Sono: replay dos episódios salientes, consolidação
+             * e poda — visível, como todo o raciocínio. */
+            ChSonoResultado sono;
+            ch_dormir(&eng.ch, has_net ? &net : NULL,
+                      has_net ? &v : NULL, &m,
+                      tem_nucleo5 ? &nucleo5 : NULL, 16, &sono);
+            printf("sono: replay de %d episódio(s) (perda média %.4f), %d consolidado(s), %d neurônio(s) reciclado(s) na poda. Acordei descansado.\n\n",
+                   sono.episodios_replay, sono.perda_media,
+                   sono.consolidados, sono.reciclados);
+            if (has_net && model_path)
+                cont_save_atomic(&net, &v, model_path);
+            if (tem_cerebro)
+                cg_importar(&cg, &nucleo5, &net, &v, 0.0,
+                            cerebro_modo_temporal());
             continue;
         }
         if (strcmp(linha, "/episodios") == 0) {
@@ -2086,6 +2146,13 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
             }
         }
 
+        /* Correção da resposta anterior: erro de previsão —
+         * dopamina sobe (marca a troca) e o valor da resposta
+         * corrigida cai nos gânglios da base. */
+        if (ap.tem_pendente && auto_eh_correcao(linha)) {
+            ch_observar_turno(&eng.ch, 0.5, 0.7, 1, 0);
+            ch_gan_atualizar(&eng.ch, ap.fala, ap.resposta, -1.0);
+        }
         if (ment_reply(&eng, linha, &r, &sim) != 0) {
             printf("erro: nao consegui responder\n\n");
             continue;
@@ -2099,6 +2166,23 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
                    r.cog.thoughts[i].text);
         }
         print_simulacao(&sim);
+        /* Sistemas do cérebro humano, sempre visíveis:
+         * neuromoduladores, saliência e a força com que esta
+         * troca vai treinar. */
+        printf("  %s├ neuromoduladores: dopamina %.2f · acetilcolina %.2f · noradrenalina %.2f · serotonina %.2f (saliência %.2f, força do treino %.2f)%s\n",
+               UI_DIM, r.dopamina, r.acetilcolina, r.noradrenalina,
+               r.serotonina, r.saliencia, ch_forca_treino(&eng.ch),
+               UI_RESET);
+        if (r.hip_recuperado)
+            printf("  %s├ hipocampo: episódio recuperado por completação (semelhança %.2f): \"%s\"%s\n",
+                   UI_DIM, r.hip_similaridade, r.hip_episodio,
+                   UI_RESET);
+        if (r.habito)
+            printf("  %s├ gânglios da base: hábito (resposta aprendida por recompensa, caminho rápido)%s\n",
+                   UI_DIM, UI_RESET);
+        if (r.precisa_dormir)
+            printf("  %s├ homeostase: energia %.2f, necessidade de sono alta — /dormir consolida os episódios%s\n",
+                   UI_DIM, r.energia, UI_RESET);
         /* A reconstrução aparece no raciocínio: quantos passos a
          * fileira rodou, quantos neurônios trabalharam e quais
          * palavras o núcleo encontrou — antes da resposta sair. */
@@ -2183,6 +2267,9 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
         auto_troca(&ap, has_net ? &net : NULL, has_net ? &v : NULL,
                    "data/conversas.txt",
                    has_net ? model_path : NULL, linha, sim.answer);
+        /* A força com que ESTA troca vai treinar quando for
+         * validada: a saliência que a amígdala marcou nela. */
+        ap.forca = ch_forca_treino(&eng.ch);
         /* Treino autônomo mudou a tabela: o cérebro é um snapshot
          * dos pesos — reimporta para a próxima fala nascer dos
          * pesos novos, não dos velhos (a importação é idempotente;
@@ -2192,6 +2279,22 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
         printf("\n");
     }
 
+    /* Sono ao sair, se configurado (ABR_DORMIR_AO_SAIR=1):
+     * consolida os episódios da sessão antes de salvar. */
+    {
+        const char *dormir_sair = getenv("ABR_DORMIR_AO_SAIR");
+        if (dormir_sair && strcmp(dormir_sair, "1") == 0) {
+            ChSonoResultado sono;
+            ch_dormir(&eng.ch, has_net ? &net : NULL,
+                      has_net ? &v : NULL, &m,
+                      tem_nucleo5 ? &nucleo5 : NULL, 16, &sono);
+            printf("sono ao sair: replay de %d episódio(s), %d consolidado(s), %d reciclado(s).\n",
+                   sono.episodios_replay, sono.consolidados,
+                   sono.reciclados);
+            if (has_net && model_path)
+                cont_save_atomic(&net, &v, model_path);
+        }
+    }
     /* Fecha a sessão: treina só a última fala (a última resposta
      * nunca foi validada — não há fala seguinte). */
     auto_fechar_sessao(&ap, has_net ? &net : NULL, has_net ? &v : NULL,
@@ -2241,6 +2344,9 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
                    NUCLEO_MEMORIA_PATH);
         }
     }
+    if (ch_salvar(&eng.ch, CH_HIPOCAMPO_PATH) == 0)
+        printf("hipocampo salvo em '%s' (%zu episódio(s), %zu valor(es)).\n",
+               CH_HIPOCAMPO_PATH, eng.ch.hip.n, eng.ch.gan.n);
     if (tem_nucleo)
         brain_free(&nucleo);
     if (tem_nucleo5)
@@ -2252,6 +2358,97 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
     mem_free(&m);
     kb_free(&kb);
     return 0;
+}
+
+/* Sono offline: replay dos episódios mais salientes do
+ * hipocampo treinando a rede lenta, consolidação da memória e
+ * poda do núcleo. `abr dormir [memoria] [conceitos] [modelo]`. */
+static int cmd_dormir(const char *mem_path, const char *kb_path,
+                      const char *model_path)
+{
+    Memory m;
+    KnowledgeBase kb;
+    CogEngine eng;
+    Vocabulary v;
+    AutoregressiveNet net;
+    Brain nucleo;
+    Life vida;
+    Nucleo5 nucleo5;
+    int tem_nucleo5 = 0, has_net = 0, rc = 0;
+    ChSonoResultado sono;
+
+    (void)kb_path;
+    mem_init(&m);
+    if (mem_load(&m, mem_path) == 0)
+        printf("memória carregada de '%s' (longo prazo: %d, episódios: %d).\n",
+               mem_path, (int)mem_count(&m, MEM_LONGO_PRAZO),
+               (int)mem_count(&m, MEM_EPISODICA));
+    kb_init(&kb);
+    if (!model_path) {
+        FILE *f = fopen("conversa.bin", "rb");
+        if (f) {
+            fclose(f);
+            model_path = "conversa.bin";
+        }
+    }
+    if (model_path && vocab_init(&v, 0) == 0 &&
+        ar_init(&net, 0, 0, 0) == 0) {
+        if (ar_load(&net, &v, model_path) == 0) {
+            has_net = 1;
+            printf("modelo: '%s' (vocabulário: %d %s).\n", model_path,
+                   (int)vocab_size(&v),
+                   net.char_mode ? "caractere(s) (fixo)" : "palavra(s)");
+        } else {
+            ar_free(&net);
+            vocab_free(&v);
+            printf("aviso: nao consegui carregar o modelo '%s' — sono sem replay.\n",
+                   model_path);
+        }
+    }
+    if (cog_init(&eng, &kb, &m, has_net ? &net : NULL,
+                 has_net ? &v : NULL) != 0) {
+        printf("erro: nao consegui criar o motor cognitivo\n");
+        return 1;
+    }
+    if (ch_carregar(&eng.ch, CH_HIPOCAMPO_PATH) == 0)
+        printf("hipocampo restaurado de '%s' (%zu episódio(s)).\n",
+               CH_HIPOCAMPO_PATH, eng.ch.hip.n);
+    brain_init(&nucleo);
+    life_init(&vida);
+    n5_init(&nucleo5);
+    if (nucleo_carregar(NUCLEO_MEMORIA_PATH, &nucleo, &vida,
+                        &nucleo5, &tem_nucleo5) != 0)
+        tem_nucleo5 = 0;
+    printf("dormindo: replay dos episódios mais salientes, consolidação e poda...\n");
+    if (ch_dormir(&eng.ch, has_net ? &net : NULL,
+                  has_net ? &v : NULL, &m,
+                  tem_nucleo5 ? &nucleo5 : NULL, 16, &sono) != 0) {
+        printf("erro: o sono falhou\n");
+        rc = 1;
+    } else {
+        printf("acordei: replay de %d episódio(s) (perda média %.4f), %d consolidado(s) no longo prazo, %d neurônio(s) reciclado(s) na poda.\n",
+               sono.episodios_replay, sono.perda_media,
+               sono.consolidados, sono.reciclados);
+    }
+    if (has_net && model_path)
+        cont_save_atomic(&net, &v, model_path);
+    if (mem_save(&m, mem_path) != 0)
+        rc = 1;
+    if (ch_salvar(&eng.ch, CH_HIPOCAMPO_PATH) != 0)
+        rc = 1;
+    if (tem_nucleo5 || nucleo.web.n_neurons > 0)
+        nucleo_salvar(NUCLEO_MEMORIA_PATH, &nucleo, &vida,
+                      tem_nucleo5 ? &nucleo5 : NULL);
+    brain_free(&nucleo);
+    if (tem_nucleo5)
+        n5_free(&nucleo5);
+    if (has_net) {
+        ar_free(&net);
+        vocab_free(&v);
+    }
+    mem_free(&m);
+    kb_free(&kb);
+    return rc;
 }
 
 /* ---------------- motor cognitivo ---------------- */
@@ -2619,6 +2816,16 @@ int main(int argc, char **argv)
         strcmp(argv[1], "retomar") == 0) {
         mlp_req = extrair_flag_mlp(&argc, argv);
     }
+    /* --lr=X: taxa do ajuste fino. Só continuar/retomar. */
+    double lr_req = 0.0;
+    if (strcmp(argv[1], "continuar") == 0 ||
+        strcmp(argv[1], "retomar") == 0) {
+        lr_req = extrair_flag_lr(&argc, argv);
+        if (lr_req < 0.0) {
+            printf("erro: --lr=X fora do intervalo (0, 1]\n");
+            return 1;
+        }
+    }
     /* --dim=N: dimensão ao criar o modelo. Só treinar. */
     int dim_req = 0;
     if (strcmp(argv[1], "treinar") == 0)
@@ -2678,7 +2885,7 @@ int main(int argc, char **argv)
         if (epochs > 10000)
             epochs = 10000;
         return cmd_continuar(argv[2], argv[3], epochs, out, replay, char_req,
-                             mlp_req);
+                             mlp_req, lr_req);
     }
     if (strcmp(argv[1], "retomar") == 0) {
         int epochs = 50;
@@ -2698,7 +2905,7 @@ int main(int argc, char **argv)
         if (epochs > 10000)
             epochs = 10000;
         return cmd_retomar(argv[2], argv[3], epochs, out, char_req,
-                           mlp_req);
+                           mlp_req, lr_req);
     }
     if (strcmp(argv[1], "info") == 0) {
         if (argc < 3) {
@@ -2796,6 +3003,18 @@ int main(int argc, char **argv)
         if (argc >= 5)
             model = argv[4];
         return cmd_conversar(mem, kb, model, char_req, cerebro_req);
+    }
+    if (strcmp(argv[1], "dormir") == 0) {
+        const char *mem = "memoria.txt";
+        const char *kb = NULL;
+        const char *model = NULL;
+        if (argc >= 3)
+            mem = argv[2];
+        if (argc >= 4)
+            kb = argv[3];
+        if (argc >= 5)
+            model = argv[4];
+        return cmd_dormir(mem, kb, model);
     }
     if (strcmp(argv[1], "memoria") == 0) {
         const char *mem = "memoria.txt";

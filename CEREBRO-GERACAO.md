@@ -936,13 +936,146 @@ nitidez); (3) "quantos olhos nós temos" continua sem fechar
   `modelo_char16_dim96_mlp64.bin` / `modelo_char16_dim128.bin` /
   `modelo_char16_dim128_mlp64.bin` (frente (c), referência).
 
+## Dataset de exemplos e o atrator no caminho real (2026-12-11)
+
+No celular do Sergio, o campeão MLP respondeu "oi" →
+`kkk é risêsado.` — reproduzido aqui, idêntico, em diretório
+limpo. **Por que a sonda divergia:** o rollout media completar a
+frase do prompt (`gerar "oi"` → `oi.` — a primeira "frase" da
+tabela era o próprio prompt completado); o `conversar` entrega a
+fala já pontuada (`oi.`) e a resposta é a **linha seguinte**.
+Depois de `.\n`, o padrão mais afiado do modelo é começar com
+"kkk" (a receita terminou com kkk ×10, perda 0,35, contra 2,07
+do diálogo) — o atrator domina qualquer fala curta. Linha de
+base no caminho real (`treino-char/probes/medir_conversar.sh`,
+uma sessão limpa por fala): oi/tchau → `kkk é risêsado.` /
+`kkk, é raêsado.`, kkk → `kkk ê.`, como você funciona →
+`ão sadora.`, quem é você → `oism.`, quantos olhos →
+`que bomo.` (gato responde pela base de conceitos).
+
+Diagnóstico do Sergio: "ele precisa de dataset com exemplos".
+Criados `treino-char/exemplos_conversa.txt` (203 trocas curtas
+variadas, voz "senhor", sem moldes repetidos) e
+`treino-char/exemplos_foco.txt` (68 trocas: prompts variados,
+respostas canônicas — saudação, despedida, risada, identidade,
+função, olhos — para afiar as transições-alvo).
+
+O que as iterações mediram (sempre no conversar real):
+
+- **Ajuste fino direto destrói a ortografia do cérebro** em
+  qualquer lr disponível (retomar 0,10; continuar 0,05; e, com a
+  flag nova `--lr=X`, até 0,001): a tabela sai do atrator
+  (`oi.` → `oi, senhor.`), mas a realização int8 perde o fio
+  (sonda 13/16 → 10/16) e o rollout garbleia. O campeão vive num
+  ponto estreito onde pesos afiados e quantização se entendem.
+- Misturar exemplos ao corpus, intercalar, treinar do zero e
+  varrer a escala S: nenhum passou no conversar real.
+- **Média de pesos (model soup) funcionou**: campeão × modelo
+  afiado no foco (`retomar exemplos_foco.txt 60 --lr=0.02`,
+  perda 0,71), misturados com a=0,85 para o foco
+  (`treino-char/probes/soup.c`) →
+  `treino-char/modelo_char16_mlp2.bin`.
+
+Lado a lado no conversar real (temporal):
+
+| fala | campeão MLP | mlp2 (soup a=0,85) |
+|---|---|---|
+| oi | kkk é risêsado. | **oi, senhor.** (0,79) |
+| tchau | kkk, é raêsado. | eso deso deso, senhor. |
+| kkk | kkk ê. | **kk é risado, senhor.** (0,81) |
+| como você funciona | ão sadora. | este,nhor. |
+| quem é você | oism. | estou petou? |
+| o que é um gato | (base de conceitos) | (base de conceitos) |
+| quantos olhos nós temos | que bomo. | esenhor. |
+
+Sonda de 16 prompts do mlp2: uniforme 10/16 (top-3 15/16),
+temporal 11/16 (top-3 16/16) — fidelidade um pouco abaixo do
+campeão (13/16, 11/16). **Veredito honesto: o atrator cedeu nos
+dois critérios** ("oi" saúda, "kkk" ri, nos dois modos), mas o
+resto continua garbleando — trocou-se o erro limpo e confiante
+do campeão por respostas certas nos alvos e ruído ao redor. O
+gargalo continua sendo a fidelidade da realização: qualquer
+retreino que move os pesos cobra pedágio no cérebro.
+
+## Expansão dos exemplos + dataset do Sergio (2026-12-11)
+
+Pedido do Sergio: "mais exemplos no dataset", e depois ele enviou
+um dataset próprio (`dataset_0_6hwi.txt`, 221 blocos
+pergunta/resposta). **Não foi treinado cru**: marcadores
+`<|PROMPT|>`/`<|THINK|>`/`<|MINIGPT|>` virariam as palavras
+prompt/think/minigpt no modo caracteres (mesmo veneno dos
+marcadores "Senhor:/ABR:"). Conversão
+(`treino-char/probes/converter_sergio.py`): marcadores fora,
+linhas THINK descartadas, deduplicação 221→187 únicas (181 pares
+após a conversão), identidade MiniGPT→ABR na voz "senhor",
+respostas encurtadas (primeira frase/corte em vírgula, média
+64,8 chars — conhecimento geral é naturalmente mais longo que
+as trocas de conversa), símbolos fora do alfabeto reescritos
+(fórmulas em palavras, emoji fora, piada inadequada reescrita).
+Resultado em `treino-char/exemplos_sergio.txt` (181 trocas).
+
+Datasets expandidos (pares embaralhados com semente fixa, para o
+SGD não ver blocos por categoria):
+
+| arquivo | trocas | cobertura |
+|---|---|---|
+| `exemplos_conversa_v2.txt` | 520 (203 + 317 novas) | despedida, identidade, função, fatos curtos, agradecimento, concordância, saudações, dia a dia; 491 respostas distintas |
+| `exemplos_foco_v2.txt` | 205 (63 + 142 novas) | prompts variados (inclusive grafias informais) → respostas canônicas das categorias fracas |
+| `exemplos_conversa_v3.txt` | 701 | conversa v2 + 181 convertidas do Sergio |
+| `exemplos_foco_v3.txt` | 238 | foco v2 + 33 do Sergio (identidade/estado/piada/aprender) |
+
+Medição sempre no conversar real (`medir_conversar.sh`, agora
+com 10 falas: as 7 de sempre + obrigado, bom dia, você
+aprende), placar de 9 critérios (gato responde pela base).
+Linha de base: campeão MLP 0/9, mlp2 **2/9** (oi e kkk, nos dois
+modos). A receita antiga foi reproduzida byte a byte (md5 igual
+ao mlp2) antes de culpar os dados novos.
+
+**Veredito honesto: o soup saturou — nenhum candidato passou
+nos critérios sem regredir oi/kkk nos dois modos, e o mlp2
+continua o campeão; não foi gravado um mlp3.** O que foi medido:
+
+- Afiar no foco v2/v3 ou conversa v2/v3 (5–60 épocas, lr
+  0,005–0,02) e misturar com o campeão (a=0,50–0,92): tudo
+  ≤1/9. A tabela do afiado também quebra (não é só o int8): o
+  dataset maior move os pesos para fora da bacia estreita onde
+  o soup funciona. Controle: até o foco antigo com 30 épocas
+  (perda 0,88) falha — o afiamento precisa ir longe (0,71) e
+  mesmo assim o ponto do mlp2 é um pico isolado (a=0,84/0,86
+  já caem para 1/9).
+- Foco v2 é canônico demais (46 respostas distintas em 205
+  trocas, contra 45 em 63 no foco antigo): a repetição da
+  mesma resposta 14–18× colapsa. Filtrar prompts curtos
+  (≤18 chars, janela K=16) não resolveu.
+- Soup por categoria a partir do mlp2 (afiar 10 épocas lr 0,01
+  numa categoria, misturar a=0,30–0,70): troca um acerto por
+  outro. O melhor foi bomdia a=0,70 → 3/9 no temporal (oi, kkk,
+  bom dia), mas o kkk quebra no uniforme — viola o critério.
+  Encadear categorias (guloso) colapsa na segunda.
+- Média de vários afiados, aritmética de tarefas (delta do
+  foco v2 sobre o mlp2), soup por tensor (máscaras
+  emb/U/viés/MLP), replay com dialogos_v4, refazer o estágio
+  MLP a partir do v3 já com os exemplos, soup entre irmãos:
+  nenhum passou de 2/9 sem degradar a qualidade das respostas.
+- O dataset do Sergio convertido, sozinho ou incorporado
+  (v3), também não moveu o placar (0–1/9 nos soups) — as
+  respostas longas de conhecimento geral não cabem no ponto
+  estreito atual. Ele fica incorporado aos datasets v3 para
+  quando a fidelidade da realização melhorar.
+
+Validação: sonda de 16 prompts do mlp2 intacta (uniforme
+10/16, temporal 11/16), `make test` 2530 ok (inclui tabela
+zerada), modo palavra intacto, `conversa.bin` com md5
+conferido. O gargalo continua sendo a fidelidade da realização
+int8: qualquer movimento de pesos cobra pedágio, e o soup só
+tinha uma direção compatível (a do foco antigo).
+
 ## Pendências
 
-- Nada publicado; modelo vivo, Colab e árvores abr-256/abr-500k
-  intocados. Para testar no celular, o código precisa ser
-  publicado primeiro (o formato v5 não é lido pelo binário
-  publicado — modelo MLP exige binário novo; modelo linear
-  continua v4 e compatível).
+- Expansão de exemplos e dataset do Sergio: só local, nada
+  publicado nesta rodada; modelo vivo, Colab e árvores
+  abr-256/abr-500k intocados. (O código v5 já foi publicado
+  antes, commit cb16dbac; o mlp2 roda no binário dele.)
 - Próximos passos, em ordem: fidelidade da realização MLP
   (difusão de erro no contexto, treino consciente da
   quantização); receita de dados contra o atrator "kkk" depois

@@ -70,9 +70,6 @@ double neuron_effective_threshold(const Neuron *n);
 /* Estado atual (repouso / ativo / fatigado). */
 int neuron_state(const Neuron *n);
 
-/* 1 se o neurônio está em período refratário, 0 caso contrário. */
-int neuron_is_resting(const Neuron *n);
-
 /* Nome da especialização ("geral", "entrada", "saida", "memoria"). */
 const char *neuron_spec_name(int spec);
 

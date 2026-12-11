@@ -102,14 +102,6 @@ int gen_encode_prompt(const Vocabulary *v, const char *text,
     return (int)n;
 }
 
-int gen_encode_prompt_char(const Vocabulary *v, const char *text,
-                           int *out_ids, size_t max_ids)
-{
-    if (!v || !text || !out_ids)
-        return -1;
-    return tokenizer_encode_char(text, out_ids, max_ids);
-}
-
 /* 1 se a palavra tem ao menos uma letra ou dígito (mesma regra do
  * `has_word` da avaliação de hipóteses, mental/environment.c). */
 static int palavra_tem_letra(const char *w)

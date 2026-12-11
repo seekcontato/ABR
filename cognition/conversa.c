@@ -675,12 +675,16 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
             palavras_rec[n_pal++] = prompt_rec[i];
         }
         if (n_pal > 0) {
+            /* Acetilcolina (novidade) aprofunda o processamento:
+             * mais passos de fileira quando o assunto é novo. */
+            int passos_rec = REC_PASSOS +
+                (eng->ch.mod.acetilcolina > 0.55 ? 2 : 0);
             rec_reconstruir(eng->brain, palavras_rec, n_pal,
-                            REC_PASSOS, &rec);
+                            passos_rec, &rec);
             if (rec.estimulados > 0) {
                 size_t k;
                 out->usou_reconstrucao = 1;
-                out->n_passos_reconstrucao = REC_PASSOS;
+                out->n_passos_reconstrucao = passos_rec;
                 out->n_neuronios_ativos = rec.ativos;
                 out->n_disparos_reconstrucao = rec.disparos;
                 out->n_palavras_reconstruidas = rec.n_palavras;
@@ -780,6 +784,55 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                  out->cog.answer);
         out->n_steps = 0;
         goto fim;
+    }
+
+    /* HIPOCAMPO: completação de padrão — uma pista parcial da
+     * fala recupera um episódio inteiro guardado. As palavras da
+     * resposta lembrada entram no reforço da geração (modo
+     * palavra) e o episódio aparece no raciocínio. */
+    {
+        ChEpisodio ep;
+        double sim = 0.0;
+        if (ch_hip_recuperar(&eng->ch, fala, &ep, &sim)) {
+            out->hip_recuperado = 1;
+            out->hip_similaridade = sim;
+            snprintf(out->hip_episodio, sizeof(out->hip_episodio),
+                     "%s", ep.fala);
+            if (eng->vocab && !vocab_is_fixed(eng->vocab)) {
+                int ids_ep[512];
+                int n_ep = montar_prompt(eng->vocab, ep.resposta,
+                                         ids_ep, 512);
+                int i_ep;
+                for (i_ep = 0; i_ep < n_ep &&
+                     n_rec < REC_MAX_PALAVRAS; i_ep++) {
+                    const char *w =
+                        vocab_word(eng->vocab, ids_ep[i_ep]);
+                    if (!w || tokenizer_is_punct(w) ||
+                        eh_stopword(w) || eh_senhor(w))
+                        continue;
+                    if (!id_no_conjunto(rec_ids, n_rec, ids_ep[i_ep]))
+                        rec_ids[n_rec++] = ids_ep[i_ep];
+                }
+            }
+        }
+    }
+
+    /* GÂNGLIOS DA BASE — hábito: resposta repetida e bem-sucedida
+     * para esta fala sai pelo caminho rápido, sem gerar. Fato da
+     * base e conta já tiveram prioridade acima; o hábito aparece
+     * marcado no raciocínio (não é resposta pronta escondida: foi
+     * aprendido por recompensa, e correção derruba o valor). */
+    {
+        char resp_habito[CHAT_ANSWER_MAX];
+        if (ch_gan_habito(&eng->ch, fala, resp_habito,
+                          sizeof(resp_habito))) {
+            out->habito = 1;
+            out->from_fact = 0;
+            snprintf(out->answer, sizeof(out->answer), "%s",
+                     resp_habito);
+            out->n_steps = 0;
+            goto fim;
+        }
     }
 
     /* Não achou: gera palavra por palavra com a rede, quando há
@@ -923,6 +976,12 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                     boost_ids[n_boost++] = rec_ids[m];
                 }
             }
+            /* TÁLAMO: o portão de atenção deixa passar poucos
+             * sinais de reforço por vez (conhecimento primeiro,
+             * depois reconstrução/hipocampo). */
+            out->talamo_limite = ch_talamo_limite(&eng->ch);
+            if (n_boost > (size_t)out->talamo_limite)
+                n_boost = (size_t)out->talamo_limite;
             n_gerados = gen_generate_top3_knowledge(
                             eng->net, eng->vocab,
                             prompt_ids, (size_t)n_prompt,
@@ -1040,6 +1099,57 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
     }
 
 fim:
+    /* SISTEMAS DO CÉREBRO HUMANO fecham o turno: os
+     * neuromoduladores leem novidade/surpresa da troca, a
+     * amígdala marca a saliência, o hipocampo grava o episódio
+     * em uma exposição e a homeostase cobra o custo. A força do
+     * treino autônomo desta troca sai da saliência (quem chama
+     * lê com ch_forca_treino). */
+    {
+        double novidade, surpresa;
+        if (out->conta || out->from_fact)
+            novidade = 0.1;
+        else if (out->nao_sei)
+            novidade = 0.85;
+        else if (out->cog.target[0] != '\0' && !out->cog.found)
+            novidade = 0.6;
+        else
+            novidade = 0.3;
+        if (out->n_steps > 0) {
+            double soma = 0.0;
+            size_t i2;
+            for (i2 = 0; i2 < out->n_steps; i2++)
+                soma += (double)out->steps[i2].prob_chosen;
+            surpresa = 1.0 - soma / (double)out->n_steps;
+        } else if (out->nao_sei) {
+            surpresa = 0.8;
+        } else if (out->conta || out->from_fact || out->habito) {
+            surpresa = 0.05;
+        } else {
+            surpresa = 0.6;
+        }
+        /* Familiaridade: se o hipocampo reconheceu a fala, ela
+         * não é novidade — a acetilcolina não satura repetindo
+         * "oi" e a rotina treina fraco (anti-deriva). */
+        if (out->hip_recuperado)
+            novidade *= 0.25;
+        out->saliencia = ch_observar_turno(&eng->ch, novidade,
+                                           surpresa, 0, 0);
+        out->dopamina = eng->ch.mod.dopamina;
+        out->acetilcolina = eng->ch.mod.acetilcolina;
+        out->noradrenalina = eng->ch.mod.noradrenalina;
+        out->serotonina = eng->ch.mod.serotonina;
+        if (!out->talamo_limite)
+            out->talamo_limite = ch_talamo_limite(&eng->ch);
+        ch_hip_registrar(&eng->ch, eng->nucleo5, fala, out->answer,
+                         out->saliencia);
+        ch_homeostase_turno(&eng->ch,
+                            out->n_steps > 0
+                                ? (double)out->n_steps / 40.0
+                                : 0.1);
+        out->energia = eng->ch.hom.energia;
+        out->precisa_dormir = ch_precisa_dormir(&eng->ch);
+    }
     /* A resposta vira episódio na memória, para a troca ficar
      * registrada (a pergunta já virou estímulo/episódio no
      * cog_ask). */

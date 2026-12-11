@@ -39,11 +39,6 @@ int neuron_state(const Neuron *n)
     return NEURON_RESTING;
 }
 
-int neuron_is_resting(const Neuron *n)
-{
-    return n->resting;
-}
-
 const char *neuron_spec_name(int spec)
 {
     switch (spec) {

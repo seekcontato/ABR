@@ -23,6 +23,7 @@ void auto_init(AutoAprendiz *a)
     a->resposta[0] = '\0';
     a->tem_pendente = 0;
     a->aprendeu_alguma = 0;
+    a->forca = 1.0;
 }
 
 /* ---------------- detecção de correção ---------------- */
@@ -225,6 +226,15 @@ int auto_aprender_troca(AutoregressiveNet *net, Vocabulary *v,
                         const char *log_path, const char *model_path,
                         const char *fala, const char *resposta)
 {
+    return auto_aprender_troca_forca(net, v, log_path, model_path,
+                                     fala, resposta, 1.0);
+}
+
+int auto_aprender_troca_forca(AutoregressiveNet *net, Vocabulary *v,
+                        const char *log_path, const char *model_path,
+                        const char *fala, const char *resposta,
+                        double forca)
+{
     char texto[AUTO_TEXTO_TROCA_MAX];
     double perda;
     if (!fala || !*fala)
@@ -236,8 +246,23 @@ int auto_aprender_troca(AutoregressiveNet *net, Vocabulary *v,
         auto_log_troca(log_path, fala, resposta);
     if (!net || !v)
         return 0; /* sem modelo: só logou */
-    perda = cont_train_new_text(net, v, texto, NULL,
-                                AUTO_TREINO_EPOCAS, model_path);
+    /* Neuromodulação (três fatores): a saliência da troca escala
+     * épocas e lr. Rotina calma treina fraco (é a deriva que se
+     * quer frear); correção/novidade treina forte. Nunca zero. */
+    {
+        int epocas;
+        float lr_original = net->lr;
+        if (forca < 0.35) forca = 0.35;
+        if (forca > 2.2) forca = 2.2;
+        epocas = (int)(AUTO_TREINO_EPOCAS * forca + 0.5);
+        if (epocas < 1) epocas = 1;
+        if (epocas > 2 * AUTO_TREINO_EPOCAS)
+            epocas = 2 * AUTO_TREINO_EPOCAS;
+        net->lr = lr_original * (float)(0.5 + 0.5 * forca);
+        perda = cont_train_new_text(net, v, texto, NULL,
+                                    epocas, model_path);
+        net->lr = lr_original;
+    }
     if (perda == CONT_DUPLICADO)
         return 1;
     if (perda < 0.0)
@@ -264,10 +289,17 @@ int auto_troca(AutoAprendiz *a, AutoregressiveNet *net, Vocabulary *v,
     if (a->tem_pendente) {
         int corrigida = auto_eh_correcao(fala);
         int recusa = auto_eh_recusa(a->resposta);
-        int r = auto_aprender_troca(net, v, log_path, model_path,
+        /* Correção = erro de previsão alto: a fala corrigida
+         * treina forte mesmo se a saliência era baixa. */
+        double forca = a->forca;
+        int r;
+        if (corrigida && forca < 1.8)
+            forca = 1.8;
+        r = auto_aprender_troca_forca(net, v, log_path, model_path,
                                      a->fala,
                                      (corrigida || recusa)
-                                         ? NULL : a->resposta);
+                                         ? NULL : a->resposta,
+                                     forca);
         if (r < 0)
             rc = -1;
         else if (r == 0 && net)
@@ -290,7 +322,8 @@ int auto_fechar_sessao(AutoAprendiz *a, AutoregressiveNet *net,
     if (!a || !a->tem_pendente)
         return 0;
     /* A última resposta nunca foi validada: treina só a fala. */
-    r = auto_aprender_troca(net, v, log_path, model_path, a->fala, NULL);
+    r = auto_aprender_troca_forca(net, v, log_path, model_path,
+                                  a->fala, NULL, a->forca);
     a->tem_pendente = 0;
     if (r < 0)
         return -1;

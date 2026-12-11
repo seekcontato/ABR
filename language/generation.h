@@ -61,13 +61,6 @@ typedef struct {
 int gen_encode_prompt(const Vocabulary *v, const char *text,
                       int *out_ids, size_t max_ids);
 
-/* Igual a `gen_encode_prompt`, para o modo caracteres: codifica o
- * prompt letra por letra com o alfabeto fixo (tokenizer_encode_char).
- * Caractere fora do alfabeto é descartado. Retorna quantos ids
- * escreveu ou -1 em erro. */
-int gen_encode_prompt_char(const Vocabulary *v, const char *text,
-                           int *out_ids, size_t max_ids);
-
 /* 1 se há ao menos um token de conteúdo entre os ids: um token cuja
  * palavra tem letra ou dígito (não só pontuação, espaço ou quebra
  * de linha). Vale nos dois modos — em palavra, "?" sozinho é vazio;

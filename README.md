@@ -125,6 +125,9 @@ runtime e a integração geral — isso vem nas próximas versões
   diferentes (escada do tanh) — o modelo continua morando
   inteiro dentro do núcleo. `--dim=N` em treinar cria o modelo
   com outra dimensão (padrão 16 palavras / 64 caracteres).
+  `--lr=X` em continuar/retomar troca a taxa do ajuste fino
+  (modelo já afiado pede lr bem menor que a do treino original;
+  a lr nova fica salva no modelo).
 - **Treino e geração** (`main.c`): `abr treinar <arquivo.txt>
   [epocas] [saida]` treina com um texto e salva o modelo (padrão:
   100 épocas, `abr.bin`); `abr gerar "texto" [n_tokens] [modelo]`
@@ -355,6 +358,35 @@ runtime e a integração geral — isso vem nas próximas versões
   à pergunta — e a contradição só enxerga o padrão "<nome> é
   <categoria de outro conceito>".
 
+## Os sistemas do cérebro humano (grande atualização)
+
+O cérebro não é uma rede homogênea: são sistemas especializados
+em escalas de tempo diferentes. `cognition/cerebro_humano.c`
+traz esses sistemas para o ABR (desenho e medições em
+`CEREBRO-HUMANO.md`), todos visíveis na árvore do `conversar`:
+
+- **Neuromoduladores + amígdala**: dopamina (correção/erro de
+  previsão), acetilcolina (novidade), noradrenalina (surpresa),
+  serotonina (calma). A saliência da troca modula a força do
+  treino autônomo — rotina treina fraco, correção treina forte,
+  nunca zero (o aprendizado continua ligado).
+- **Hipocampo**: cada troca vira episódio endereçável por
+  conteúdo, gravado em uma exposição, com os neurônios do padrão
+  estimulados na região de Memória do núcleo compacto; pista
+  parcial recupera o episódio inteiro. Persiste em
+  `hipocampo.bin`, ao lado do `nucleo.bin`.
+- **Sono** (`abr dormir`, `/dormir` no conversar, ou
+  `ABR_DORMIR_AO_SAIR=1`): replay dos episódios mais salientes
+  treinando a rede lenta, consolidação da memória e poda de
+  sinapses fracas do núcleo.
+- **Gânglios da base**: valor por erro de previsão para pares
+  (fala, resposta) na seleção de hipóteses; resposta repetida e
+  bem-sucedida vira hábito (caminho rápido, marcado na árvore;
+  correção derruba o valor).
+- **Tálamo + homeostase**: portão de atenção (poucos sinais de
+  reforço por vez) e variáveis internas (energia, necessidade
+  de sono) que sugerem dormir.
+
 ## O que a interface de chat faz
 
 - **Servidor HTTP mínimo** (`web/server.c`, ver `MODELO.md
@@ -536,6 +568,7 @@ abr/
 │   ├── association.c / association.h  Ativação de associações (v0.7.0)
 │   ├── conversa.c / conversa.h      Conversa gerativa: fato, conta, "não sei" ou geração (v0.8.0, v0.9.1)
 │   ├── calculo.c / calculo.h        Conta simples por regra (v0.9.1)
+│   └── cerebro_humano.c / .h        Sistemas do cérebro humano: neuromoduladores, hipocampo, sono, gânglios da base, tálamo/homeostase (ver CEREBRO-HUMANO.md)
 ├── mental/
 │   ├── environment.c / environment.h  Ambiente mental: estados, hipóteses, avaliação (v0.9.0)
 │   └── simulation.c / simulation.h    Simulação: encadeamento, frase do modelo, ment_ask/ment_reply (v0.9.0)

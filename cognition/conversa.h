@@ -100,6 +100,16 @@ typedef struct {
     int cerebro_maior_v;        /* maior potencial lido */
     int cerebro_menor_v;        /* menor potencial lido */
     size_t cerebro_saturados;   /* saídas com |v| == 127 */
+    /* --- Sistemas do cérebro humano (cerebro_humano.h) --- */
+    double saliencia;           /* amígdala: quanto a troca importa */
+    double dopamina, acetilcolina, noradrenalina, serotonina;
+    int hip_recuperado;         /* 1 = hipocampo completou um episódio */
+    double hip_similaridade;
+    char hip_episodio[256];     /* fala do episódio recuperado */
+    int habito;                 /* 1 = resposta veio dos gânglios */
+    int talamo_limite;          /* sinais que o portão deixou passar */
+    double energia;             /* homeostase */
+    int precisa_dormir;         /* necessidade de consolidação */
     char answer[CHAT_ANSWER_MAX];
     GenStep steps[CHAT_MAX_STEPS];
     size_t n_steps;             /* passos verbosos (0 quando é fato

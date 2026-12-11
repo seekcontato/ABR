@@ -489,6 +489,7 @@ int cog_init(CogEngine *e, KnowledgeBase *kb, Memory *mem,
     e->brain = NULL;
     e->nucleo5 = NULL;
     e->cerebro = NULL;
+    ch_init(&e->ch);
     return 0;
 }
 

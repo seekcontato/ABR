@@ -326,6 +326,22 @@ static void append_chain_thoughts(CogEngine *eng, CogAnswer *cog)
 /* Escolhe a melhor hipótese aceita (maior nota; empate fica com a
  * primeira — o fato). Devolve o índice ou -1. Conta as rejeitadas
  * em `n_rejected`. */
+/* GÂNGLIOS DA BASE: seleção competitiva — a nota de cada
+ * hipótese soma o valor aprendido por erro de previsão para
+ * (fala, resposta). Resposta que já deu certo compete com
+ * vantagem; a que foi corrigida, com desvantagem. */
+static void ganglios_ajustar(CogEngine *eng, const char *fala,
+                             MentResult *res)
+{
+    size_t i;
+    for (i = 0; i < res->n_hyps; i++) {
+        MentHypothesis *h = &res->hyps[i];
+        double v = ch_gan_valor(&eng->ch, fala, h->text);
+        if (v != 0.0)
+            h->eval.score += 0.15 * v;
+    }
+}
+
 static int choose_best(MentResult *res, int *n_rejected)
 {
     size_t i;
@@ -443,6 +459,7 @@ int ment_ask(CogEngine *eng, const char *question, CogAnswer *cog,
         }
     }
 
+    ganglios_ajustar(eng, question, res);
     best = choose_best(res, &n_rejected);
     res->n_rejected = n_rejected;
     if (best >= 0) {
@@ -452,6 +469,7 @@ int ment_ask(CogEngine *eng, const char *question, CogAnswer *cog,
                  res->hyps[best].text);
         res->confidence = res->hyps[best].confidence;
         res->rejeitou_tudo = 0;
+        ch_gan_atualizar(&eng->ch, question, res->answer, 1.0);
         if (res->hyps[best].kind == MENT_HIP_INFERENCIA)
             used_inference = 1;
         if (strstr(res->answer, "Possível inferência") != NULL)
@@ -515,6 +533,37 @@ int ment_reply(CogEngine *eng, const char *fala, ChatReply *chat,
         return 0;
     }
 
+    /* Hábito dos gânglios da base: resposta aprendida por
+     * recompensa, já validada nas vezes anteriores — aceita com
+     * a confiança do valor aprendido, sem passar pela avaliação
+     * de geração (não houve geração). */
+    if (chat->habito) {
+        MentHypothesis *h = &res->hyps[res->n_hyps++];
+        h->kind = MENT_HIP_MODELO;
+        h->level = 0;
+        snprintf(h->origem, sizeof(h->origem),
+                 "gânglios da base (hábito)");
+        snprintf(h->text, sizeof(h->text), "%s", chat->answer);
+        h->confidence = 0.9;
+        h->eval.accepted = 1;
+        h->eval.score = 0.9;
+        h->eval.nao_vazio = 1;
+        h->eval.sem_contradicao = 1;
+        h->eval.usa_fatos = 1;
+        h->eval.confianca_ok = 1;
+        snprintf(h->eval.motivo, sizeof(h->eval.motivo),
+                 "aceita: hábito aprendido por recompensa");
+        res->chosen = 0;
+        snprintf(res->answer, sizeof(res->answer), "%s", chat->answer);
+        res->confidence = 0.9;
+        res->rejeitou_tudo = 0;
+        res->state = MENT_CALMO;
+        snprintf(res->motivo, sizeof(res->motivo),
+                 "hábito dos gânglios da base");
+        ch_gan_atualizar(&eng->ch, fala, res->answer, 0.3);
+        return 0;
+    }
+
     /* Hipótese: a resposta do chat (fato da base ou texto gerado
      * pela rede). Sem modelo não há geração para testar: a
      * resposta honesta do motor é a final. */
@@ -559,6 +608,7 @@ int ment_reply(CogEngine *eng, const char *fala, ChatReply *chat,
         return 0;
     }
 
+    ganglios_ajustar(eng, fala, res);
     best = choose_best(res, &n_rejected);
     res->n_rejected = n_rejected;
     if (best >= 0) {
@@ -568,6 +618,10 @@ int ment_reply(CogEngine *eng, const char *fala, ChatReply *chat,
                  res->hyps[best].text);
         res->confidence = res->hyps[best].confidence;
         res->rejeitou_tudo = 0;
+        /* Recompensa provisória: aceita na simulação. A correção
+         * do Sergio no turno seguinte derruba o valor (main). */
+        ch_gan_atualizar(&eng->ch, fala, res->answer,
+                         1.0);
         if (strstr(res->answer, "Possível inferência") != NULL)
             used_inference = 1;
     } else {
@@ -608,6 +662,7 @@ int ment_reply(CogEngine *eng, const char *fala, ChatReply *chat,
             res->n_rejected = n_rejected - 1;
             snprintf(res->motivo, sizeof(res->motivo),
                      "segunda chance: aceita com confiança baixa");
+            ch_gan_atualizar(&eng->ch, fala, res->answer, 0.2);
             res->state = ment_state_for(res->confidence,
                                         res->n_rejected,
                                         used_inference, 1);
@@ -616,6 +671,10 @@ int ment_reply(CogEngine *eng, const char *fala, ChatReply *chat,
         /* A geração foi rejeitada: responde o "não sei" em vez de
          * dizer algo que não passou na avaliação. */
         res->chosen = -1;
+        /* Rejeição = erro de previsão: valor cai, dopamina e
+         * noradrenalina sobem (o turno fica marcado). */
+        ch_gan_atualizar(&eng->ch, fala, chat->answer, -0.8);
+        ch_observar_turno(&eng->ch, 0.3, 0.8, 0, 1);
         snprintf(res->answer, sizeof(res->answer), "%s",
                  CHAT_FALLBACK);
         res->confidence = 0.0;
