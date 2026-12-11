@@ -82,6 +82,7 @@ static void ui_init(void)
 #include "core/brain.h"
 #include "core/life.h"
 #include "core/nucleo5.h"
+#include "core/cerebro_geracao.h"
 #include "core/nucleo_memoria.h"
 #include "runtime/scheduler.h"
 #include "language/tokenizer.h"
@@ -99,6 +100,70 @@ static void ui_init(void)
 #define ABR_VERSION "0.9.3"
 #define AR_TREINAR_MAX_BYTES (1024 * 1024)  /* arquivo de treino: até 1 MB */
 
+/* Extrai a flag --char / --caracteres de argv (a partir de argv[2]):
+ * devolve 1 se estava presente (e a remove, compactando argv) ou 0.
+ * Só vale para os comandos de treino/geração/conversa; nos demais,
+ * a flag nem é procurada. */
+static int extrair_flag_char(int *argc, char **argv)
+{
+    int a, achou = 0;
+    for (a = 2; a < *argc; a++) {
+        if (strcmp(argv[a], "--char") == 0 ||
+            strcmp(argv[a], "--caracteres") == 0) {
+            int b;
+            achou = 1;
+            for (b = a; b + 1 < *argc; b++)
+                argv[b] = argv[b + 1];
+            (*argc)--;
+            a--;
+        }
+    }
+    return achou;
+}
+
+/* Extrai a flag --cerebro de argv (a partir de argv[2]): devolve 1
+ * se estava presente (e a remove) ou 0. Só vale para gerar e
+ * conversar, junto com --char: a geração nasce do núcleo, não da
+ * tabela. */
+static int extrair_flag_cerebro(int *argc, char **argv)
+{
+    int a, achou = 0;
+    for (a = 2; a < *argc; a++) {
+        if (strcmp(argv[a], "--cerebro") == 0) {
+            int b;
+            achou = 1;
+            for (b = a; b + 1 < *argc; b++)
+                argv[b] = argv[b + 1];
+            (*argc)--;
+            a--;
+        }
+    }
+    return achou;
+}
+
+/* Modo do cérebro: temporal por padrão (a cadeia de disparos
+ * preserva a ordem); ABR_CEREBRO_MODO=uniforme alterna para o
+ * modo uniforme (todos os caracteres do contexto juntos). */
+static int cerebro_modo_temporal(void)
+{
+    const char *m = getenv("ABR_CEREBRO_MODO");
+    return !(m && strcmp(m, "uniforme") == 0);
+}
+
+/* Erro de modo: a flag --char (ou a falta dela) diverge do modo do
+ * modelo carregado. O modo do arquivo manda; a flag só valida.
+ * Devolve 1 e imprime o erro quando há divergência, 0 caso contrário.
+ * char_req: -1 = flag não passada, 0 = palavra, 1 = caracteres. */
+static int erro_modo(const char *modelo, int char_req, int char_mode)
+{
+    if (char_req < 0 || char_req == char_mode)
+        return 0;
+    printf("erro: o modelo '%s' é de %s; rode %s --char\n", modelo,
+           char_mode ? "caracteres" : "palavras",
+           char_req ? "com" : "sem");
+    return 1;
+}
+
 static void usage(const char *prog)
 {
     printf("ABR %s — Artificial Brain Runtime\n", ABR_VERSION);
@@ -109,18 +174,18 @@ static void usage(const char *prog)
     printf("  %s nucleo           semeia 2.000 neurônios (teto: 5 milhões) e mede a ativação esparsa\n", prog);
     printf("  %s nucleo cheio     materializa o núcleo compacto de 5M (INT8, 4 B/sinapse) e mede a RAM\n", prog);
     printf("  %s tokens \"texto\"   codifica e decodifica um texto\n", prog);
-    printf("  %s treinar <arq.txt> [epocas] [saida]  treina a rede e salva o modelo (padrão: 100 épocas, abr.bin)\n", prog);
-    printf("  %s continuar <modelo> <novo.txt> [epocas] [saida] [replay.txt]  continua o treino com texto novo (padrão: 50 épocas, atualiza o modelo)\n", prog);
-    printf("  %s retomar <checkpoint> <texto.txt> [epocas] [saida]  continua um treino interrompido (padrão: 50 épocas)\n", prog);
+    printf("  %s treinar <arq.txt> [epocas] [saida] [--char]  treina a rede e salva o modelo (padrão: 100 épocas, abr.bin)\n", prog);
+    printf("  %s continuar <modelo> <novo.txt> [epocas] [saida] [replay.txt] [--char]  continua o treino com texto novo (padrão: 50 épocas, atualiza o modelo)\n", prog);
+    printf("  %s retomar <checkpoint> <texto.txt> [epocas] [saida] [--char]  continua um treino interrompido (padrão: 50 épocas)\n", prog);
     printf("  %s info <modelo>  mostra os dados do modelo salvo\n", prog);
-    printf("  %s gerar \"texto\" [n] [modelo] [-v]  gera texto a partir do prompt (padrão: 20 tokens, abr.bin; -v mostra as 3 candidatas de cada palavra gerada)\n", prog);
+    printf("  %s gerar \"texto\" [n] [modelo] [-v] [--char] [--cerebro]  gera texto a partir do prompt (padrão: 20 tokens, abr.bin; -v mostra as 3 candidatas de cada palavra gerada)\n", prog);
     printf("  %s aprender <arquivo.txt> [base]  aprende conceitos [CONCEITO] (padrão: conceitos.txt)\n", prog);
     printf("  %s conceito <nome> [base]  mostra um conceito e suas relações\n", prog);
     printf("  %s conceitos [base]  lista os conceitos da base\n", prog);
     printf("  %s frases <base> [saida]  gera frases de treino dos conceitos (padrão: conceitos-treino.txt)\n", prog);
     printf("  %s ensinar <base> [modelo] [epocas]  treina a rede com as frases dos conceitos (padrão: abr.bin, 50 épocas)\n", prog);
     printf("  %s demo-memoria   demonstra o sistema de memória\n", prog);
-    printf("  %s conversar [memoria.txt] [conceitos.txt] [modelo.bin]  conversa gerativa com o ambiente mental (testa a resposta antes de dizer; comandos: /memoria /consolidar /episodios /associar A B /sair; aprende com as conversas — v0.9.3)\n", prog);
+    printf("  %s conversar [memoria.txt] [conceitos.txt] [modelo.bin] [--char] [--cerebro]  conversa gerativa com o ambiente mental (testa a resposta antes de dizer; comandos: /memoria /consolidar /episodios /associar A B /sair; aprende com as conversas — v0.9.3)\n", prog);
     printf("  %s memoria [memoria.txt]  mostra o estado da memória salva (padrão: memoria.txt)\n", prog);
     printf("  %s perguntar \"pergunta\" [base] [memoria.txt] [modelo.bin]  pensa e simula antes de responder (mostra os pensamentos, as hipóteses testadas e o estado interno)\n", prog);
     printf("  %s pensar [base] [memoria.txt] [modelo.bin]  modo interativo com o ambiente mental (/sair salva a memória)\n", prog);
@@ -129,6 +194,8 @@ static void usage(const char *prog)
     printf("  %s servir [porta] [memoria.txt] [conceitos.txt] [modelo.bin]  interface de chat web em http://127.0.0.1:PORTA (só local; padrão: 8080, memoria.txt, data/conceitos.txt, conversa.bin)\n", prog);
     printf("  %s observar <pasta> [modelo] [epocas]  treino autônomo: treina cada .txt novo da pasta e move para <pasta>/treinados/ (padrão: conversa.bin, 50 épocas; o `servir` varre data/novos/ ao iniciar)\n", prog);
     printf("  %s test             roda a suíte de testes\n", prog);
+    printf("  --char  modo caracteres: gera letra por letra com alfabeto fixo de 62 caracteres (ver MODO-CARACTERES.md); em treinar, cria o modelo; nos demais, só valida o modo do arquivo\n");
+    printf("  --cerebro  geração no cérebro (só com --char): o modelo é importado para dentro do núcleo e a geração nasce da ativação dos neurônios, sem consultar a tabela (ver CEREBRO-GERACAO.md); modo temporal por padrão, ABR_CEREBRO_MODO=uniforme alterna para o uniforme; ABR_CEREBRO_SOFTMAX_T=<T> calibra as probs (padrão 4,0, medido); ABR_CEREBRO_TEMP=<T> amostra entre as 3 maiores (padrão 1,0 = argmax)\n");
 }
 
 static int demo(void)
@@ -557,8 +624,12 @@ static char *ler_arquivo(const char *path, long *out_len)
  * bloco; o hash do texto fica registrado no modelo (o treino contínuo
  * depois recusa treinar o mesmo texto de novo). `texto` tem `len`
  * bytes (não precisa terminar em '\0', mas o chamador garante). */
+/* Treina com um texto em memória (mesma codificação do treino
+ * inicial) e salva o modelo em out_path. `char_mode` 1 cria um
+ * modelo de caracteres (contexto 32, dim 64, vocabulário fixo 64);
+ * 0 é o modo palavra de sempre. */
 static int treinar_texto_mem(const char *texto, long len, int epochs,
-                             const char *out_path)
+                             const char *out_path, int char_mode)
 {
     Vocabulary v;
     AutoregressiveNet net;
@@ -568,12 +639,17 @@ static int treinar_texto_mem(const char *texto, long len, int epochs,
     double perda;
     int rc = 0;
 
-    if (vocab_init(&v, 0) != 0 || ar_init(&net, 0, 0, 0) != 0) {
+    if (vocab_init(&v, 0) != 0 ||
+        ar_init(&net, char_mode ? AR_CHAR_CONTEXT : 0,
+                char_mode ? AR_CHAR_DIM : 0, 0) != 0) {
         printf("erro: nao consegui criar a rede\n");
         return 1;
     }
+    net.char_mode = char_mode ? 1 : 0;
     printf("ABR %s — treino da rede autorregressiva\n", ABR_VERSION);
-    printf("epocas: %d | contexto: %d | dim: %d | lr: %.2f\n",
+    printf("modo: %s | epocas: %d | contexto: %d | dim: %d | lr: %.2f\n",
+           char_mode ? "caracteres (vocabulario fixo 64)"
+                     : "palavras",
            epochs, net.context, net.dim, (double)net.lr);
     snprintf(ckpt, sizeof(ckpt), "%s.ckpt", out_path);
     ids = cont_encode_text(&net, &v, texto, &n_ids);
@@ -590,8 +666,10 @@ static int treinar_texto_mem(const char *texto, long len, int epochs,
                 printf("erro: o treino falhou\n");
                 rc = 1;
             } else {
-                printf("tokens treinados: %llu | vocabulario: %d palavra(s)\n",
-                       (unsigned long long)net.trained_tokens, (int)vocab_size(&v));
+                printf("tokens treinados: %llu | vocabulario: %d %s\n",
+                       (unsigned long long)net.trained_tokens,
+                       (int)vocab_size(&v),
+                       char_mode ? "caractere(s) (fixo)" : "palavra(s)");
                 printf("perda media (ultima epoca): %.4f\n", perda);
                 if (epochs >= CONT_CHECKPOINT_EVERY)
                     printf("checkpoint salvo em '%s'\n", ckpt);
@@ -612,7 +690,8 @@ static int treinar_texto_mem(const char *texto, long len, int epochs,
 
 /* Treina a rede autorregressiva com um arquivo de texto e salva o
  * modelo (rede + vocabulário) em arquivo. */
-static int cmd_treinar(const char *path, int epochs, const char *out_path)
+static int cmd_treinar(const char *path, int epochs, const char *out_path,
+                       int char_mode)
 {
     char *texto;
     long len = 0;
@@ -624,7 +703,7 @@ static int cmd_treinar(const char *path, int epochs, const char *out_path)
         return 1;
     }
     printf("arquivo: %s (%ld bytes)\n", path, len);
-    rc = treinar_texto_mem(texto, len, epochs, out_path);
+    rc = treinar_texto_mem(texto, len, epochs, out_path, char_mode);
     free(texto);
     return rc;
 }
@@ -632,10 +711,11 @@ static int cmd_treinar(const char *path, int epochs, const char *out_path)
 /* Treino contínuo com um texto em memória: carrega um modelo salvo
  * e continua treinando com o texto novo, sem apagar o que já
  * aprendeu. `replay` (pode ser NULL) é o texto antigo misturado a
- * cada época. Retorna 0, 1 (erro) ou 2 (texto já treinado). */
+ * cada época. `char_req` valida o modo do modelo (-1 = sem checar).
+ * Retorna 0, 1 (erro) ou 2 (texto já treinado). */
 static int continuar_texto_mem(const char *model_path, const char *texto,
                                long len, const char *replay, int epochs,
-                               const char *out_path)
+                               const char *out_path, int char_req)
 {
     Vocabulary v;
     AutoregressiveNet net;
@@ -654,9 +734,16 @@ static int continuar_texto_mem(const char *model_path, const char *texto,
         vocab_free(&v);
         return 1;
     }
+    if (erro_modo(model_path, char_req, net.char_mode)) {
+        ar_free(&net);
+        vocab_free(&v);
+        return 1;
+    }
     printf("ABR %s — treino contínuo\n", ABR_VERSION);
-    printf("modelo: %s (vocabulario: %d palavra(s), %llu epocas, %d texto(s) treinado(s))\n",
-           model_path, (int)vocab_size(&v),
+    printf("modelo: %s (modo: %s, vocabulario: %d %s, %llu epocas, %d texto(s) treinado(s))\n",
+           model_path, net.char_mode ? "caracteres" : "palavras",
+           (int)vocab_size(&v),
+           net.char_mode ? "caractere(s)" : "palavra(s)",
            (unsigned long long)net.epochs, (int)net.n_text_hashes);
     printf("texto novo: %ld bytes | epocas: %d | lr: %.2f -> %.2f (reduzida)%s\n",
            len, epochs, (double)net.lr,
@@ -672,8 +759,9 @@ static int continuar_texto_mem(const char *model_path, const char *texto,
         printf("erro: o treino contínuo falhou\n");
         rc = 1;
     } else {
-        printf("tokens treinados: %llu | vocabulario: %d palavra(s)\n",
-               (unsigned long long)net.trained_tokens, (int)vocab_size(&v));
+        printf("tokens treinados: %llu | vocabulario: %d %s\n",
+               (unsigned long long)net.trained_tokens, (int)vocab_size(&v),
+               net.char_mode ? "caractere(s)" : "palavra(s)");
         printf("perda media (ultima epoca): %.4f\n", perda);
         if (epochs >= CONT_CHECKPOINT_EVERY)
             printf("checkpoint salvo em '%s'\n", ckpt);
@@ -693,7 +781,7 @@ static int continuar_texto_mem(const char *model_path, const char *texto,
  * um texto novo, sem apagar o que já aprendeu. */
 static int cmd_continuar(const char *model_path, const char *path,
                          int epochs, const char *out_path,
-                         const char *replay_path)
+                         const char *replay_path, int char_req)
 {
     char *texto, *replay = NULL;
     long len = 0, rlen = 0;
@@ -713,16 +801,17 @@ static int cmd_continuar(const char *model_path, const char *path,
         }
     }
     printf("texto novo: %s (%ld bytes)\n", path, len);
-    rc = continuar_texto_mem(model_path, texto, len, replay, epochs, out_path);
+    rc = continuar_texto_mem(model_path, texto, len, replay, epochs, out_path, char_req);
     free(texto);
     free(replay);
     return rc;
 }
 
 /* Retomada de um treino interrompido: carrega o checkpoint e treina
- * mais épocas com o mesmo texto. */
+ * mais épocas com o mesmo texto. `char_req` valida o modo do modelo
+ * (-1 = sem checar). */
 static int cmd_retomar(const char *ckpt_path, const char *path,
-                       int epochs, const char *out_path)
+                       int epochs, const char *out_path, int char_req)
 {
     char *texto;
     long len = 0;
@@ -749,9 +838,18 @@ static int cmd_retomar(const char *ckpt_path, const char *path,
         vocab_free(&v);
         return 1;
     }
+    if (erro_modo(ckpt_path, char_req, net.char_mode)) {
+        free(texto);
+        ar_free(&net);
+        vocab_free(&v);
+        return 1;
+    }
     printf("ABR %s — retomada do treino\n", ABR_VERSION);
-    printf("checkpoint: %s (vocabulario: %d palavra(s), %llu epocas ja treinadas)\n",
-           ckpt_path, (int)vocab_size(&v), (unsigned long long)net.epochs);
+    printf("checkpoint: %s (modo: %s, vocabulario: %d %s, %llu epocas ja treinadas)\n",
+           ckpt_path, net.char_mode ? "caracteres" : "palavras",
+           (int)vocab_size(&v),
+           net.char_mode ? "caractere(s)" : "palavra(s)",
+           (unsigned long long)net.epochs);
     printf("texto: %s (%ld bytes) | mais %d epocas | lr: %.2f\n",
            path, len, epochs, (double)net.lr);
     snprintf(ckpt2, sizeof(ckpt2), "%s.ckpt", out_path);
@@ -760,8 +858,9 @@ static int cmd_retomar(const char *ckpt_path, const char *path,
         printf("erro: a retomada falhou\n");
         rc = 1;
     } else {
-        printf("tokens treinados: %llu | vocabulario: %d palavra(s)\n",
-               (unsigned long long)net.trained_tokens, (int)vocab_size(&v));
+        printf("tokens treinados: %llu | vocabulario: %d %s\n",
+               (unsigned long long)net.trained_tokens, (int)vocab_size(&v),
+               net.char_mode ? "caractere(s)" : "palavra(s)");
         printf("perda media (ultima epoca): %.4f\n", perda);
         if (ar_save(&net, &v, out_path) != 0) {
             printf("erro: nao consegui salvar o modelo em '%s'\n", out_path);
@@ -842,9 +941,12 @@ static int cmd_info(const char *model_path)
     }
     printf("ABR %s — info do modelo\n", ABR_VERSION);
     printf("arquivo: %s\n", model_path);
+    printf("modo: %s\n", net.char_mode ? "caracteres (vocabulario fixo de 64)"
+                                       : "palavras");
     printf("contexto: %d | dimensão: %d | lr: %.2f\n",
            net.context, net.dim, (double)net.lr);
-    printf("vocabulario: %d palavra(s)\n", (int)vocab_size(&v));
+    printf("vocabulario: %d %s\n", (int)vocab_size(&v),
+           net.char_mode ? "caractere(s) (fixo)" : "palavra(s)");
     printf("epocas treinadas: %llu | tokens treinados: %llu\n",
            (unsigned long long)net.epochs,
            (unsigned long long)net.trained_tokens);
@@ -881,17 +983,98 @@ static void print_passos(const GenStep *steps, size_t n)
     }
 }
 
+/* Imprime uma palavra formada no modo caracteres: a palavra, a
+ * probabilidade média dos caracteres dela e as candidatas do
+ * último passo (os caracteres concorrentes). Com o mesmo ritmo de
+ * 60 ms por palavra do modo palavra. */
+static void print_uma_palavra_char(const char *palavra, double prob_media,
+                                   int idx, const GenStep *ultimo)
+{
+    int k;
+    printf("  %s│%s %d. '%s' (%.2f)", UI_DIM, UI_RESET, idx, palavra,
+           prob_media);
+    if (ultimo) {
+        for (k = 1; k < ultimo->n_cand; k++)
+            printf(" %s· %s %.2f%s", UI_DIM, ultimo->cand_word[k],
+                   ultimo->cand_prob[k], UI_RESET);
+    }
+    printf("\n");
+    if (UI_TTY) {
+        struct timespec ts;
+        fflush(stdout);
+        ts.tv_sec = 0;
+        ts.tv_nsec = 60000000L; /* 60 ms por palavra */
+        nanosleep(&ts, NULL);
+    }
+}
+
+/* Imprime os passos de uma geração no modo caracteres: os
+ * caracteres escolhidos se acumulam em palavras — uma linha por
+ * palavra, não um caractere por linha solta. Espaço e quebra de
+ * linha fecham a palavra; pontuação cola na palavra e fecha
+ * também ("oi," é uma palavra). */
+static void print_passos_char(const GenStep *steps, size_t n)
+{
+    char palavra[512];
+    size_t plen = 0;
+    double soma = 0.0;
+    size_t nch = 0;
+    size_t i;
+    int idx = 0;
+    palavra[0] = '\0';
+    for (i = 0; i < n; i++) {
+        const char *ch = steps[i].chosen;
+        if (strcmp(ch, " ") == 0 || strcmp(ch, "\n") == 0) {
+            if (plen > 0) {
+                print_uma_palavra_char(palavra, soma / (double)nch,
+                                       ++idx, &steps[i - 1]);
+                plen = 0;
+                palavra[0] = '\0';
+                soma = 0.0;
+                nch = 0;
+            }
+            continue;
+        }
+        if (plen + strlen(ch) < sizeof(palavra)) {
+            strcat(palavra, ch);
+            plen += strlen(ch);
+        }
+        soma += (double)steps[i].prob_chosen;
+        nch++;
+        if (tokenizer_is_punct(ch)) {
+            print_uma_palavra_char(palavra, soma / (double)nch,
+                                   ++idx, &steps[i]);
+            plen = 0;
+            palavra[0] = '\0';
+            soma = 0.0;
+            nch = 0;
+        }
+    }
+    if (plen > 0)
+        print_uma_palavra_char(palavra, soma / (double)nch,
+                               ++idx, &steps[n - 1]);
+}
+
 /* Gera texto a partir de um prompt, com um modelo salvo. Com
  * `verbose`, mostra as 3 candidatas de cada palavra gerada. */
 static int cmd_gerar(const char *prompt, int n_tokens,
-                     const char *model_path, int verbose)
+                     const char *model_path, int verbose, int char_req,
+                     int usar_cerebro)
 {
     Vocabulary v;
     AutoregressiveNet net;
     int *prompt_ids, *out_ids;
     char *texto;
     size_t cap;
-    int n_prompt, n_gerados, i, rc = 0;
+    int n_prompt, n_gerados = -1, i, rc = 0;
+    /* --cerebro: o modelo mora no núcleo (só modo caracteres). O
+     * núcleo é semeado aqui, o modelo é importado e a geração
+     * nasce dele; a tabela só é lida na importação. */
+    Nucleo5 n5_cerebro;
+    CerebroGen cg;
+    int tem_cerebro = 0;
+    GenStep passos_cerebro[GEN_MAX_STEPS];
+    size_t n_passos_cerebro = 0;
 
     if (ar_init(&net, 0, 0, 0) != 0 || vocab_init(&v, 0) != 0) {
         printf("erro: nao consegui criar a rede\n");
@@ -900,6 +1083,11 @@ static int cmd_gerar(const char *prompt, int n_tokens,
     if (ar_load(&net, &v, model_path) != 0) {
         printf("erro: nao consegui carregar o modelo '%s' (treine primeiro: abr treinar <arquivo>)\n",
                model_path);
+        ar_free(&net);
+        vocab_free(&v);
+        return 1;
+    }
+    if (erro_modo(model_path, char_req, net.char_mode)) {
         ar_free(&net);
         vocab_free(&v);
         return 1;
@@ -916,17 +1104,50 @@ static int cmd_gerar(const char *prompt, int n_tokens,
         vocab_free(&v);
         return 1;
     }
-    n_prompt = tokenizer_encode(&v, prompt, prompt_ids, cap);
+    n_prompt = net.char_mode
+                   ? tokenizer_encode_char(prompt, prompt_ids, cap)
+                   : tokenizer_encode(&v, prompt, prompt_ids, cap);
+    /* --cerebro: importa o modelo para dentro do núcleo e gera
+     * por ele, antes de qualquer impressão (a tabela não é
+     * consultada na geração). */
+    if (usar_cerebro && n_prompt > 0) {
+        if (!net.char_mode) {
+            printf("erro: --cerebro só vale com modelo de caracteres (rode com --char)\n");
+            rc = 1;
+        } else {
+            n5_init(&n5_cerebro);
+            if (n5_semear(&n5_cerebro, LIFE_DEFAULT_NEURONS) != 0 ||
+                cg_importar(&cg, &n5_cerebro, &net, &v, 0.0, cerebro_modo_temporal()) != 0) {
+                printf("erro: nao consegui importar o modelo para o cérebro\n");
+                rc = 1;
+            } else {
+                tem_cerebro = 1;
+                n_gerados = cg_gerar(&cg, prompt_ids, (size_t)n_prompt,
+                                     n_tokens, out_ids,
+                                     passos_cerebro, GEN_MAX_STEPS,
+                                     &n_passos_cerebro);
+            }
+        }
+    }
     if (n_prompt <= 0) {
         printf("erro: nao consegui codificar o prompt\n");
         rc = 1;
+    } else if (rc != 0) {
+        /* --cerebro falhou: o erro já foi impresso acima. */
     } else if (verbose) {
         GenStep steps[GEN_MAX_STEPS];
         size_t n_steps = 0;
-        n_gerados = gen_generate_top3(&net, &v, prompt_ids,
-                                      (size_t)n_prompt, n_tokens,
-                                      out_ids, steps, GEN_MAX_STEPS,
-                                      &n_steps);
+        if (tem_cerebro) {
+            /* Já gerado no cérebro: os passos são os do núcleo. */
+            n_steps = n_passos_cerebro;
+            memcpy(steps, passos_cerebro,
+                   n_steps * sizeof(GenStep));
+        } else {
+            n_gerados = gen_generate_top3(&net, &v, prompt_ids,
+                                          (size_t)n_prompt, n_tokens,
+                                          out_ids, steps, GEN_MAX_STEPS,
+                                          &n_steps);
+        }
         if (n_gerados < 0) {
             printf("erro: a geracao falhou\n");
             rc = 1;
@@ -945,16 +1166,28 @@ static int cmd_gerar(const char *prompt, int n_tokens,
                 if (!texto) {
                     printf("erro: sem memoria para decodificar\n");
                     rc = 1;
-                } else if (tokenizer_decode(&v, todos, (size_t)total,
-                                            texto,
-                                            (size_t)total * 300 + 1) != 0) {
+                } else if ((net.char_mode
+                                ? tokenizer_decode_char(&v, todos,
+                                                        (size_t)total, texto,
+                                                        (size_t)total * 300 + 1)
+                                : tokenizer_decode(&v, todos, (size_t)total,
+                                                   texto,
+                                                   (size_t)total * 300 + 1)) != 0) {
                     printf("erro: nao consegui decodificar a saida\n");
                     free(texto);
                     rc = 1;
                 } else {
                     printf("ABR %s — geracao verbosa (modelo: %s, %d token(s) gerado(s))\n",
                            ABR_VERSION, model_path, n_gerados);
-                    print_passos(steps, n_steps);
+                    if (net.char_mode)
+                        print_passos_char(steps, n_steps);
+                    else
+                        print_passos(steps, n_steps);
+                    if (tem_cerebro)
+                        printf("geração no cérebro: %llu passo(s), %llu disparo(s), maior potencial %d, menor %d, %zu saturada(s)\n",
+                               (unsigned long long)cg.passos,
+                               (unsigned long long)cg.disparos,
+                               cg.maior_v, cg.menor_v, cg.n_saturados);
                     printf("%s\n", texto);
                     free(texto);
                 }
@@ -962,8 +1195,9 @@ static int cmd_gerar(const char *prompt, int n_tokens,
             }
         }
     } else {
-        n_gerados = ar_generate(&net, &v, prompt_ids, (size_t)n_prompt,
-                                n_tokens, out_ids);
+        if (!tem_cerebro)
+            n_gerados = ar_generate(&net, &v, prompt_ids, (size_t)n_prompt,
+                                    n_tokens, out_ids);
         if (n_gerados < 0) {
             printf("erro: a geracao falhou\n");
             rc = 1;
@@ -983,8 +1217,13 @@ static int cmd_gerar(const char *prompt, int n_tokens,
                 if (!texto) {
                     printf("erro: sem memoria para decodificar\n");
                     rc = 1;
-                } else if (tokenizer_decode(&v, todos, (size_t)total, texto,
-                                            (size_t)total * 300 + 1) != 0) {
+                } else if ((net.char_mode
+                                ? tokenizer_decode_char(&v, todos,
+                                                        (size_t)total, texto,
+                                                        (size_t)total * 300 + 1)
+                                : tokenizer_decode(&v, todos, (size_t)total,
+                                                   texto,
+                                                   (size_t)total * 300 + 1)) != 0) {
                     printf("erro: nao consegui decodificar a saida\n");
                     free(texto);
                     rc = 1;
@@ -1000,6 +1239,8 @@ static int cmd_gerar(const char *prompt, int n_tokens,
     }
     free(prompt_ids);
     free(out_ids);
+    if (tem_cerebro)
+        n5_free(&n5_cerebro);
     ar_free(&net);
     vocab_free(&v);
     return rc;
@@ -1194,10 +1435,10 @@ static int cmd_ensinar(const char *base_path, const char *model_path,
         fclose(f);
         printf("modelo '%s' existe: treino contínuo (sem replay).\n", model_path);
         rc = continuar_texto_mem(model_path, texto, (long)strlen(texto),
-                                 NULL, epochs, model_path);
+                                 NULL, epochs, model_path, -1);
     } else {
         printf("modelo '%s' nao existe: treino inicial.\n", model_path);
-        rc = treinar_texto_mem(texto, (long)strlen(texto), epochs, model_path);
+        rc = treinar_texto_mem(texto, (long)strlen(texto), epochs, model_path, 0);
     }
     free(texto);
     kb_free(&kb);
@@ -1433,7 +1674,8 @@ static int eh_pergunta_simples(const char *linha)
 }
 
 static int cmd_conversar(const char *mem_path, const char *kb_path,
-                         const char *model_path)
+                         const char *model_path, int char_req,
+                         int usar_cerebro)
 {
     Memory m;
     KnowledgeBase kb;
@@ -1446,6 +1688,9 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
     int tem_nucleo = 0;
     Nucleo5 nucleo5;
     int tem_nucleo5 = 0;
+    /* --cerebro: o modelo mora no núcleo (só modo caracteres). */
+    CerebroGen cg;
+    int tem_cerebro = 0;
     char linha[2048];
     char ensino_alvo[128];
     int has_net = 0;
@@ -1493,16 +1738,36 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
             if (!ok)
                 vocab_free(&v);
         }
+        if (ok && erro_modo(model_path, char_req, net.char_mode)) {
+            ar_free(&net);
+            vocab_free(&v);
+            mem_free(&m);
+            kb_free(&kb);
+            return 1;
+        }
         if (ok) {
             has_net = 1;
-            printf("modelo de conversa: '%s' (vocabulário: %d palavra(s)).\n",
-                   model_path, (int)vocab_size(&v));
+            printf("modelo de conversa: '%s' (vocabulário: %d %s).\n",
+                   model_path, (int)vocab_size(&v),
+                   net.char_mode ? "caractere(s) (fixo)" : "palavra(s)");
         } else {
             printf("aviso: nao consegui carregar o modelo '%s' — respostas só com fatos.\n",
                    model_path);
         }
     } else {
         printf("sem modelo de conversa — respostas só com fatos (treine um: abr treinar data/conversa-treino.txt 100 conversa.bin).\n");
+    }
+    /* --cerebro precisa de um modelo de caracteres carregado: sem
+     * ele não há o que importar para o núcleo. */
+    if (usar_cerebro && (!has_net || !net.char_mode)) {
+        printf("erro: --cerebro precisa de um modelo de caracteres carregado (rode com --char e um modelo char)\n");
+        if (has_net) {
+            ar_free(&net);
+            vocab_free(&v);
+        }
+        mem_free(&m);
+        kb_free(&kb);
+        return 1;
     }
     if (cog_init(&eng, &kb, &m,
                  has_net ? &net : NULL,
@@ -1570,6 +1835,33 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
             }
         }
     }
+    /* --cerebro: importa o modelo de caracteres para dentro do
+     * núcleo compacto (o modelo vira sinapses na Ativação) e liga
+     * o gerador ao motor: a partir daqui a geração nasce da
+     * ativação, não da tabela. O núcleo restaurado já traz os
+     * pesos de uma sessão anterior (eles persistem em nucleo.bin)
+     * — a importação reescreve os mesmos pesos (idempotente) e
+     * garante que o cérebro está sincronizado com a tabela. */
+    if (usar_cerebro) {
+        if (!tem_nucleo5 ||
+            cg_importar(&cg, &nucleo5, &net, &v, 0.0, cerebro_modo_temporal()) != 0) {
+            printf("erro: nao consegui importar o modelo para o cérebro\n");
+            if (tem_nucleo)
+                brain_free(&nucleo);
+            if (tem_nucleo5)
+                n5_free(&nucleo5);
+            ar_free(&net);
+            vocab_free(&v);
+            mem_free(&m);
+            kb_free(&kb);
+            return 1;
+        }
+        cog_usar_cerebro(&eng, &cg);
+        tem_cerebro = 1;
+        printf("cérebro: modelo de caracteres importado para o núcleo (64 caracteres, %d sinapses, modo %s) — a geração nasce da ativação.\n",
+               (2 * 64 * net.context + 2) * 32,
+               cerebro_modo_temporal() ? "temporal" : "uniforme");
+    }
     mem_set_context(&m, "conversa com o usuário");
     auto_init(&ap);
     ensino_alvo[0] = '\0';
@@ -1578,8 +1870,13 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
     printf("%s│%s  %sABR%s · Assistente Bioinspirado Reativo %s(v%s)%s\n",
            UI_DIM, UI_RESET, UI_ABR, UI_RESET, UI_DIM, ABR_VERSION, UI_RESET);
     if (has_net)
-        printf("%s│%s  %s%d palavras · modelo %s%s\n", UI_DIM, UI_RESET,
-               UI_DIM, (int)vocab_size(&v), model_path, UI_RESET);
+        printf("%s│%s  %s%d %s · modelo %s%s\n", UI_DIM, UI_RESET,
+               UI_DIM, (int)vocab_size(&v),
+               net.char_mode ? "caracteres (fixo)" : "palavras",
+               model_path, UI_RESET);
+    if (tem_cerebro)
+        printf("%s│%s  %sgeração no cérebro (modelo dentro do núcleo)%s\n",
+               UI_DIM, UI_RESET, UI_DIM, UI_RESET);
     printf("%s╰───────────────────────────────────────────────%s\n", UI_DIM, UI_RESET);
     printf("%scomandos: /memoria /consolidar /episodios /associar A B /sair%s\n\n",
            UI_DIM, UI_RESET);
@@ -1726,9 +2023,26 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
                        (int)r.n_reforcadas, UI_RESET);
             }
             if (r.n_steps > 0) {
-                printf("  %s├ gerando palavra por palavra%s\n", UI_DIM,
+                printf("  %s├ gerando %s%s\n", UI_DIM,
+                       (has_net && net.char_mode) ? "letra por letra"
+                                                  : "palavra por palavra",
                        UI_RESET);
-                print_passos(r.steps, r.n_steps);
+                if (has_net && net.char_mode)
+                    print_passos_char(r.steps, r.n_steps);
+                else
+                    print_passos(r.steps, r.n_steps);
+            }
+            /* A geração no cérebro aparece no raciocínio como o
+             * mecanismo principal (não como reforço): quantos
+             * passos a fileira rodou e quais potenciais foram
+             * lidos. */
+            if (r.usou_cerebro) {
+                printf("  %s├ geração no cérebro: %llu passo(s), %llu disparo(s), maior potencial %d, menor %d, %zu saturada(s)%s\n",
+                       UI_DIM,
+                       (unsigned long long)r.n_passos_cerebro,
+                       (unsigned long long)r.n_disparos_cerebro,
+                       r.cerebro_maior_v, r.cerebro_menor_v,
+                       r.cerebro_saturados, UI_RESET);
             }
             printf("  %s└%s\n", UI_DIM, UI_RESET);
             printf("%sABR ›%s %s\n", UI_ABR, UI_RESET, sim.answer);
@@ -1748,6 +2062,12 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
         auto_troca(&ap, has_net ? &net : NULL, has_net ? &v : NULL,
                    "data/conversas.txt",
                    has_net ? model_path : NULL, linha, sim.answer);
+        /* Treino autônomo mudou a tabela: o cérebro é um snapshot
+         * dos pesos — reimporta para a próxima fala nascer dos
+         * pesos novos, não dos velhos (a importação é idempotente;
+         * quando nada mudou, reescreve os mesmos pesos). */
+        if (tem_cerebro)
+            cg_importar(&cg, &nucleo5, &net, &v, 0.0, cerebro_modo_temporal());
         printf("\n");
     }
 
@@ -2150,6 +2470,26 @@ int main(int argc, char **argv)
         printf("ABR %s\n", ABR_VERSION);
         return 0;
     }
+    /* --char / --caracteres: modo caracteres. Só vale para treinar
+     * (cria o modelo), continuar, retomar, gerar e conversar (nos
+     * quatro últimos, só valida o modo do arquivo). */
+    int char_req = -1;
+    if (strcmp(argv[1], "treinar") == 0 ||
+        strcmp(argv[1], "continuar") == 0 ||
+        strcmp(argv[1], "retomar") == 0 ||
+        strcmp(argv[1], "gerar") == 0 ||
+        strcmp(argv[1], "conversar") == 0) {
+        if (extrair_flag_char(&argc, argv))
+            char_req = 1;
+    }
+    /* --cerebro: geração no cérebro. Só vale para gerar e
+     * conversar, junto com --char. */
+    int cerebro_req = 0;
+    if (strcmp(argv[1], "gerar") == 0 ||
+        strcmp(argv[1], "conversar") == 0) {
+        if (extrair_flag_cerebro(&argc, argv))
+            cerebro_req = 1;
+    }
     if (strcmp(argv[1], "demo") == 0)
         return demo();
     if (strcmp(argv[1], "demo-vivo") == 0)
@@ -2181,7 +2521,7 @@ int main(int argc, char **argv)
             epochs = 1;
         if (epochs > 10000)
             epochs = 10000;
-        return cmd_treinar(argv[2], epochs, out);
+        return cmd_treinar(argv[2], epochs, out, char_req == 1 ? 1 : 0);
     }
     if (strcmp(argv[1], "continuar") == 0) {
         int epochs = 50;
@@ -2203,7 +2543,7 @@ int main(int argc, char **argv)
             epochs = 1;
         if (epochs > 10000)
             epochs = 10000;
-        return cmd_continuar(argv[2], argv[3], epochs, out, replay);
+        return cmd_continuar(argv[2], argv[3], epochs, out, replay, char_req);
     }
     if (strcmp(argv[1], "retomar") == 0) {
         int epochs = 50;
@@ -2222,7 +2562,7 @@ int main(int argc, char **argv)
             epochs = 1;
         if (epochs > 10000)
             epochs = 10000;
-        return cmd_retomar(argv[2], argv[3], epochs, out);
+        return cmd_retomar(argv[2], argv[3], epochs, out, char_req);
     }
     if (strcmp(argv[1], "info") == 0) {
         if (argc < 3) {
@@ -2251,7 +2591,8 @@ int main(int argc, char **argv)
             n_tokens = 1;
         if (n_tokens > 500)
             n_tokens = 500;
-        return cmd_gerar(argv[2], n_tokens, model, verbose);
+        return cmd_gerar(argv[2], n_tokens, model, verbose, char_req,
+                         cerebro_req);
     }
     if (strcmp(argv[1], "aprender") == 0) {
         const char *base = "conceitos.txt";
@@ -2318,7 +2659,7 @@ int main(int argc, char **argv)
             kb = argv[3];
         if (argc >= 5)
             model = argv[4];
-        return cmd_conversar(mem, kb, model);
+        return cmd_conversar(mem, kb, model, char_req, cerebro_req);
     }
     if (strcmp(argv[1], "memoria") == 0) {
         const char *mem = "memoria.txt";

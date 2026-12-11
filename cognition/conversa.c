@@ -6,9 +6,33 @@
 #include <stdlib.h>
 #include <string.h>
 #include "conversa.h"
+#include "core/cerebro_geracao.h"
 #include "core/nucleo5.h"
 #include "language/giria.h"
 #include "language/tokenizer.h"
+
+/* Codifica o prompt no modo do modelo: palavras (gen_encode_prompt)
+ * ou caracteres (tokenizer_encode_char, quando o vocabulário é o
+ * fixo de 64 do modo caracteres — vocab_is_fixed). O resto do chat
+ * (reforço de conhecimento, reconstrução, avaliação) trabalha com
+ * ids e não distingue os modos. */
+static int codificar_prompt_modo(const Vocabulary *v, const char *texto,
+                                 int *out_ids, size_t max_ids)
+{
+    if (vocab_is_fixed(v))
+        return tokenizer_encode_char(texto, out_ids, max_ids);
+    return gen_encode_prompt(v, texto, out_ids, max_ids);
+}
+
+/* Decodifica a resposta no modo do modelo: palavras (com espaços)
+ * ou caracteres (só concatenação — o espaço já é um token). */
+static int decodificar_resposta_modo(const Vocabulary *v, const int *ids,
+                                     size_t n_ids, char *out, size_t out_size)
+{
+    if (vocab_is_fixed(v))
+        return tokenizer_decode_char(v, ids, n_ids, out, out_size);
+    return tokenizer_decode(v, ids, n_ids, out, out_size);
+}
 
 /* ---------------- expansão e fim de frase ---------------- */
 
@@ -116,7 +140,7 @@ static int montar_prompt(const Vocabulary *v, const char *fala,
     char texto[4096];
     if (preparar_fala(fala, texto, sizeof(texto)) != 0)
         return 0;
-    return gen_encode_prompt(v, texto, out_ids, max_ids);
+    return codificar_prompt_modo(v, texto, out_ids, max_ids);
 }
 
 /* ---------------- contexto da conversa ---------------- */
@@ -253,9 +277,9 @@ static int montar_prompt_contexto(const Vocabulary *v, const Memory *mem,
         ultimo_contexto(mem, ctx, sizeof(ctx))) {
         char combinado[4352];
         snprintf(combinado, sizeof(combinado), "%s %s", ctx, pronta);
-        return gen_encode_prompt(v, combinado, out_ids, max_ids);
+        return codificar_prompt_modo(v, combinado, out_ids, max_ids);
     }
-    return gen_encode_prompt(v, pronta, out_ids, max_ids);
+    return codificar_prompt_modo(v, pronta, out_ids, max_ids);
 }
 
 /* Copia `src` para `dst` (até max-1 bytes) tirando os espaços do
@@ -346,7 +370,7 @@ static size_t juntar_ids_texto(const Vocabulary *v, const char *texto,
     int n, i;
     if (!v || !texto || !ids)
         return n_ids;
-    n = gen_encode_prompt(v, texto, tmp, 512);
+    n = codificar_prompt_modo(v, texto, tmp, 512);
     if (n <= 0)
         return n_ids;
     for (i = 0; i < n; i++) {
@@ -835,7 +859,43 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
          * — não um motivo para o "não sei" pronto. `offset` é o
          * primeiro token aproveitado. */
         size_t offset = 0;
-        {
+        if (eng->cerebro && eng->net && eng->net->char_mode) {
+            /* GERAÇÃO NO CÉREBRO (o modelo mora no núcleo): a
+             * resposta nasce da ativação dos neurônios, não da
+             * tabela. O reforço de conhecimento não se aplica
+             * aqui (os pesos são as sinapses) — as palavras
+             * reconstruídas já apareceram no raciocínio. Se o
+             * cérebro não gerar nada com conteúdo, cai no "não
+             * sei" honesto, SEM consultar a tabela (não há
+             * retentativa de tabela aqui). */
+            size_t n_steps_cg = 0;
+            out->usou_cerebro = 1;
+            out->usou_conhecimento = 0;
+            out->conhecimento[0] = '\0';
+            out->n_reforcadas = 0;
+            n_gerados = cg_gerar(eng->cerebro, prompt_ids,
+                                 (size_t)n_prompt, CHAT_MAX_TOKENS,
+                                 out_ids, steps, CHAT_MAX_STEPS,
+                                 &n_steps_cg);
+            n_steps = n_steps_cg;
+            out->n_passos_cerebro = eng->cerebro->passos;
+            out->n_disparos_cerebro = eng->cerebro->disparos;
+            out->cerebro_maior_v = eng->cerebro->maior_v;
+            out->cerebro_menor_v = eng->cerebro->menor_v;
+            out->cerebro_saturados = eng->cerebro->n_saturados;
+            n_cortados = (n_gerados > 0)
+                             ? gen_cut_sentence_skip(eng->vocab, out_ids,
+                                                    (size_t)n_gerados,
+                                                    &offset)
+                             : 0;
+            if (n_gerados <= 0 || n_cortados == 0 ||
+                !gen_tem_conteudo(eng->vocab, out_ids + offset,
+                                  n_cortados)) {
+                snprintf(out->answer, sizeof(out->answer), "%s",
+                         CHAT_FALLBACK);
+                goto fim;
+            }
+        } else {
             int boost_ids[GEN_KNOWLEDGE_MAX_WORDS];
             size_t n_boost, n_reforcadas = 0;
             char nomes[256];
@@ -875,7 +935,16 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                                                     (size_t)n_gerados,
                                                     &offset)
                              : 0;
-            if (n_gerados <= 0 || n_cortados == 0) {
+            /* Geração vazia também cai aqui: quando o corte só tem
+             * pontuação ("?" sozinho, caso real do 2º "oi" no
+             * modelo dim 96 — confiança 1.00, nota 0.60,
+             * "rejeitada: vazia"), não há o que dizer. Sem este
+             * teste, a hipótese "?" ia para a avaliação, era
+             * rejeitada como vazia e virava o "não sei" pronto —
+             * mesmo com o modelo sabendo responder. */
+            if (n_gerados <= 0 || n_cortados == 0 ||
+                !gen_tem_conteudo(eng->vocab, out_ids + offset,
+                                  n_cortados)) {
                 /* Segunda tentativa: a geração gulosa caiu num beco
                  * sem saída e nem o descarte do marcador salvou.
                  * Em vez do "não sei" pronto, o modelo tenta de novo
@@ -883,8 +952,13 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                  * candidatas é determinístico: a semente é o hash do
                  * prompt, então a mesma fala sempre tenta o mesmo
                  * desvio). O reforço de conhecimento vale também
-                 * aqui. Só se a segunda tentativa também não
-                 * render nada é que vale o fallback. */
+                 * aqui. A retentativa usa a variante que exige
+                 * conteúdo no primeiro token: temperatura sozinha
+                 * não escapa quando o modelo saturou numa pontuação
+                 * ("?" com prob 1.00 depois do treino autônomo de
+                 * "??" — o sorteio devolveria o mesmo "?"). Só se a
+                 * segunda tentativa também não render nada é que
+                 * vale o fallback. É UMA retentativa, sem loop. */
                 unsigned int semente = 2166136261u;
                 int j;
                 n_steps = 0;
@@ -894,7 +968,7 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                     semente ^= (unsigned int)(prompt_ids[j] + 0x9e3779b9u);
                     semente *= 16777619u;
                 }
-                n_gerados = gen_generate_top3_temp_knowledge(
+                n_gerados = gen_generate_top3_temp_knowledge_retry(
                                 eng->net, eng->vocab,
                                 prompt_ids,
                                 (size_t)n_prompt,
@@ -908,7 +982,9 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                                                         (size_t)n_gerados,
                                                         &offset)
                                  : 0;
-                if (n_gerados <= 0 || n_cortados == 0) {
+                if (n_gerados <= 0 || n_cortados == 0 ||
+                    !gen_tem_conteudo(eng->vocab, out_ids + offset,
+                                      n_cortados)) {
                     snprintf(out->answer, sizeof(out->answer), "%s",
                              CHAT_FALLBACK);
                     goto fim;
@@ -948,9 +1024,9 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
         }
         {
             char texto[CHAT_ANSWER_MAX];
-            if (tokenizer_decode(eng->vocab, out_ids + offset,
-                                 n_cortados,
-                                 texto, sizeof(texto)) != 0) {
+            if (decodificar_resposta_modo(eng->vocab, out_ids + offset,
+                                          n_cortados,
+                                          texto, sizeof(texto)) != 0) {
                 snprintf(out->answer, sizeof(out->answer), "%s",
                          CHAT_FALLBACK);
                 out->n_steps = 0;

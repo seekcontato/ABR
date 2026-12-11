@@ -61,6 +61,21 @@ typedef struct {
 int gen_encode_prompt(const Vocabulary *v, const char *text,
                       int *out_ids, size_t max_ids);
 
+/* Igual a `gen_encode_prompt`, para o modo caracteres: codifica o
+ * prompt letra por letra com o alfabeto fixo (tokenizer_encode_char).
+ * Caractere fora do alfabeto é descartado. Retorna quantos ids
+ * escreveu ou -1 em erro. */
+int gen_encode_prompt_char(const Vocabulary *v, const char *text,
+                           int *out_ids, size_t max_ids);
+
+/* 1 se há ao menos um token de conteúdo entre os ids: um token cuja
+ * palavra tem letra ou dígito (não só pontuação, espaço ou quebra
+ * de linha). Vale nos dois modos — em palavra, "?" sozinho é vazio;
+ * em caracteres, só sinais e espaços também é vazio. É o teste que
+ * decide se a hipótese gerada vale alguma coisa (ver o conserto da
+ * geração vazia em cognition/conversa.c). */
+int gen_tem_conteudo(const Vocabulary *v, const int *ids, size_t n_ids);
+
 /* Geração gulosa com as candidatas de cada passo: igual a
  * `ar_generate` (para em <fim>, sem <bos> como alvo), mas preenche
  * `steps` (até max_steps) e `out_n_steps`. Retorna o número de
@@ -105,6 +120,23 @@ int gen_generate_top3_knowledge(const AutoregressiveNet *net,
  * `gen_generate_top3_temp`): a segunda tentativa do chat com
  * reforço de conhecimento. */
 int gen_generate_top3_temp_knowledge(const AutoregressiveNet *net,
+                                     const Vocabulary *v,
+                                     const int *prompt_ids, size_t n_prompt,
+                                     int max_tokens, int *out_ids,
+                                     GenStep *steps, size_t max_steps,
+                                     size_t *out_n_steps, float temp,
+                                     unsigned int seed,
+                                     const int *boost_ids, size_t n_boost,
+                                     size_t *out_n_boosted);
+
+/* Retentativa do chat: igual a `gen_generate_top3_temp_knowledge`,
+ * mas o primeiro token tem que ter conteúdo (letra ou dígito):
+ * pontuação pura e <fim> são zerados no primeiro passo. Sem isto,
+ * quando o modelo saturou numa pontuação ("?" com prob 1.00 depois
+ * do treino autônomo de "??"), nenhuma temperatura escapa pelo
+ * sorteio entre os top-3 — a retentativa devolveria o mesmo "?"
+ * vazio. */
+int gen_generate_top3_temp_knowledge_retry(const AutoregressiveNet *net,
                                      const Vocabulary *v,
                                      const int *prompt_ids, size_t n_prompt,
                                      int max_tokens, int *out_ids,

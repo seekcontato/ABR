@@ -244,7 +244,9 @@ int ment_model_phrase(const AutoregressiveNet *net, Vocabulary *vocab,
     out_ids = (int *)malloc(MENT_PHRASE_TOKENS * sizeof(int));
     if (!prompt_ids || !out_ids)
         goto fim;
-    n_prompt = gen_encode_prompt(vocab, contexto, prompt_ids, cap);
+    n_prompt = vocab_is_fixed(vocab)
+                   ? tokenizer_encode_char(contexto, prompt_ids, cap)
+                   : gen_encode_prompt(vocab, contexto, prompt_ids, cap);
     if (n_prompt <= 0)
         goto fim;
     n_gerados = gen_generate_top3(net, vocab, prompt_ids,
@@ -261,8 +263,11 @@ int ment_model_phrase(const AutoregressiveNet *net, Vocabulary *vocab,
                                       (size_t)n_gerados, &offset);
         if (n_cut == 0)
             goto fim;
-        if (tokenizer_decode(vocab, out_ids + offset, n_cut, out,
-                             out_size) != 0)
+        if ((vocab_is_fixed(vocab)
+                 ? tokenizer_decode_char(vocab, out_ids + offset, n_cut,
+                                         out, out_size)
+                 : tokenizer_decode(vocab, out_ids + offset, n_cut, out,
+                                    out_size)) != 0)
             goto fim;
         if (n_steps > offset + n_cut)
             n_steps = offset + n_cut;

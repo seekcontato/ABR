@@ -10,6 +10,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "core/brain.h"
+#include "core/cerebro_geracao.h"
 #include "core/life.h"
 #include "core/reconstrucao.h"
 #include "core/nucleo5.h"
@@ -64,8 +65,12 @@ static const char *tmp_teste_arquivos[] = {
     "abr_teste_conversas.txt",
     "abr_teste_modelo.bin",
     "abr_teste_modelo.bin.tmp",
+    "abr_teste_char.bin",
     "abr_teste_nucleo.bin",
     "abr_teste_nucleo_trunc.bin",
+    "abr_teste_cerebro.bin",
+    "abr_teste_posw.bin",
+    "abr_teste_v3.bin",
     NULL
 };
 
@@ -1019,6 +1024,7 @@ static void teste_autoregressivo(void)
     ar_init(&net3, 0, 0, 0);
     vocab_init(&v3, 0);
     CHECA(ar_load(&net3, &v3, tmp) == 0);
+    CHECA(net3.char_mode == 0);  /* modelo de palavras, formato atual */
     CHECA(vocab_size(&v3) == vocab_size(&v));
     CHECA(vocab_word(&v3, 2) && strcmp(vocab_word(&v3, 2), "a") == 0);
     CHECA(net3.context == net.context);
@@ -1064,6 +1070,218 @@ static void teste_autoregressivo(void)
     vocab_free(&v2);
     vocab_free(&v3);
     vocab_free(&v4);
+}
+
+/* ---------------- Modo caracteres ---------------- */
+
+/* Conta os caracteres UTF-8 de uma string (não os bytes). */
+static size_t conta_chars_utf8(const char *s)
+{
+    size_t n = 0, i = 0;
+    while (s[i]) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x80)
+            i += 1;
+        else if (c >= 0xC0 && c < 0xE0)
+            i += 2;
+        else if (c >= 0xE0 && c < 0xF0)
+            i += 3;
+        else if (c >= 0xF0 && c < 0xF8)
+            i += 4;
+        else
+            i += 1;
+        n++;
+    }
+    return n;
+}
+
+static void teste_modo_caracteres(void)
+{
+    Vocabulary v;
+    int ids[256];
+    char out[512];
+    int n, i;
+
+    /* O alfabeto tem 62 caracteres, nesta ordem. */
+    CHECA(conta_chars_utf8(TOKENIZER_CHAR_ALPHABET) == 62);
+    CHECA(TOKENIZER_CHAR_N == 62);
+    CHECA(TOKENIZER_CHAR_VOCAB == 64);
+    CHECA(tokenizer_char_index(" ") == 0);
+    CHECA(tokenizer_char_index("\n") == 1);
+    CHECA(tokenizer_char_index(".") == 2);
+    CHECA(tokenizer_char_index("k") == 33);
+    CHECA(tokenizer_char_index("ç") == 61);
+    CHECA(tokenizer_char_index("%") == -1);
+    CHECA(tokenizer_char_index("@") == -1);
+    CHECA(tokenizer_char_index("") == -1);
+    CHECA(tokenizer_char_at(0) && strcmp(tokenizer_char_at(0), " ") == 0);
+    CHECA(tokenizer_char_at(61) && strcmp(tokenizer_char_at(61), "ç") == 0);
+    CHECA(tokenizer_char_at(62) == NULL);
+    CHECA(tokenizer_char_at(-1) == NULL);
+
+    /* Codificar o alfabeto inteiro dá os 62 ids em ordem (2..63). */
+    n = tokenizer_encode_char(TOKENIZER_CHAR_ALPHABET, ids, 256);
+    CHECA(n == 62);
+    for (i = 0; i < 62; i++)
+        CHECA(ids[i] == 2 + i);
+
+    /* Vocabulário fixo: 64 tokens, travado, idempotente. */
+    vocab_init(&v, 0);
+    CHECA(tokenizer_vocab_init_char(&v) == 0);
+    CHECA(vocab_size(&v) == 64);
+    CHECA(vocab_is_fixed(&v) == 1);
+    CHECA(strcmp(vocab_word(&v, 0), "<bos>") == 0);
+    CHECA(strcmp(vocab_word(&v, 1), "<fim>") == 0);
+    CHECA(strcmp(vocab_word(&v, 2), " ") == 0);
+    CHECA(strcmp(vocab_word(&v, 3), "\n") == 0);
+    CHECA(vocab_id(&v, "k") == 35);  /* 2 + 33 */
+    CHECA(vocab_add(&v, "nova") == -1);  /* fixo: recusa palavra nova */
+    CHECA(vocab_add(&v, "k") == 35);     /* mas devolve a que existe */
+    CHECA(vocab_size(&v) == 64);
+    CHECA(tokenizer_vocab_init_char(&v) == 0);  /* idempotente */
+    CHECA(vocab_size(&v) == 64);
+
+    /* Round-trip: codifica e decodifica volta igual. */
+    n = tokenizer_encode_char("oi, senhor!", ids, 256);
+    CHECA(n == 11);
+    CHECA(tokenizer_decode_char(&v, ids, (size_t)n, out, sizeof(out)) == 0);
+    CHECA(strcmp(out, "oi, senhor!") == 0);
+
+    /* Maiúsculas viram minúsculas (ASCII e acentuadas). */
+    n = tokenizer_encode_char("Olá, SENHOR! Ç", ids, 256);
+    CHECA(tokenizer_decode_char(&v, ids, (size_t)n, out, sizeof(out)) == 0);
+    CHECA(strcmp(out, "olá, senhor! ç") == 0);
+
+    /* Caractere fora do alfabeto é descartado. */
+    n = tokenizer_encode_char("100% @casa", ids, 256);
+    CHECA(tokenizer_decode_char(&v, ids, (size_t)n, out, sizeof(out)) == 0);
+    CHECA(strcmp(out, "100 casa") == 0);
+
+    /* "\n" e espaço são tokens. */
+    n = tokenizer_encode_char("a\nb c", ids, 256);
+    CHECA(n == 5);
+    CHECA(tokenizer_decode_char(&v, ids, (size_t)n, out, sizeof(out)) == 0);
+    CHECA(strcmp(out, "a\nb c") == 0);
+
+    /* Texto vazio e só com lixo fora do alfabeto: 0 tokens. */
+    CHECA(tokenizer_encode_char("", ids, 256) == 0);
+    CHECA(tokenizer_encode_char("%@/", ids, 256) == 0);
+    CHECA(tokenizer_encode_char(NULL, ids, 256) == -1);
+    CHECA(tokenizer_decode_char(&v, ids, 0, out, sizeof(out)) == 0);
+    {
+        int ruins[2] = {64, 2};
+        CHECA(tokenizer_decode_char(&v, ruins, 2, out, sizeof(out)) == -1);
+    }
+    vocab_free(&v);
+
+    /* gen_tem_conteudo: "?" sozinho é vazio; "oi." tem conteúdo. */
+    {
+        Vocabulary w;
+        int id_q, id_oi, id_ponto;
+        vocab_init(&w, 0);
+        id_q = vocab_add(&w, "?");
+        id_oi = vocab_add(&w, "oi");
+        id_ponto = vocab_add(&w, ".");
+        {
+            int so_q[1] = {id_q};
+            int oi_ponto[2] = {id_oi, id_ponto};
+            CHECA(gen_tem_conteudo(&w, so_q, 1) == 0);
+            CHECA(gen_tem_conteudo(&w, oi_ponto, 2) == 1);
+            CHECA(gen_tem_conteudo(&w, NULL, 0) == 0);
+        }
+        vocab_free(&w);
+    }
+
+    /* gen_cut_sentence_skip no modo caracteres: "\n" no começo é
+     * separador (o modelo gera "\n" depois da fala completa) — pula
+     * e a frase seguinte é a resposta. Sem isto, "oi." gerava
+     * "\n" + resposta e o corte voltava 0 (o "não sei" do
+     * conversar com o modelo char). "\n" no meio continua
+     * cortando a frase. */
+    {
+        Vocabulary w;
+        int ids[14];
+        size_t off = 99, n;
+        tokenizer_vocab_init_char(&w);
+        /* "\n" + "oi, senhor." = 12 tokens; pula 1, corta 11. */
+        tokenizer_encode_char("\noi, senhor.", ids, 14);
+        n = gen_cut_sentence_skip(&w, ids, 12, &off);
+        CHECA(off == 1);
+        CHECA(n == 11);
+        CHECA(gen_tem_conteudo(&w, ids + off, n) == 1);
+        /* só "\n"s: nada aproveitável. */
+        tokenizer_encode_char("\n\n", ids, 14);
+        off = 99;
+        n = gen_cut_sentence_skip(&w, ids, 2, &off);
+        CHECA(n == 0);
+        /* "\n" no meio corta (não pula): "oi" + "\n" + "tchau". */
+        tokenizer_encode_char("oi\ntchau", ids, 14);
+        n = gen_cut_sentence(&w, ids, 8);
+        CHECA(n == 2);
+        vocab_free(&w);
+    }
+
+    /* Treino, salvar e carregar no modo caracteres: o modo é
+     * preservado no arquivo (v3) e o vocabulário continua fixo. */
+    {
+        AutoregressiveNet net, net2;
+        Vocabulary v2;
+        const char *tmp = "abr_teste_char.bin";
+        double perda1, perda2;
+        float probs[64];
+        int prompt[2], gerados, g;
+        ar_init(&net, AR_CHAR_CONTEXT, AR_CHAR_DIM, 0);
+        net.char_mode = 1;
+        vocab_init(&v2, 0);
+        CHECA(net.context == AR_CHAR_CONTEXT);
+        CHECA(net.dim == AR_CHAR_DIM);
+        CHECA(net.char_mode == 1);
+        perda1 = ar_train_text(&net, &v2,
+                               "abcabcabcabcabcabcabcabcabcabc", 1);
+        CHECA(perda1 > 0.0);
+        perda2 = ar_train_text(&net, &v2,
+                               "abcabcabcabcabcabcabcabcabcabc", 50);
+        CHECA(perda2 > 0.0);
+        CHECA(perda2 < perda1);  /* treino baixa a perda */
+        CHECA(vocab_size(&v2) == 64);  /* não cresce */
+        CHECA(vocab_is_fixed(&v2) == 1);
+        CHECA(ar_save(&net, &v2, tmp) == 0);
+        ar_init(&net2, 0, 0, 0);
+        {
+            Vocabulary v3;
+            vocab_init(&v3, 0);
+            CHECA(ar_load(&net2, &v3, tmp) == 0);
+            CHECA(net2.char_mode == 1);
+            CHECA(net2.context == AR_CHAR_CONTEXT);
+            CHECA(net2.dim == AR_CHAR_DIM);
+            CHECA(vocab_size(&v3) == 64);
+            CHECA(vocab_is_fixed(&v3) == 1);
+            CHECA(vocab_add(&v3, "nova") == -1);
+            CHECA(strcmp(vocab_word(&v3, 35), "k") == 0);
+            /* Previsões idênticas depois da carga. */
+            prompt[0] = vocab_id(&v2, "a");
+            prompt[1] = vocab_id(&v2, "b");
+            CHECA(ar_predict(&net, &v2, prompt, 2, probs) == 0);
+            {
+                float probs2[64];
+                int iguais = 1;
+                CHECA(ar_predict(&net2, &v3, prompt, 2, probs2) == 0);
+                for (i = 0; i < 64; i++)
+                    if (fabsf(probs[i] - probs2[i]) > 1e-5f)
+                        iguais = 0;
+                CHECA(iguais);
+            }
+            /* Geração só produz ids do vocabulário fixo. */
+            gerados = ar_generate(&net2, &v3, prompt, 2, 10, ids);
+            CHECA(gerados >= 0);
+            for (g = 0; g < gerados; g++)
+                CHECA(ids[g] >= 0 && ids[g] < 64);
+            vocab_free(&v3);
+        }
+        ar_free(&net);
+        ar_free(&net2);
+        vocab_free(&v2);
+    }
 }
 
 /* ---------------- Treinamento contínuo ---------------- */
@@ -1274,7 +1492,7 @@ static void teste_continuo(void)
     float probs[8];
     int ctx1[1] = {2};
     CHECA(ar_predict(&net4, &v4, ctx1, 1, probs) == 0);
-    /* Salvar um modelo v1 carregado o regrava como v2. */
+    /* Salvar um modelo v1 carregado o regrava no formato atual. */
     CHECA(ar_save(&net4, &v4, "abr_teste_v1_resave.bin") == 0);
     AutoregressiveNet net5;
     Vocabulary v5;
@@ -2202,6 +2420,51 @@ static void teste_geracao(void)
         }
     }
 
+    /* Retentativa com primeiro token de conteúdo: quando o modelo
+     * saturou numa pontuação ("?" depois de "oi" — o caso real do
+     * 2º "oi" depois do treino autônomo de "??", P("?") = 1.00), a
+     * tentativa gulosa devolve "?" e o corte fica vazio; a
+     * retentativa com temp 1.3 devolveria o mesmo "?" (temperatura
+     * não escapa de prob 1.00) — a variante retry zera a pontuação
+     * no primeiro passo e o primeiro token tem conteúdo. */
+    {
+        AutoregressiveNet net2;
+        Vocabulary v2;
+        int pr[64], o[8], o2[8];
+        GenStep st[32];
+        size_t ns = 0, nb = 0;
+        int np, ng, ng2, k;
+        double pd;
+        CHECA(ar_init(&net2, 0, 0, 0) == 0);
+        vocab_init(&v2, 0);
+        pd = ar_train_text(&net2, &v2,
+            "oi ? oi ? oi ? oi ? oi ? oi ? oi ? oi ? oi ? oi ? "
+            "oi ? oi ? oi ? oi ? oi ? oi ? oi ? oi ? oi ? oi ? ",
+            200);
+        CHECA(pd > 0.0);
+        np = gen_encode_prompt(&v2, "oi", pr, 64);
+        CHECA(np == 1);
+        ng = gen_generate_top3(&net2, &v2, pr, (size_t)np, 8, o,
+                               st, 32, &ns);
+        CHECA(ng > 0);
+        CHECA(o[0] == vocab_id(&v2, "?"));
+        CHECA(gen_tem_conteudo(&v2, o, 1) == 0);
+        ng = gen_generate_top3_temp_knowledge_retry(
+                 &net2, &v2, pr, (size_t)np, 8, o, st, 32, &ns,
+                 1.3f, 7, NULL, 0, &nb);
+        CHECA(ng > 0);
+        CHECA(gen_tem_conteudo(&v2, o, 1) == 1);
+        CHECA(gen_tem_conteudo(&v2, o, (size_t)ng) == 1);
+        ng2 = gen_generate_top3_temp_knowledge_retry(
+                 &net2, &v2, pr, (size_t)np, 8, o2, st, 32, &ns,
+                 1.3f, 7, NULL, 0, &nb);
+        CHECA(ng2 == ng);
+        for (k = 0; k < ng; k++)
+            CHECA(o2[k] == o[k]);
+        ar_free(&net2);
+        vocab_free(&v2);
+    }
+
     /* gen_cut_sentence: corta na primeira frase completa, ou antes
      * do próximo turno ("senhor :" / "abr :"). */
     {
@@ -2936,6 +3199,37 @@ static void teste_nucleo5(void)
     n5_aprender(&n);
     CHECA(n5_bytes(&n) >= n5_bytes_estimados(2000));
 
+    /* Estender o bloco 0 (núcleo próprio, para não mudar o
+     * total do núcleo compartilhado): cresce a Ativação sem tocar
+     * nos neurônios existentes (o cérebro por posição precisa de
+     * 2.314 neurônios contíguos no bloco 0, e só há 1.000
+     * semeados). */
+    {
+        Nucleo5 nx;
+        N5Bloco *bl0;
+        int8_t w_antes;
+        uint16_t tgt_antes;
+        n5_init(&nx);
+        CHECA(n5_semear(&nx, 2000) == 0);
+        bl0 = &nx.regiao[N5_ATIVACAO].blocos[0];
+        w_antes = bl0->w[10 * 32 + 3];
+        tgt_antes = bl0->tgt[10 * 32 + 3];
+        CHECA(n5_estender_bloco0(&nx, N5_ATIVACAO, 1000) == 0);
+        CHECA(n5_estender_bloco0(&nx, N5_ATIVACAO, 2314) == 0);
+        CHECA(n5_n_neuronios_regiao(&nx, N5_ATIVACAO) == 2314);
+        CHECA(n5_n_neuronios(&nx) == 2000 + 1314);
+        /* Os antigos não mudaram; os novos nascem inertes. */
+        CHECA(bl0->w[10 * 32 + 3] == w_antes);
+        CHECA(bl0->tgt[10 * 32 + 3] == tgt_antes);
+        CHECA(bl0->v[2000] == 0 && bl0->e[2000] == 0xFF);
+        CHECA(bl0->w[2000 * 32 + 0] == 0);
+        /* Erros: sem blocos, mínimo zero ou acima do bloco. */
+        CHECA(n5_estender_bloco0(&nx, 99, 10) == -1);
+        CHECA(n5_estender_bloco0(&nx, N5_ATIVACAO, 0) == -1);
+        CHECA(n5_estender_bloco0(&nx, N5_ATIVACAO, 65537) == -1);
+        n5_free(&nx);
+    }
+
     /* Guarda de RAM: com teto de 200 KB, o degrau não cabe. */
     n5_set_ram_max(&n, 200 * 1024);
     CHECA(n5_crescer_degrau(&n) == 1);
@@ -3269,6 +3563,620 @@ static void teste_persistencia_nucleo(void)
 
     brain_free(&b);
     n5_free(&n5);
+}
+
+/* ---------------- O modelo inteiro dentro do cérebro ---------------- */
+
+/* Peso esperado de uma sinapse importada (o mesmo cálculo do
+ * cg_importar): q(4 * A * dot), onde A é a escala da posição
+ * (uniforme: S * alfa_p; temporal: S * alfa_p / B_p, com B_p o
+ * peso exponencial do decaimento). */
+static int cerebro_peso_esperado(const AutoregressiveNet *net, int c,
+                                 int j, double a)
+{
+    double dot = 0.0;
+    int d;
+    long q;
+    for (d = 0; d < net->dim; d++)
+        dot += (double)net->w[j * net->dim + d] *
+               (double)net->emb[c * net->dim + d];
+    q = lround(4.0 * a * dot);
+    if (q > 127)
+        q = 127;
+    if (q < -127)
+        q = -127;
+    return (int)q;
+}
+
+/* ---------------- Peso posicional aprendido (v4, frente 1(a)) --- */
+
+/* pos_w: nasce linear, aprende com o treino (projetado no simplex),
+ * persiste no arquivo v4 e volta linear em arquivos v<=3. */
+static void teste_peso_posicional(void)
+{
+    /* --- Init: linear, soma 1, todos positivos --- */
+    {
+        AutoregressiveNet net;
+        int p;
+        float soma = 0.0f;
+        ar_init(&net, 16, 64, 0);
+        CHECA(net.pos_w != NULL);
+        for (p = 0; p < 16; p++) {
+            float esperado = (float)(p + 1) / 136.0f;
+            CHECA(fabsf(ar_pos_peso(&net, p) - esperado) < 1e-6f);
+            CHECA(ar_pos_peso(&net, p) > 0.0f);
+            soma += ar_pos_peso(&net, p);
+        }
+        CHECA(fabsf(soma - 1.0f) < 1e-5f);
+        CHECA(ar_pos_peso(&net, -1) == 0.0f);
+        CHECA(ar_pos_peso(&net, 16) == 0.0f);
+        ar_free(&net);
+        CHECA(net.pos_w == NULL);
+    }
+    /* --- Treino move pos_w (e mantém o simplex) --- */
+    {
+        AutoregressiveNet net;
+        Vocabulary v;
+        int p;
+        float soma = 0.0f, antes[16], mudou = 0.0f;
+        ar_init(&net, AR_CHAR_CONTEXT, AR_CHAR_DIM, 0);
+        net.char_mode = 1;
+        vocab_init(&v, 0);
+        for (p = 0; p < 16; p++)
+            antes[p] = ar_pos_peso(&net, p);
+        CHECA(ar_train_text(&net, &v,
+                            "abcabcabcabcabcabcabcabcabcabc", 50) > 0.0);
+        for (p = 0; p < 16; p++) {
+            float a = ar_pos_peso(&net, p);
+            CHECA(a >= 0.0f);
+            soma += a;
+            if (fabsf(a - antes[p]) > 1e-6f)
+                mudou = 1.0f;
+        }
+        CHECA(fabsf(soma - 1.0f) < 1e-5f);
+        CHECA(mudou > 0.0f); /* o treino mexeu no perfil */
+        /* A posição mais recente ganha peso (o "abc" é periódico:
+         * o último caractere determina o próximo). */
+        CHECA(ar_pos_peso(&net, 15) > antes[15]);
+        ar_free(&net);
+        vocab_free(&v);
+    }
+    /* --- Persistência v4: ida e volta exata --- */
+    {
+        AutoregressiveNet net, net2;
+        Vocabulary v, v2;
+        int p;
+        const char *tmp = "abr_teste_posw.bin";
+        ar_init(&net, AR_CHAR_CONTEXT, AR_CHAR_DIM, 0);
+        net.char_mode = 1;
+        vocab_init(&v, 0);
+        CHECA(ar_train_text(&net, &v,
+                            "abcabcabcabcabcabcabcabcabcabc", 10) > 0.0);
+        CHECA(ar_save(&net, &v, tmp) == 0);
+        ar_init(&net2, 0, 0, 0);
+        vocab_init(&v2, 0);
+        CHECA(ar_load(&net2, &v2, tmp) == 0);
+        CHECA(net2.context == net.context);
+        for (p = 0; p < 16; p++)
+            CHECA(fabsf(ar_pos_peso(&net2, p) - ar_pos_peso(&net, p)) <
+                  1e-6f);
+        /* Previsões idênticas depois da carga. */
+        {
+            int ids[3];
+            float pr1[64], pr2[64];
+            int n = tokenizer_encode_char("ab", ids, 3);
+            CHECA(n == 2);
+            CHECA(ar_predict(&net, &v, ids, (size_t)n, pr1) == 0);
+            CHECA(ar_predict(&net2, &v2, ids, (size_t)n, pr2) == 0);
+            for (p = 0; p < 64; p++)
+                CHECA(fabsf(pr1[p] - pr2[p]) < 1e-5f);
+        }
+        ar_free(&net);
+        ar_free(&net2);
+        vocab_free(&v);
+        vocab_free(&v2);
+    }
+    /* --- Formato v3 antigo ainda carrega, com pos_w linear --- */
+    {
+        const char *tmp_v3 = "abr_teste_v3.bin";
+        FILE *f = fopen(tmp_v3, "wb");
+        CHECA(f != NULL);
+        if (f) {
+            uint32_t u32;
+            uint64_t u64 = 0;
+            float f32 = 0.1f;
+            fwrite("ABRW", 1, 4, f);
+            u32 = 3; fwrite(&u32, 4, 1, f);        /* versão 3 */
+            u32 = 4; fwrite(&u32, 4, 1, f);        /* K */
+            u32 = 16; fwrite(&u32, 4, 1, f);       /* D */
+            u32 = 3; fwrite(&u32, 4, 1, f);        /* V */
+            fwrite(&u64, 8, 1, f);                 /* tokens */
+            fwrite(&u64, 8, 1, f);                 /* épocas */
+            fwrite(&f32, 4, 1, f);                 /* lr */
+            u32 = 0; fwrite(&u32, 4, 1, f);        /* modo palavras */
+            const char *palavras[3] = {"<bos>", "<fim>", "a"};
+            int wi;
+            for (wi = 0; wi < 3; wi++) {
+                u32 = (uint32_t)strlen(palavras[wi]);
+                fwrite(&u32, 4, 1, f);
+                fwrite(palavras[wi], 1, u32, f);
+            }
+            f32 = 0.0f;
+            int k;
+            for (k = 0; k < 3 * 16; k++)
+                fwrite(&f32, 4, 1, f);             /* embeddings */
+            for (k = 0; k < 3 * 16; k++)
+                fwrite(&f32, 4, 1, f);             /* pesos */
+            for (k = 0; k < 3; k++)
+                fwrite(&f32, 4, 1, f);             /* viés */
+            u32 = 0; fwrite(&u32, 4, 1, f);        /* sem hashes */
+            fclose(f);
+        }
+        AutoregressiveNet net3;
+        Vocabulary v3;
+        ar_init(&net3, 0, 0, 0);
+        vocab_init(&v3, 0);
+        CHECA(ar_load(&net3, &v3, tmp_v3) == 0);
+        CHECA(vocab_size(&v3) == 3);
+        CHECA(net3.char_mode == 0);
+        /* Sem o campo pos_w, volta o linear. */
+        {
+            int p;
+            for (p = 0; p < 4; p++)
+                CHECA(fabsf(ar_pos_peso(&net3, p) -
+                            (float)(p + 1) / 10.0f) < 1e-6f);
+        }
+        float probs[8];
+        int ctx1[1] = {2};
+        CHECA(ar_predict(&net3, &v3, ctx1, 1, probs) == 0);
+        ar_free(&net3);
+        vocab_free(&v3);
+    }
+}
+
+static void teste_cerebro_geracao(void)
+{
+    /* --- Mapeamento ida e volta (rede treinada "abc") --- */
+    {
+        AutoregressiveNet net;
+        Vocabulary v;
+        Nucleo5 n5;
+        CerebroGen cg;
+        double perda;
+        int c, j;
+
+        ar_init(&net, AR_CHAR_CONTEXT, AR_CHAR_DIM, 0);
+        net.char_mode = 1;
+        vocab_init(&v, 0);
+        perda = ar_train_text(&net, &v,
+                              "abcabcabcabcabcabcabcabcabcabc", 50);
+        CHECA(perda > 0.0);
+        n5_init(&n5);
+        CHECA(n5_semear(&n5, 2000) == 0);
+        /* Núcleo pequeno demais não comporta o modelo (a Ativação
+         * precisa alcançar o local 200; abaixo disso o import
+         * falha — acima, o bloco 0 é estendido sozinho até os
+         * 2.314 neurônios do modelo por posição). */
+        {
+            Nucleo5 pequeno;
+            CerebroGen cg2;
+            n5_init(&pequeno);
+            CHECA(n5_semear(&pequeno, 200) == 0);
+            CHECA(cg_importar(&cg2, &pequeno, &net, &v, 0.0, 1) != 0);
+            n5_free(&pequeno);
+        }
+        /* Modelo de palavras é recusado (só caracteres). */
+        {
+            AutoregressiveNet netw;
+            Vocabulary vw;
+            CerebroGen cg3;
+            ar_init(&netw, 0, 0, 0);
+            vocab_init(&vw, 0);
+            CHECA(ar_train_text(&netw, &vw, "a b c a b c", 1) > 0.0);
+            CHECA(cg_importar(&cg3, &n5, &netw, &vw, 0.0, 1) != 0);
+            ar_free(&netw);
+            vocab_free(&vw);
+        }
+        CHECA(cg_importar(&cg, &n5, &net, &v, 0.0, 0) == 0);
+        CHECA(cg.importado == 1);
+        CHECA(cg.contexto == AR_CHAR_CONTEXT);
+        CHECA(cg.modo_temporal == 0);
+        /* Ida e volta: uma amostra de pares (c, j) volta com o
+         * peso calculado à mão. O uniforme realiza o perfil
+         * posicional (a_p = S * alfa_p); cg_ler_peso lê a posição
+         * 0, então o A esperado é S * alfa_0 (com o alfa linear
+         * de um modelo sem treino, seria S/K). */
+        for (c = 0; c < 64; c += 7)
+            for (j = 0; j < 64; j += 11)
+                CHECA(cg_ler_peso(&cg, c, j) ==
+                      cerebro_peso_esperado(
+                          &net, c, j,
+                          CG_ESCALA_PADRAO * ar_pos_peso(&net, 0)));
+        CHECA(cg_ler_peso(&cg, -1, 0) == -1000);
+        CHECA(cg_ler_peso(&cg, 0, 64) == -1000);
+        /* Viés: o neurônio de viés 0 cobre as saídas 0..31, com o
+         * bias da tabela (e traço zerado). */
+        {
+            N5Bloco *bl = &n5.regiao[N5_ATIVACAO].blocos[0];
+            int j0 = 5;
+            int neur_vies = cg_neuronio_vies(0, AR_CHAR_CONTEXT);
+            long q = lround(4.0 * CG_ESCALA_PADRAO *
+                            (double)net.bias[j0]);
+            if (q > 127)
+                q = 127;
+            if (q < -127)
+                q = -127;
+            CHECA(bl->tgt[(size_t)neur_vies * 32 + (size_t)j0] ==
+                  (uint16_t)cg_neuronio_saida(j0, AR_CHAR_CONTEXT));
+            CHECA((int)bl->w[(size_t)neur_vies * 32 + (size_t)j0] ==
+                  (int)q);
+            CHECA(bl->tr[(size_t)neur_vies * 32 + (size_t)j0] == 0);
+            /* Saídas com limiar máximo (não disparam — o potencial
+             * é a leitura). */
+            CHECA(bl->th[(size_t)cg_neuronio_saida(j0,
+                                                   AR_CHAR_CONTEXT)] ==
+                  CG_LIMIAR_SAIDA);
+        }
+        /* A importação é idempotente: os mesmos pesos, os mesmos
+         * valores. */
+        {
+            int antes = cg_ler_peso(&cg, 25, 27);
+            CHECA(cg_importar(&cg, &n5, &net, &v, 0.0, 0) == 0);
+            CHECA(cg_ler_peso(&cg, 25, 27) == antes);
+        }
+        ar_free(&net);
+        vocab_free(&v);
+        n5_free(&n5);
+    }
+
+    /* --- Argmax exato numa rede sintética com gaps claros ---
+     * 'a' -> 'c' (dot 12), 'b' -> 'd' (dot 6). Uniforme: 'c'
+     * soma 3, 'd' soma 1. Temporal: 'a' decai 2x, 'b' 1x — 'c'
+     * continua na frente. */
+    {
+        AutoregressiveNet net;
+        Vocabulary v;
+        Nucleo5 n5;
+        CerebroGen cg;
+        ar_init(&net, AR_CHAR_CONTEXT, AR_CHAR_DIM, 0);
+        net.char_mode = 1;
+        vocab_init(&v, 0);
+        CHECA(tokenizer_vocab_init_char(&v) == 0);
+        /* O treino aloca os arrays (ar_init deixa emb/w/bias em
+         * NULL); depois zeramos tudo e fixamos os valores
+         * sintéticos: 'a' = 25, 'b' = 26, 'c' = 27, 'd' = 28. */
+        CHECA(ar_train_text(&net, &v, "ab", 1) > 0.0);
+        memset(net.w, 0,
+               (size_t)TOKENIZER_CHAR_VOCAB * (size_t)AR_CHAR_DIM *
+                   sizeof(float));
+        memset(net.emb, 0,
+               (size_t)TOKENIZER_CHAR_VOCAB * (size_t)AR_CHAR_DIM *
+                   sizeof(float));
+        memset(net.bias, 0,
+               (size_t)TOKENIZER_CHAR_VOCAB * sizeof(float));
+        net.emb[25 * net.dim + 0] = 1.0f;
+        net.emb[26 * net.dim + 1] = 1.0f;
+        net.w[27 * net.dim + 0] = 12.0f;
+        net.w[28 * net.dim + 1] = 6.0f;
+        /* O treino de "ab" também aprendeu pos_w; o teste sintético
+         * precisa do perfil conhecido (linear), então volta ele. */
+        {
+            int p;
+            for (p = 0; p < net.context; p++)
+                net.pos_w[p] = (float)(p + 1) / 136.0f;
+        }
+        n5_init(&n5);
+        CHECA(n5_semear(&n5, 2000) == 0);
+        CHECA(cg_importar(&cg, &n5, &net, &v, 0.0, 0) == 0);
+        {
+            int ctx[2] = {25, 26};
+            CGPasso passo;
+            int escolhido = cg_pontuar(&cg, ctx, 2, &passo);
+            CHECA(escolhido == 27);
+            /* Uniforme realiza o perfil linear (a_p = S * alfa_p):
+             * 'c' soma 5 na propagação (w = q(16 * 15/136 * 12) =
+             * 21, 21/4 = 5), mas a leitura é depois do decaimento
+             * do passo (5 x 0,85 = 4): o potencial lido é o
+             * pós-decaimento. 'd' soma 2 e lê 1 (2 x 0,85 = 1) —
+             * contribuições pequenas sobrevivem mais que no
+             * uniforme plano antigo (que dava 3 e 0). */
+            CHECA(passo.v_escolhido == 4);
+            CHECA(passo.token_escolhido == 27);
+            CHECA(cg.passos == 2);
+            /* Cada posição da janela (2 neurônios) + o viés
+             * disparou uma vez: 2*16 + 2 = 34. */
+            CHECA(cg.disparos == cg.disparos_esperados);
+            CHECA(cg.disparos_esperados == 34);
+            CHECA(cg.n_saturados == 0);
+            /* Repetição pesa de verdade: com "aa" na janela, o
+             * 'a' aparece em DUAS posições (neurônios diferentes)
+             * e o 'c' soma 5 + 5 = 10 (lido 8 pós-decaimento) —
+             * no layout antigo (1 neurônio por caractere) o
+             * repetido saturava e contava uma vez só. */
+            {
+                int ctx2[2] = {25, 25};
+                CGPasso passo2;
+                int esc2 = cg_pontuar(&cg, ctx2, 2, &passo2);
+                CHECA(esc2 == 27);
+                CHECA(passo2.v_escolhido == 8);
+                CHECA(cg.disparos == 34);
+            }
+        }
+        CHECA(cg_importar(&cg, &n5, &net, &v, 0.0, 1) == 0);
+        {
+            int ctx[2] = {25, 26};
+            CGPasso passo;
+            int escolhido = cg_pontuar(&cg, ctx, 2, &passo);
+            CHECA(escolhido == 27);
+            CHECA(cg.passos == (uint64_t)(AR_CHAR_CONTEXT + 1));
+            CHECA(cg.disparos >= cg.disparos_esperados);
+        }
+        ar_free(&net);
+        vocab_free(&v);
+        n5_free(&n5);
+    }
+
+    /* --- Concordância com a tabela (com recência) ---
+     * A referência é o que a tabela REALMENTE faz (ar_predict,
+     * com recência) — não a média uniforme, que em prompt curto é
+     * dominada pelo <bos> (14/16 posições) e dá 'a' para tudo. O
+     * cérebro (uniforme e temporal) deve reproduzir o top-1 da
+     * tabela na maioria dos contextos e estar sempre entre os 3
+     * maiores. Medido: 5/6 em cada modo na rede "abc". */
+    {
+        AutoregressiveNet net;
+        Vocabulary v;
+        Nucleo5 n5;
+        CerebroGen cg;
+        static const char *ctxs[] = {"ab", "bc", "ca",
+                                     "abc", "bca", "abcab"};
+        int modo;
+        ar_init(&net, AR_CHAR_CONTEXT, AR_CHAR_DIM, 0);
+        net.char_mode = 1;
+        vocab_init(&v, 0);
+        CHECA(ar_train_text(&net, &v,
+                            "abcabcabcabcabcabcabcabcabcabc", 50) > 0.0);
+        n5_init(&n5);
+        CHECA(n5_semear(&n5, 2000) == 0);
+        for (modo = 0; modo < 2; modo++) {
+            int acertos = 0, t;
+            CHECA(cg_importar(&cg, &n5, &net, &v, 0.0, modo) == 0);
+            for (t = 0; t < 6; t++) {
+                int ids[8];
+                float probs[64];
+                int top3[3], j, p, escolhido, dentro = 0;
+                CGPasso passo;
+                int n = tokenizer_encode_char(ctxs[t], ids, 8);
+                CHECA(n > 0);
+                CHECA(ar_predict(&net, &v, ids, (size_t)n, probs) == 0);
+                for (p = 0; p < 3; p++)
+                    top3[p] = -1;
+                for (j = 1; j < 64; j++) {
+                    int q;
+                    for (q = 0; q < 3; q++) {
+                        if (top3[q] < 0 ||
+                            probs[j] > probs[top3[q]]) {
+                            int r;
+                            for (r = 2; r > q; r--)
+                                top3[r] = top3[r - 1];
+                            top3[q] = j;
+                            break;
+                        }
+                    }
+                }
+                escolhido = cg_pontuar(&cg, ids, (size_t)n, &passo);
+                CHECA(escolhido >= 1 && escolhido < 64);
+                if (escolhido == top3[0])
+                    acertos++;
+                for (p = 0; p < 3; p++)
+                    if (escolhido == top3[p])
+                        dentro = 1;
+                CHECA(dentro);
+            }
+            CHECA(acertos >= 4);
+        }
+        ar_free(&net);
+        vocab_free(&v);
+        n5_free(&n5);
+    }
+
+    /* --- Geração sem a tabela ---
+     * Importa, gera, ZERA a tabela inteira (pesos, embeddings e
+     * viés) e gera de novo: a saída é idêntica — a tabela não
+     * participa da geração. */
+    {
+        AutoregressiveNet net;
+        Vocabulary v;
+        Nucleo5 n5;
+        CerebroGen cg;
+        int prompt[16], out1[64], out2[64], n1, n2, i;
+        ar_init(&net, AR_CHAR_CONTEXT, AR_CHAR_DIM, 0);
+        net.char_mode = 1;
+        vocab_init(&v, 0);
+        CHECA(ar_train_text(&net, &v,
+                            "kkk é risada. kkk é risada. kkk é risada.",
+                            50) > 0.0);
+        n5_init(&n5);
+        CHECA(n5_semear(&n5, 2000) == 0);
+        CHECA(cg_importar(&cg, &n5, &net, &v, 0.0, 1) == 0);
+        CHECA(tokenizer_encode_char("kkk é", prompt, 16) == 5);
+        n1 = cg_gerar(&cg, prompt, 5, 20, out1, NULL, 0, NULL);
+        CHECA(n1 > 0);
+        memset(net.w, 0,
+               (size_t)TOKENIZER_CHAR_VOCAB * (size_t)AR_CHAR_DIM *
+                   sizeof(float));
+        memset(net.emb, 0,
+               (size_t)TOKENIZER_CHAR_VOCAB * (size_t)AR_CHAR_DIM *
+                   sizeof(float));
+        memset(net.bias, 0,
+               (size_t)TOKENIZER_CHAR_VOCAB * sizeof(float));
+        n2 = cg_gerar(&cg, prompt, 5, 20, out2, NULL, 0, NULL);
+        CHECA(n2 == n1);
+        for (i = 0; i < n1; i++)
+            CHECA(out2[i] == out1[i]);
+        /* Sem importação, a geração falha (nada no cérebro). */
+        {
+            CerebroGen vazio;
+            int out3[8];
+            memset(&vazio, 0, sizeof vazio);
+            CHECA(cg_gerar(&vazio, prompt, 5, 8, out3, NULL, 0,
+                           NULL) < 0);
+        }
+        ar_free(&net);
+        vocab_free(&v);
+        n5_free(&n5);
+    }
+
+    /* --- Persistência: o cérebro com o modelo dentro sobrevive
+     * ao nucleo.bin --- */
+    {
+        Brain b, b2;
+        Life vida, vida2;
+        Nucleo5 n5, n52;
+        CerebroGen cg, cg2;
+        AutoregressiveNet net;
+        Vocabulary v;
+        const char *arq = "abr_teste_cerebro.bin";
+        int tem_n5 = 0, i, out1[32], out2[32], n1, n2;
+        int prompt[8];
+        int c, j;
+        ar_init(&net, AR_CHAR_CONTEXT, AR_CHAR_DIM, 0);
+        net.char_mode = 1;
+        vocab_init(&v, 0);
+        CHECA(ar_train_text(&net, &v,
+                            "abcabcabcabcabcabcabcabcabcabc", 50) > 0.0);
+        brain_init(&b);
+        life_init(&vida);
+        brain_add_region(&b, "entrada");
+        brain_add_region(&b, "processamento");
+        brain_add_region(&b, "saida");
+        brain_add_region(&b, "memoria");
+        life_seed(&vida, &b, 20);
+        n5_init(&n5);
+        CHECA(n5_semear(&n5, 2000) == 0);
+        CHECA(cg_importar(&cg, &n5, &net, &v, 0.0, 1) == 0);
+        CHECA(tokenizer_encode_char("ab", prompt, 8) == 2);
+        n1 = cg_gerar(&cg, prompt, 2, 20, out1, NULL, 0, NULL);
+        CHECA(n1 > 0);
+        CHECA(nucleo_salvar(arq, &b, &vida, &n5) == 0);
+        brain_init(&b2);
+        life_init(&vida2);
+        n5_init(&n52);
+        CHECA(nucleo_carregar(arq, &b2, &vida2, &n52, &tem_n5) == 0);
+        CHECA(tem_n5 == 1);
+        /* O núcleo carregado traz os pesos importados — sem
+         * reimportar: aponta o gerador para ele e lê de volta. */
+        memset(&cg2, 0, sizeof cg2);
+        cg2.n = &n52;
+        cg2.importado = 1;
+        cg2.modo_temporal = 1;
+        cg2.escala = CG_ESCALA_PADRAO;
+        cg2.contexto = AR_CHAR_CONTEXT;
+        for (c = 0; c < 64; c += 7)
+            for (j = 0; j < 64; j += 11)
+                CHECA(cg_ler_peso(&cg2, c, j) ==
+                      cg_ler_peso(&cg, c, j));
+        /* E gera igual, sem reimportar. */
+        n2 = cg_gerar(&cg2, prompt, 2, 20, out2, NULL, 0, NULL);
+        CHECA(n2 == n1);
+        for (i = 0; i < n1; i++)
+            CHECA(out2[i] == out1[i]);
+        brain_free(&b);
+        brain_free(&b2);
+        n5_free(&n5);
+        n5_free(&n52);
+        ar_free(&net);
+        vocab_free(&v);
+    }
+    /* --- Softmax sobre os potenciais (frente 2) --- */
+    {
+        int vv[63];
+        float pp[63];
+        int j;
+        double soma;
+        /* Todos iguais: uniforme 1/63. */
+        for (j = 0; j < 63; j++)
+            vv[j] = 0;
+        CHECA(cg_softmax_potenciais(vv, 4.0, pp) == 0);
+        soma = 0.0;
+        for (j = 0; j < 63; j++) {
+            CHECA(fabsf(pp[j] - 1.0f / 63.0f) < 1e-6f);
+            soma += (double)pp[j];
+        }
+        CHECA(fabs(soma - 1.0) < 1e-6);
+        /* Um claro: p0 ~ e^10/(e^10+62) a T=4. */
+        for (j = 0; j < 63; j++)
+            vv[j] = 0;
+        vv[0] = 40;
+        CHECA(cg_softmax_potenciais(vv, 4.0, pp) == 0);
+        CHECA(pp[0] > 0.99f && pp[0] < 1.0f);
+        CHECA(pp[1] < 0.001f);
+        soma = 0.0;
+        for (j = 0; j < 63; j++)
+            soma += (double)pp[j];
+        CHECA(fabs(soma - 1.0) < 1e-6);
+        /* Temperatura: maior T achata (top cai), menor T afia. */
+        {
+            float p4[63], p16[63], p1[63];
+            CHECA(cg_softmax_potenciais(vv, 4.0, p4) == 0);
+            CHECA(cg_softmax_potenciais(vv, 16.0, p16) == 0);
+            CHECA(cg_softmax_potenciais(vv, 1.0, p1) == 0);
+            CHECA(p16[0] < p4[0]);
+            CHECA(p1[0] > p4[0]);
+            /* Monótono: a ordem das probs segue a dos potenciais. */
+            vv[1] = 20;
+            CHECA(cg_softmax_potenciais(vv, 4.0, p4) == 0);
+            CHECA(p4[0] > p4[1]);
+            CHECA(p4[1] > p4[2]);
+        }
+        /* Erros: NULL; temp <= 0 usa o padrão. */
+        CHECA(cg_softmax_potenciais(NULL, 4.0, pp) != 0);
+        CHECA(cg_softmax_potenciais(vv, 4.0, NULL) != 0);
+        CHECA(cg_softmax_potenciais(vv, 0.0, pp) == 0);
+    }
+    /* --- Amostragem (frente 2): determinística, temp 1,0 = guloso --- */
+    {
+        AutoregressiveNet net;
+        Vocabulary v;
+        Nucleo5 n5;
+        CerebroGen cg;
+        double perda;
+        int prompt[8], out_g[20], out_a[20], out_b[20];
+        int n_g, n_a, n_b, i;
+        ar_init(&net, AR_CHAR_CONTEXT, AR_CHAR_DIM, 0);
+        net.char_mode = 1;
+        vocab_init(&v, 0);
+        perda = ar_train_text(&net, &v,
+                              "abcabcabcabcabcabcabcabcabcabc", 50);
+        CHECA(perda > 0.0);
+        n5_init(&n5);
+        CHECA(n5_semear(&n5, 2000) == 0);
+        CHECA(cg_importar(&cg, &n5, &net, &v, 0.0, 1) == 0);
+        CHECA(tokenizer_encode_char("ab", prompt, 8) == 2);
+        /* temp 1,0 (argmax) */
+        cg.temp_amostragem = 1.0;
+        n_g = cg_gerar(&cg, prompt, 2, 20, out_g, NULL, 0, NULL);
+        CHECA(n_g > 0);
+        /* temp 1,3 duas vezes: idêntico (determinístico) */
+        cg.temp_amostragem = 1.3;
+        n_a = cg_gerar(&cg, prompt, 2, 20, out_a, NULL, 0, NULL);
+        n_b = cg_gerar(&cg, prompt, 2, 20, out_b, NULL, 0, NULL);
+        CHECA(n_a == n_b);
+        for (i = 0; i < n_a; i++)
+            CHECA(out_a[i] == out_b[i]);
+        /* temp 1,0 de novo: igual ao guloso */
+        cg.temp_amostragem = 1.0;
+        n_b = cg_gerar(&cg, prompt, 2, 20, out_b, NULL, 0, NULL);
+        CHECA(n_b == n_g);
+        for (i = 0; i < n_g; i++)
+            CHECA(out_b[i] == out_g[i]);
+        /* os tokens amostrados são válidos (1..63) */
+        for (i = 0; i < n_a; i++)
+            CHECA(out_a[i] >= 1 && out_a[i] <= 63);
+        ar_free(&net);
+        vocab_free(&v);
+        n5_free(&n5);
+    }
 }
 
 /* ---------------- Ambiente mental ---------------- */
@@ -4217,6 +5125,7 @@ int main(void)
     teste_vocab();
     teste_tokenizer();
     teste_autoregressivo();
+    teste_modo_caracteres();
     teste_continuo();
     teste_conhecimento();
     teste_memoria();
@@ -4228,6 +5137,8 @@ int main(void)
     teste_reconstrucao();
     teste_nucleo5();
     teste_persistencia_nucleo();
+    teste_peso_posicional();
+    teste_cerebro_geracao();
     teste_mental();
     teste_servidor();
     teste_autonomo();

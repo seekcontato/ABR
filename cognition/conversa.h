@@ -89,6 +89,17 @@ typedef struct {
     size_t n_palavras_n5;       /* palavras devolvidas pelo compacto */
     char palavras_n5[256];      /* nomes das palavras, ", " */
     size_t disp_n5[3];          /* disparos por região no compacto */
+    /* --- Geração no cérebro (o modelo mora no núcleo) ---
+     * Quando o motor tem o gerador ligado, a resposta nasce da
+     * ativação dos neurônios, não da tabela. Os números abaixo
+     * são o diagnóstico da geração (passos de núcleo, disparos,
+     * potenciais lidos) e aparecem no raciocínio. */
+    int usou_cerebro;           /* 1 = gerou no cérebro */
+    uint64_t n_passos_cerebro;  /* passos de núcleo na geração */
+    uint64_t n_disparos_cerebro; /* disparos durante a geração */
+    int cerebro_maior_v;        /* maior potencial lido */
+    int cerebro_menor_v;        /* menor potencial lido */
+    size_t cerebro_saturados;   /* saídas com |v| == 127 */
     char answer[CHAT_ANSWER_MAX];
     GenStep steps[CHAT_MAX_STEPS];
     size_t n_steps;             /* passos verbosos (0 quando é fato

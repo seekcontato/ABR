@@ -34,18 +34,27 @@ int *cont_encode_text(AutoregressiveNet *net, Vocabulary *v,
 
     if (!net || !v || !text || !*text || !out_n)
         return NULL;
-    /* Reserva os tokens especiais primeiro: ids fixos 0 e 1. */
-    if (vocab_add(v, AR_BOS) != AR_BOS_ID)
-        return NULL;
-    if (vocab_add(v, AR_FIM) != AR_FIM_ID)
-        return NULL;
+    /* Reserva os tokens especiais primeiro: ids fixos 0 e 1. No
+     * modo caracteres, semeia o vocabulário fixo de 64 (que já
+     * inclui <bos>/<fim>); no modo palavra, adiciona os dois. */
+    if (net->char_mode) {
+        if (tokenizer_vocab_init_char(v) != 0)
+            return NULL;
+    } else {
+        if (vocab_add(v, AR_BOS) != AR_BOS_ID)
+            return NULL;
+        if (vocab_add(v, AR_FIM) != AR_FIM_ID)
+            return NULL;
+    }
     /* O texto pode ter, no pior caso, 1 token por byte. */
     cap = strlen(text) + 3;
     ids = (int *)malloc(cap * sizeof(int));
     if (!ids)
         return NULL;
     ids[n++] = AR_BOS_ID;
-    r = tokenizer_encode(v, text, ids + 1, cap - 2);
+    r = net->char_mode
+            ? tokenizer_encode_char(text, ids + 1, cap - 2)
+            : tokenizer_encode(v, text, ids + 1, cap - 2);
     if (r < 0) {
         free(ids);
         return NULL;

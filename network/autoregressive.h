@@ -31,22 +31,33 @@
 
 #define AR_CONTEXT 4          /* quantos tokens de contexto (K) */
 #define AR_DIM 16             /* dimensão dos embeddings (D) */
+#define AR_CHAR_CONTEXT 16    /* contexto do modo caracteres (K): medido em 2026-12-11 — K=16 teve a menor perda (2,01/2,32) contra K=32 (2,20/2,49) e K=48 (2,29/2,57); a média ponderada por recência dilui os caracteres recentes quando K cresce; dim=128 não mudou nada (capacidade não é o gargalo) */
+#define AR_CHAR_DIM 64
 #define AR_LR_DEFAULT 0.1f    /* taxa de aprendizagem padrão */
 #define AR_BOS "<bos>"
 #define AR_FIM "<fim>"
 #define AR_BOS_ID 0
 #define AR_FIM_ID 1
-#define AR_FORMAT_VERSION 2   /* versão do arquivo de pesos (v2: + registro de textos treinados) */
+#define AR_FORMAT_VERSION 4   /* versão do arquivo de pesos (v4: + pesos posicionais aprendidos; v3: + modo palavra/caracteres; v2: + registro de textos treinados) */
 #define AR_FORMAT_VERSION_MIN 1  /* versão mais antiga legível (v1: sem o registro) */
 
 typedef struct {
     int context;      /* K: tokens de contexto */
     int dim;          /* D: dimensão dos embeddings */
     float lr;         /* taxa de aprendizagem (SGD) */
+    int char_mode;    /* 0 = modo palavras (padrão), 1 = modo caracteres (vocabulário fixo de 64, ver tokenizer.h) */
     int vocab_cap;    /* capacidade alocada das matrizes (nº de tokens) */
     float *emb;       /* [vocab_cap][dim]: embeddings de entrada */
     float *w;         /* [vocab_cap][dim]: pesos de saída */
     float *bias;      /* [vocab_cap]: viés de saída */
+    /* Peso posicional aprendido (v4, frente 1(a)): um peso por
+     * posição da janela, substituindo a recência fixa linear.
+     * h = soma_p pos_w[p] * emb[ctx[p]]; soma dos pesos = 1,
+     * todos >= 0 (projeção após cada passo SGD). Inicia linear
+     * ((p+1)/soma(1..K)); arquivos v<=3 carregam com o linear.
+     * O cérebro realiza pos_w pela escala por posição na
+     * importação (r_p = pos_w[p]/B_p, ver cerebro_geracao.c). */
+    float *pos_w;     /* [context]: peso treinável por posição */
     uint64_t trained_tokens;  /* tokens de treino processados */
     uint64_t epochs;          /* épocas completas de treino */
     uint64_t *text_hashes;    /* hashes (FNV-1a) dos textos já treinados (v0.4.0) */
@@ -103,15 +114,23 @@ int ar_generate(const AutoregressiveNet *net, const Vocabulary *v,
 int ar_hash_add(AutoregressiveNet *net, uint64_t hash);
 int ar_hash_has(const AutoregressiveNet *net, uint64_t hash);
 
-/* Salva rede + vocabulário em arquivo (formato weights.bin v2, ver
- * MODELO.md §12.5 e §13.3: v1 + registro de hashes dos textos
- * treinados). Retorna 0 ou -1. */
+/* Peso posicional da posição p (0 = mais antiga, context-1 = mais
+ * recente): pos_w[p] quando alocado, senão o linear (p+1)/soma(1..K).
+ * É o que a importação do cérebro usa para realizar o perfil. */
+float ar_pos_peso(const AutoregressiveNet *net, int p);
+
+/* Salva rede + vocabulário em arquivo (formato weights.bin v4, ver
+ * MODELO.md §12.5 e §13.3: v4 + pesos posicionais; v3 + modo
+ * palavra/caracteres, para um modelo de caracteres nunca ser
+ * carregado como palavra e vice-versa). Retorna 0 ou -1. */
 int ar_save(const AutoregressiveNet *net, const Vocabulary *v,
             const char *path);
 
 /* Carrega rede + vocabulário de um arquivo (o vocabulário é
  * reconstruído do arquivo; a rede é reinicializada com os pesos
- * salvos). Aceita v1 (sem registro de hashes) e v2. Retorna 0 ou -1. */
+ * salvos). Aceita v1, v2, v3 e v4. v1/v2 são sempre modo palavras;
+ * v3 traz o modo no cabeçalho; v4 traz também os pesos posicionais
+ * (v<=3 carregam com o linear). Retorna 0 ou -1. */
 int ar_load(AutoregressiveNet *net, Vocabulary *v, const char *path);
 
 #endif /* ABR_AUTOREGRESSIVE_H */

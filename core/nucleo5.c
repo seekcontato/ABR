@@ -392,6 +392,61 @@ int n5_reservar_bloco(Nucleo5 *n, int regiao, size_t n_neuronios)
     return n5_alocar_bloco(n, regiao, n_neuronios);
 }
 
+int n5_estender_bloco0(Nucleo5 *n, int regiao, size_t minimo)
+{
+    N5RegiaoSt *reg;
+    N5Bloco *bl;
+    size_t dens, velho, i;
+    int8_t *nv, *nth, *nw, *ntr;
+    uint8_t *ne, *nfl;
+    uint16_t *ntgt;
+    if (!n || regiao < 0 || regiao >= N5_N_REGIOES || minimo == 0 ||
+        minimo > N5_BLOCK)
+        return -1;
+    reg = &n->regiao[regiao];
+    if (reg->n_blocos == 0)
+        return -1;
+    bl = &reg->blocos[0];
+    if (bl->n_neuronios >= minimo)
+        return 0;
+    dens = (size_t)n5_densidade(regiao);
+    velho = bl->n_neuronios;
+    /* Realloc de cada array primeiro (ponteiros temporários): se
+     * um falhar, o bloco segue intacto (n_neuronios não muda). */
+    nv = (int8_t *)realloc(bl->v, minimo * sizeof(int8_t));
+    ne = (uint8_t *)realloc(bl->e, minimo * sizeof(uint8_t));
+    nth = (int8_t *)realloc(bl->th, minimo * sizeof(int8_t));
+    nfl = (uint8_t *)realloc(bl->fl, minimo * sizeof(uint8_t));
+    nw = (int8_t *)realloc(bl->w, minimo * dens * sizeof(int8_t));
+    ntgt =
+        (uint16_t *)realloc(bl->tgt, minimo * dens * sizeof(uint16_t));
+    ntr = (int8_t *)realloc(bl->tr, minimo * dens * sizeof(int8_t));
+    if (!nv || !ne || !nth || !nfl || !nw || !ntgt || !ntr)
+        return -1;
+    bl->v = nv;
+    bl->e = ne;
+    bl->th = nth;
+    bl->fl = nfl;
+    bl->w = nw;
+    bl->tgt = ntgt;
+    bl->tr = ntr;
+    for (i = velho; i < minimo; i++) {
+        size_t t;
+        bl->v[i] = 0;
+        bl->e[i] = 0xFF;
+        bl->th[i] = 0;
+        bl->fl[i] = 0;
+        for (t = 0; t < dens; t++) {
+            bl->w[i * dens + t] = 0;
+            bl->tgt[i * dens + t] = 0;
+            bl->tr[i * dens + t] = 0;
+        }
+    }
+    reg->n_neuronios += minimo - velho;
+    bl->n_neuronios = minimo;
+    return 0;
+}
+
 int n5_semear(Nucleo5 *n, size_t total)
 {
     size_t quant[N5_N_REGIOES];
@@ -710,7 +765,10 @@ void n5_passo(Nucleo5 *n)
         if (!(b->fl[li] & N5_FL_PRE))
             continue;
         n5_propagar_fonte(n, r, idx);
-        n5_ponte(n, r, idx);
+        /* Pontes desligadas na pontuação isolada (geração no
+         * cérebro): só os neurônios do modelo disparam. */
+        if (!n->sem_pontes)
+            n5_ponte(n, r, idx);
     }
 
     /* 2. Atualização da fileira: decaimento, disparo, energia. */
@@ -843,6 +901,24 @@ void n5_aprender(Nucleo5 *n)
 }
 
 /* --- reconstrução compacta --- */
+
+int n5_injetar(Nucleo5 *n, int regiao, size_t idx, int valor)
+{
+    N5Bloco *b;
+    size_t li;
+    if (!n || !n5_resolver(n, regiao, idx, &b, &li))
+        return -1;
+    b->v[li] = n5_s8((int)b->v[li] + valor);
+    n5_tocar(n, regiao, idx);
+    return 0;
+}
+
+void n5_sem_pontes(Nucleo5 *n, int sem)
+{
+    if (!n)
+        return;
+    n->sem_pontes = sem ? 1 : 0;
+}
 
 int n5_estimular_palavra(Nucleo5 *n, int word_id)
 {

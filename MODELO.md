@@ -471,6 +471,67 @@ A carga aceita v1 e v2: um arquivo v1 carrega normalmente, com o
 registro vazio (0 textos). Salvar um modelo v1 carregado o regrava
 como v2.
 
+### 13.5b Formato de pesos (weights.bin v3): modo caracteres
+
+A v3 é a v2 mais o modo do modelo, logo depois da taxa de
+aprendizagem:
+
+```
+"ABRW" (4 bytes)
+u32 versão (= 3)
+u32 contexto (K) | u32 dimensão (D) | u32 nº de tokens (V)
+u64 tokens treinados | u64 épocas
+f32 taxa de aprendizagem
+u32 modo (0 = palavras, 1 = caracteres)
+V palavras: u32 tamanho + bytes (sem '\0'), em ordem de id
+V*D f32: embeddings E (linha por token)
+V*D f32: pesos de saída W (linha por token)
+V f32: viés b
+u32 nº de hashes de textos treinados
+n_hashes x u64: hashes FNV-1a dos textos (ordem de treino)
+```
+
+A carga aceita v1, v2 e v3: v1/v2 são sempre modo palavras; v3
+traz o modo no cabeçalho. Um modelo de caracteres tem
+obrigatoriamente V = 64 (ver MODO-CARACTERES.md) e o vocabulário
+carregado é conferido contra o alfabeto — arquivo com modo 1 e
+vocabulário diferente é recusado. Salvar um modelo v1/v2 carregado
+o regrava como v3 (modo palavras).
+
+### 13.5c Formato de pesos (weights.bin v4): peso posicional aprendido
+
+A v4 é a v3 mais os pesos posicionais (frente 1(a) do
+CEREBRO-GERACAO.md), logo depois do modo:
+
+```
+"ABRW" (4 bytes)
+u32 versão (= 4)
+u32 contexto (K) | u32 dimensão (D) | u32 nº de tokens (V)
+u64 tokens treinados | u64 épocas
+f32 taxa de aprendizagem
+u32 modo (0 = palavras, 1 = caracteres)
+K f32: pesos posicionais pos_w (um por posição da janela,
+  0 = mais antiga; soma 1, todos >= 0)
+V palavras: u32 tamanho + bytes (sem '\0'), em ordem de id
+V*D f32: embeddings E (linha por token)
+V*D f32: pesos de saída W (linha por token)
+V f32: viés b
+u32 nº de hashes de textos treinados
+n_hashes x u64: hashes FNV-1a dos textos (ordem de treino)
+```
+
+O forward usa `h = soma_p pos_w[p] * E[ctx[p]]` (antes, o peso
+fixo linear `(p+1)/soma(1..K)`). O gradiente é
+`d pos_w[p] = soma_d dh[d] * E[ctx[p]][d]`, com taxa `lr/dim`
+(o gradiente soma `dim` termos), e depois de cada passo o perfil
+é projetado no simplex (corta negativos, soma 1). Arquivos v<=3
+carregam com o linear (o comportamento antigo é preservado).
+O kernel GPU usa pesos lineares fixos: o treino por GPU só
+acontece enquanto pos_w ainda é o linear; com pos_w aprendido,
+o treino cai para a CPU. O cérebro realiza pos_w nos dois modos
+(temporal: escala por posição que desfaz o decaimento; uniforme:
+escala direta, sem decaimento) — ver CEREBRO-GERACAO.md.
+
 ### 13.6 Preservação do conhecimento anterior
 
 O que garante que o treino contínuo não apaga o que já foi

@@ -102,6 +102,42 @@ int gen_encode_prompt(const Vocabulary *v, const char *text,
     return (int)n;
 }
 
+int gen_encode_prompt_char(const Vocabulary *v, const char *text,
+                           int *out_ids, size_t max_ids)
+{
+    if (!v || !text || !out_ids)
+        return -1;
+    return tokenizer_encode_char(text, out_ids, max_ids);
+}
+
+/* 1 se a palavra tem ao menos uma letra ou dígito (mesma regra do
+ * `has_word` da avaliação de hipóteses, mental/environment.c). */
+static int palavra_tem_letra(const char *w)
+{
+    size_t i;
+    if (!w)
+        return 0;
+    for (i = 0; w[i]; i++) {
+        unsigned char c = (unsigned char)w[i];
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') || c >= 0x80)
+            return 1;
+    }
+    return 0;
+}
+
+int gen_tem_conteudo(const Vocabulary *v, const int *ids, size_t n_ids)
+{
+    size_t i;
+    if (!v || !ids)
+        return 0;
+    for (i = 0; i < n_ids; i++) {
+        if (palavra_tem_letra(vocab_word(v, ids[i])))
+            return 1;
+    }
+    return 0;
+}
+
 /* Preenche o passo com as 3 maiores probabilidades (sem o <bos>,
  * id 0, que nunca é alvo). As candidatas saem em ordem decrescente.
  * `probs` tem vocab_size(v) entradas. Retorna o id da candidata 0
@@ -210,7 +246,8 @@ static int gen_generate_top3_impl(const AutoregressiveNet *net,
                                   size_t *out_n_steps, float temp,
                                   unsigned int seed,
                                   const int *boost_ids, size_t n_boost,
-                                  size_t *out_n_boosted)
+                                  size_t *out_n_boosted,
+                                  int primeiro_com_conteudo)
 {
     int *window;
     float *probs;
@@ -255,6 +292,24 @@ static int gen_generate_top3_impl(const AutoregressiveNet *net,
                     continue;
                 p = probs[id] + GEN_KNOWLEDGE_BOOST;
                 probs[id] = p > 1.0f ? 1.0f : p;
+            }
+        }
+        /* Retentativa (`primeiro_com_conteudo`): o primeiro token
+         * tem que ter conteúdo (letra ou dígito) — pontuação pura
+         * e <fim> são zerados neste passo. Se o modelo saturou
+         * numa pontuação ("?" com prob 1.00 depois do treino
+         * autônomo de "??"), nenhuma temperatura escapa pelo
+         * sorteio entre os top-3: o "?" voltaria e o corte seria
+         * vazio de novo. Com o primeiro token de conteúdo, o corte
+         * tem pelo menos ele. Os passos seguintes são normais (um
+         * "." no meio termina a frase). Só a retentativa usa isto;
+         * a tentativa gulosa é o modelo como é. */
+        if (primeiro_com_conteudo && t == 0) {
+            size_t j;
+            for (j = 1; j < vs; j++) {
+                if (j == (size_t)AR_FIM_ID ||
+                    !palavra_tem_letra(vocab_word(v, (int)j)))
+                    probs[j] = 0.0f;
             }
         }
         st = &steps[n_steps];
@@ -306,7 +361,7 @@ int gen_generate_top3(const AutoregressiveNet *net, const Vocabulary *v,
 {
     return gen_generate_top3_impl(net, v, prompt_ids, n_prompt,
                                   max_tokens, out_ids, steps, max_steps,
-                                  out_n_steps, 1.0f, 0, NULL, 0, NULL);
+                                  out_n_steps, 1.0f, 0, NULL, 0, NULL, 0);
 }
 
 int gen_generate_top3_temp(const AutoregressiveNet *net,
@@ -319,7 +374,7 @@ int gen_generate_top3_temp(const AutoregressiveNet *net,
 {
     return gen_generate_top3_impl(net, v, prompt_ids, n_prompt,
                                   max_tokens, out_ids, steps, max_steps,
-                                  out_n_steps, temp, seed, NULL, 0, NULL);
+                                  out_n_steps, temp, seed, NULL, 0, NULL, 0);
 }
 
 int gen_generate_top3_knowledge(const AutoregressiveNet *net,
@@ -334,7 +389,7 @@ int gen_generate_top3_knowledge(const AutoregressiveNet *net,
     return gen_generate_top3_impl(net, v, prompt_ids, n_prompt,
                                   max_tokens, out_ids, steps, max_steps,
                                   out_n_steps, 1.0f, 0,
-                                  boost_ids, n_boost, out_n_boosted);
+                                  boost_ids, n_boost, out_n_boosted, 0);
 }
 
 int gen_generate_top3_temp_knowledge(const AutoregressiveNet *net,
@@ -350,7 +405,28 @@ int gen_generate_top3_temp_knowledge(const AutoregressiveNet *net,
     return gen_generate_top3_impl(net, v, prompt_ids, n_prompt,
                                   max_tokens, out_ids, steps, max_steps,
                                   out_n_steps, temp, seed,
-                                  boost_ids, n_boost, out_n_boosted);
+                                  boost_ids, n_boost, out_n_boosted, 0);
+}
+
+/* Retentativa do chat: igual a `gen_generate_top3_temp_knowledge`,
+ * mas o primeiro token tem que ter conteúdo (letra ou dígito):
+ * pontuação pura e <fim> são zerados no primeiro passo. É o que
+ * impede a retentativa de cair no mesmo beco da tentativa gulosa
+ * quando o modelo saturou numa pontuação (P("?") = 1.00). */
+int gen_generate_top3_temp_knowledge_retry(const AutoregressiveNet *net,
+                                     const Vocabulary *v,
+                                     const int *prompt_ids, size_t n_prompt,
+                                     int max_tokens, int *out_ids,
+                                     GenStep *steps, size_t max_steps,
+                                     size_t *out_n_steps, float temp,
+                                     unsigned int seed,
+                                     const int *boost_ids, size_t n_boost,
+                                     size_t *out_n_boosted)
+{
+    return gen_generate_top3_impl(net, v, prompt_ids, n_prompt,
+                                  max_tokens, out_ids, steps, max_steps,
+                                  out_n_steps, temp, seed,
+                                  boost_ids, n_boost, out_n_boosted, 1);
 }
 
 size_t gen_cut_sentence(const Vocabulary *v, const int *ids, size_t n_ids)
@@ -370,6 +446,12 @@ size_t gen_cut_sentence(const Vocabulary *v, const int *ids, size_t n_ids)
         if (w[0] != '\0' && w[1] == '\0' &&
             (w[0] == '.' || w[0] == '?' || w[0] == '!'))
             return i + 1;
+        /* Quebra de linha (só existe como token no modo caracteres):
+         * a frase acaba antes dela — a resposta não vaza para a
+         * linha seguinte. No modo palavra não há token "\n", então
+         * nada muda lá. */
+        if (w[0] == '\n' && w[1] == '\0')
+            return i;
         /* Próximo turno ("senhor :" / "abr :"): para antes dele. */
         if (i + 1 < n_ids &&
             ((ids[i] == id_senhor && id_senhor >= 0) ||
@@ -393,12 +475,29 @@ size_t gen_cut_sentence_skip(const Vocabulary *v, const int *ids,
     id_abr = vocab_id(v, "abr");
     id_dois = vocab_id(v, ":");
     /* Marcadores de turno no começo: o modelo "pegou o turno"
-     * antes de responder — descarta e recomeça depois deles. */
-    while (off + 1 < n_ids &&
-           ((ids[off] == id_senhor && id_senhor >= 0) ||
-            (ids[off] == id_abr && id_abr >= 0)) &&
-           ids[off + 1] == id_dois && id_dois >= 0)
-        off += 2;
+     * antes de responder — descarta e recomeça depois deles.
+     * Quebras de linha no começo (só existem como token no modo
+     * caracteres): o modelo separa a fala da resposta com "\n"
+     * ("oi." -> "\n" -> próxima fala) — descarta e recomeça
+     * depois delas. Sem isto, uma geração que começa com "\n"
+     * cortava em 0 e caía no "não sei" mesmo com a resposta
+     * inteira logo depois. No modo palavra não há token "\n",
+     * então nada muda lá. */
+    while (off < n_ids) {
+        const char *w = vocab_word(v, ids[off]);
+        if (w && w[0] == '\n' && w[1] == '\0') {
+            off++;
+            continue;
+        }
+        if (off + 1 < n_ids &&
+            ((ids[off] == id_senhor && id_senhor >= 0) ||
+             (ids[off] == id_abr && id_abr >= 0)) &&
+            ids[off + 1] == id_dois && id_dois >= 0) {
+            off += 2;
+            continue;
+        }
+        break;
+    }
     if (off >= n_ids)
         return 0;
     if (out_offset)

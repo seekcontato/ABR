@@ -87,6 +87,8 @@ typedef struct {
  * rede + vocabulário (opcionais — sem eles, não há pensamento do
  * modelo) e núcleo (opcional — sem ele, não há reconstrução: a
  * geração usa só a tabela). O motor não é dono de nenhum deles. */
+typedef struct CerebroGen CerebroGen;
+
 typedef struct {
     KnowledgeBase *kb;
     Memory *mem;                    /* NULL = sem memória */
@@ -95,6 +97,10 @@ typedef struct {
     Brain *brain;                   /* NULL = sem núcleo */
     Nucleo5 *nucleo5;               /* NULL = sem núcleo compacto
                                      * (5M, INT8) */
+    CerebroGen *cerebro;            /* NULL = geração pela tabela;
+                                     * não-NULL = o modelo mora no
+                                     * núcleo e a geração nasce dele
+                                     * (só modo caracteres) */
 } CogEngine;
 
 /* Inicializa o motor (kb é obrigatório; os demais podem ser NULL).
@@ -111,6 +117,11 @@ void cog_usar_nucleo(CogEngine *e, Brain *b);
  * passa também por ele (Tokens -> Ativação -> Memória -> Tokens).
  * `n` NULL desliga. O motor não é dono do núcleo. */
 void cog_usar_nucleo5(CogEngine *e, Nucleo5 *n);
+
+/* Liga o GERADOR DO CÉREBRO ao motor: a partir daí o `chat_reply`
+ * gera com o núcleo (o modelo importado), não com a tabela. `cg`
+ * NULL desliga (volta a tabela). O motor não é dono do gerador. */
+void cog_usar_cerebro(CogEngine *e, CerebroGen *cg);
 
 /* Interpreta a pergunta: detecta o tipo e extrai o alvo (o texto
  * depois do prefixo, sem artigos e sem '?'). Escreve o alvo em

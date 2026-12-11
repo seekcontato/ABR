@@ -97,10 +97,25 @@ runtime e a integração geral — isso vem nas próximas versões
   (taxa 0.1, pesos iniciais determinísticos). Tokens especiais
   `<bos>` (id 0) e `<fim>` (id 1). Geração gulosa (argmax), parando
   em `<fim>`.
-- **Pesos** (weights.bin v2): salva e carrega rede + vocabulário em
+- **Pesos** (weights.bin v3): salva e carrega rede + vocabulário em
   arquivo binário (magic "ABRW"), base do `weights.bin` do plano §13.
-  A v2 guarda também o registro de hashes dos textos treinados; a v1
-  (da v0.3.0) continua carregando, com o registro vazio.
+  A v3 guarda o modo do modelo (palavras ou caracteres) e o registro
+  de hashes dos textos treinados; v1 e v2 continuam carregando
+  (sempre modo palavras, v1 com o registro vazio).
+- **Modo caracteres** (ver `MODO-CARACTERES.md`): `abr treinar
+  <arquivo.txt> [epocas] [saida] --char` treina um modelo que gera
+  letra por letra, com vocabulário fixo de 64 tokens (alfabeto de 62
+  caracteres). Nos demais comandos (`continuar`, `retomar`, `gerar`,
+  `conversar`), `--char` só valida o modo do arquivo — o modo salvo
+  é que manda.
+- **Geração no cérebro** (ver `CEREBRO-GERACAO.md`): `abr gerar
+  --char --cerebro "texto"` e `abr conversar ... --char --cerebro`
+  importam o modelo de caracteres para dentro do núcleo (64
+  caracteres, 4.160 sinapses na Ativação) e geram a partir da
+  ativação dos neurônios, sem consultar a tabela. Modo temporal por
+  padrão (`ABR_CEREBRO_MODO=uniforme` alterna). Veredito medido:
+  o cérebro ainda não gera melhor que a tabela (o temporal acerta
+  81% do top-1 por passo, mas o erro se acumula no rollout).
 - **Treino e geração** (`main.c`): `abr treinar <arquivo.txt>
   [epocas] [saida]` treina com um texto e salva o modelo (padrão:
   100 épocas, `abr.bin`); `abr gerar "texto" [n_tokens] [modelo]`

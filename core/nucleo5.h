@@ -163,6 +163,15 @@ typedef struct {
     int teto_travado;       /* 1 = criação travada (4 degraus ou 512 MiB) */
     uint64_t reciclados;    /* neurônios reciclados (acumulado) */
     uint64_t podadas;       /* sinapses podadas (acumulado) */
+    /* Pontuação isolada (geração no cérebro): 1 = o passo NÃO
+     * executa as pontes entre regiões. A geração do cérebro é um
+     * cálculo controlado: só os neurônios do modelo podem
+     * disparar — um espelho acordado pela ponte propagaria
+     * sinapses aleatórias para dentro das saídas e a geração
+     * deixaria de ser determinística (a mesma fala daria
+     * respostas diferentes entre duas rodadas). Fora da
+     * pontuação, as pontes funcionam normalmente. */
+    int sem_pontes;
     size_t ram_max_bytes;   /* guarda de memória */
     uint32_t *ativos;       /* fileira: id empacotado (região<<24)|idx */
     size_t n_ativos, cap_ativos;
@@ -221,6 +230,16 @@ int n5_semear(Nucleo5 *n, size_t total);
  * salvo sem semear nada novo. Retorna o índice do bloco ou -1. */
 int n5_reservar_bloco(Nucleo5 *n, int regiao, size_t n_neuronios);
 
+/* Estende o bloco 0 da região r até `minimo` neurônios (realloc
+ * dos arrays; os neurônios novos nascem zerados, com energia
+ * cheia e sinapses zeradas — inertes até que alguém as escreva).
+ * Usado pela geração no cérebro (modo por posição), que precisa
+ * de mais neurônios contíguos no bloco 0 da Ativação do que os
+ * 1.000 semeados. Não toca nos neurônios existentes nem nas suas
+ * sinapses. Retorna 0 (já tinha ou estendeu) ou -1 (sem blocos,
+ * `minimo` acima de N5_BLOCK, ou sem memória). */
+int n5_estender_bloco0(Nucleo5 *n, int regiao, size_t minimo);
+
 /* Quantos neurônios / sinapses há no núcleo (total e por região). */
 size_t n5_n_neuronios(const Nucleo5 *n);
 size_t n5_n_neuronios_regiao(const Nucleo5 *n, int regiao);
@@ -263,6 +282,18 @@ void n5_aprender(Nucleo5 *n);
 /* Estimula o neurônio de Tokens de uma palavra (hash determinístico
  * do id) e o rotula com ela. Retorna 0 ou -1 (sem Tokens). */
 int n5_estimular_palavra(Nucleo5 *n, int word_id);
+
+/* Injeta um estímulo num neurônio qualquer (região, índice global):
+ * soma `valor` ao potencial (saturante) e o traz para a fileira.
+ * É o gancho de entrada do cérebro-gerador: os neurônios do modelo
+ * são estimulados por aqui (o estímulo de um caractere de contexto
+ * é N5_ESTIMULO). Retorna 0 ou -1 (região/índice inválido). */
+int n5_injetar(Nucleo5 *n, int regiao, size_t idx, int valor);
+
+/* Liga/desliga as pontes entre regiões nos passos seguintes
+ * (`sem` != 0 desliga). Usado pela geração no cérebro para isolar
+ * a pontuação (ver o campo `sem_pontes`). */
+void n5_sem_pontes(Nucleo5 *n, int sem);
 
 /* Reconstrução compacta: estimula os neurônios de Tokens das
  * palavras (e os seus espelhos em Ativação e Memória), roda

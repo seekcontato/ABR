@@ -422,7 +422,11 @@ static int model_suggest(const AutoregressiveNet *net, Vocabulary *vocab,
     ctx = (int *)malloc((size_t)net->context * sizeof(int));
     if (!ids || !ctx)
         goto fim;
-    n_enc = tokenizer_encode(vocab, text, ids, cap);
+    /* No modo caracteres o vocabulário é fixo e a codificação é
+     * letra por letra. */
+    n_enc = net->char_mode
+                ? tokenizer_encode_char(text, ids, cap)
+                : tokenizer_encode(vocab, text, ids, cap);
     if (n_enc <= 0)
         goto fim;
     n_ids = (size_t)n_enc;
@@ -484,6 +488,7 @@ int cog_init(CogEngine *e, KnowledgeBase *kb, Memory *mem,
     e->vocab = vocab;
     e->brain = NULL;
     e->nucleo5 = NULL;
+    e->cerebro = NULL;
     return 0;
 }
 
@@ -499,6 +504,13 @@ void cog_usar_nucleo5(CogEngine *e, Nucleo5 *n)
     if (!e)
         return;
     e->nucleo5 = n;
+}
+
+void cog_usar_cerebro(CogEngine *e, CerebroGen *cg)
+{
+    if (!e)
+        return;
+    e->cerebro = cg;
 }
 
 int cog_ask(CogEngine *e, const char *question, CogAnswer *ans)

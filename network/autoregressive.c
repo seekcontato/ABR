@@ -3,7 +3,7 @@
  *
  * Modelo log-linear (ver MODELO.md §12): média dos embeddings dos
  * últimos K tokens -> camada linear -> softmax. Treino por SGD com
- * entropia cruzada. Pesos salvos em formato weights.bin v1.
+ * entropia cruzada. Pesos salvos em formato weights.bin v4.
  *
  * Por que este modelo (e não contagem de n-gramas nem transformer):
  * é uma rede neural de verdade (embeddings + pesos treináveis), cabe
@@ -65,6 +65,14 @@ static void ar_reset_rng(void)
     ar_rng_state = 123456789u;
 }
 
+/* Pesos posicionais (frente 1(a)): definidos após ar_free. */
+static void ar_pos_init_linear(AutoregressiveNet *net);
+static void ar_pos_projetar(AutoregressiveNet *net);
+static float ar_pos_linear_peso(const AutoregressiveNet *net, int p);
+#ifdef ABR_HAVE_GPU
+static int ar_pos_eh_linear(const AutoregressiveNet *net);
+#endif
+
 int ar_init(AutoregressiveNet *net, int context, int dim, float lr)
 {
     if (!net)
@@ -72,16 +80,24 @@ int ar_init(AutoregressiveNet *net, int context, int dim, float lr)
     net->context = context > 0 ? context : AR_CONTEXT;
     net->dim = dim > 0 ? dim : AR_DIM;
     net->lr = lr > 0.0f ? lr : AR_LR_DEFAULT;
+    net->char_mode = 0;
     net->vocab_cap = 0;
     net->emb = NULL;
     net->w = NULL;
     net->bias = NULL;
+    net->pos_w = NULL;
     net->trained_tokens = 0;
     net->epochs = 0;
     net->text_hashes = NULL;
     net->n_text_hashes = 0;
     net->cap_text_hashes = 0;
     ar_reset_rng();
+    /* Peso posicional: nasce linear ((p+1)/soma(1..K)) e aprende
+     * com o treino (ver ar_pos_projetar). */
+    net->pos_w = (float *)malloc((size_t)net->context * sizeof(float));
+    if (!net->pos_w)
+        return -1;
+    ar_pos_init_linear(net);
     return 0;
 }
 
@@ -92,15 +108,84 @@ void ar_free(AutoregressiveNet *net)
     free(net->emb);
     free(net->w);
     free(net->bias);
+    free(net->pos_w);
     free(net->text_hashes);
     net->emb = NULL;
     net->w = NULL;
     net->bias = NULL;
+    net->pos_w = NULL;
     net->text_hashes = NULL;
     net->vocab_cap = 0;
     net->n_text_hashes = 0;
     net->cap_text_hashes = 0;
 }
+
+/* --- Pesos posicionais (frente 1(a)) --- */
+
+/* Peso linear da posição p (o perfil fixo antigo). */
+static float ar_pos_linear_peso(const AutoregressiveNet *net, int p)
+{
+    float wsum = (float)(net->context * (net->context + 1)) / 2.0f;
+    return (float)(p + 1) / wsum;
+}
+
+float ar_pos_peso(const AutoregressiveNet *net, int p)
+{
+    if (!net || p < 0 || p >= net->context)
+        return 0.0f;
+    if (!net->pos_w)
+        return ar_pos_linear_peso(net, p);
+    return net->pos_w[p];
+}
+
+/* Inicializa pos_w com o perfil linear. */
+static void ar_pos_init_linear(AutoregressiveNet *net)
+{
+    int p;
+    if (!net || !net->pos_w)
+        return;
+    for (p = 0; p < net->context; p++)
+        net->pos_w[p] = ar_pos_linear_peso(net, p);
+}
+
+/* Projeção no simplex: corta negativos e renormaliza para soma 1.
+ * Se tudo zerou (soma 0), volta ao linear. Mantém o perfil válido
+ * depois de cada passo SGD. */
+static void ar_pos_projetar(AutoregressiveNet *net)
+{
+    int p;
+    float soma = 0.0f;
+    if (!net || !net->pos_w)
+        return;
+    for (p = 0; p < net->context; p++) {
+        if (net->pos_w[p] < 0.0f)
+            net->pos_w[p] = 0.0f;
+        soma += net->pos_w[p];
+    }
+    if (!(soma > 0.0f) || !isfinite(soma)) {
+        ar_pos_init_linear(net);
+        return;
+    }
+    for (p = 0; p < net->context; p++)
+        net->pos_w[p] /= soma;
+}
+
+/* Verdadeiro quando pos_w ainda é o linear (dentro de 1e-6): o
+ * kernel GPU usa pesos lineares fixos, então só pode treinar
+ * modelos com o perfil ainda linear (ver ar_train_ids). Só existe
+ * em builds com GPU. */
+#ifdef ABR_HAVE_GPU
+static int ar_pos_eh_linear(const AutoregressiveNet *net)
+{
+    int p;
+    if (!net || !net->pos_w)
+        return 1;
+    for (p = 0; p < net->context; p++)
+        if (fabsf(net->pos_w[p] - ar_pos_linear_peso(net, p)) > 1e-6f)
+            return 0;
+    return 1;
+}
+#endif
 
 int ar_ensure_vocab(AutoregressiveNet *net, size_t vocab_size)
 {
@@ -153,9 +238,6 @@ static int ar_forward(const AutoregressiveNet *net, const Vocabulary *v,
     size_t vs = vocab_size(v);
     size_t j, d, i;
     float mx, sum, z;
-    /* Pesos de recência: o token mais recente vale mais.
-     * w_i = (i+1) / (1+2+...+K); soma dos pesos = 1. */
-    float wsum = (float)(net->context * (net->context + 1)) / 2.0f;
 
     if (!net || !v || !ctx || !hidden || !probs || vs == 0)
         return -1;
@@ -166,7 +248,8 @@ static int ar_forward(const AutoregressiveNet *net, const Vocabulary *v,
         float wi;
         if (id < 0 || (size_t)id >= vs)
             return -1;
-        wi = (float)(i + 1) / wsum;
+        /* Peso posicional aprendido (v4); sem ele, o linear. */
+        wi = ar_pos_peso(net, (int)i);
         for (d = 0; d < (size_t)net->dim; d++)
             hidden[d] += wi * net->emb[(size_t)id * (size_t)net->dim + d];
     }
@@ -274,14 +357,46 @@ static double ar_step_bufs(AutoregressiveNet *net, const Vocabulary *v,
         net->bias[j] -= lr * g;
     }
     /* O gradiente da oculta é repartido entre os embeddings do
-     * contexto, com os mesmos pesos de recência do forward. */
-    float wsum = (float)(net->context * (net->context + 1)) / 2.0f;
-    for (i = 0; i < (size_t)net->context; i++) {
-        int id = ctx[i];
-        float wi = (float)(i + 1) / wsum;
-        for (d = 0; d < (size_t)net->dim; d++)
-            net->emb[(size_t)id * (size_t)net->dim + d] -=
-                lr * wi * dh[d];
+     * contexto, com os mesmos pesos posicionais do forward. O peso
+     * posicional também aprende: d(pos_w[i]) = soma_d dh[d] *
+     * emb[ctx[i]][d] — calculado com os embeddings ANTES da
+     * atualização (o mesmo id pode aparecer em várias posições).
+     * A taxa do pos_w é lr/dim: o gradiente soma `dim` termos, e
+     * sem a divisão cada passo moveria os pesos (da ordem de 0,01)
+     * mais que o próprio valor deles. Depois do passo, projeção
+     * no simplex (corta negativos, soma 1). */
+    {
+        float *dpos = (float *)malloc((size_t)net->context *
+                                      sizeof(float));
+        float lr_pos = lr / (float)net->dim;
+        if (!dpos) {
+            free(dh);
+            return -1.0;
+        }
+        /* Primeiro todos os gradientes (o mesmo id pode aparecer
+         * em várias posições — ex.: <bos> preenche o contexto
+         * curto — e o gradiente tem que usar o embedding de antes
+         * da atualização). */
+        for (i = 0; i < (size_t)net->context; i++) {
+            int id = ctx[i];
+            dpos[i] = 0.0f;
+            for (d = 0; d < (size_t)net->dim; d++)
+                dpos[i] += dh[d] *
+                           net->emb[(size_t)id * (size_t)net->dim + d];
+        }
+        for (i = 0; i < (size_t)net->context; i++) {
+            int id = ctx[i];
+            float wi = ar_pos_peso(net, (int)i);
+            for (d = 0; d < (size_t)net->dim; d++)
+                net->emb[(size_t)id * (size_t)net->dim + d] -=
+                    lr * wi * dh[d];
+        }
+        if (net->pos_w) {
+            for (i = 0; i < (size_t)net->context; i++)
+                net->pos_w[i] -= lr_pos * dpos[i];
+            ar_pos_projetar(net);
+        }
+        free(dpos);
     }
     free(dh);
     net->trained_tokens++;
@@ -333,7 +448,10 @@ double ar_train_ids(AutoregressiveNet *net, Vocabulary *v,
     {
         int gm = ar_gpu_mode();
         size_t vs = vocab_size(v);
-        if (gm >= 0 &&
+        /* O kernel GPU usa pesos lineares fixos: só pode treinar
+         * enquanto pos_w ainda é o linear. Com pos_w aprendido,
+         * cai para a CPU (que usa pos_w). */
+        if (gm >= 0 && ar_pos_eh_linear(net) &&
             (gm == 1 || (double)vs * (double)net->dim >= AR_GPU_MIN_WORK)) {
             double gl = -1.0;
             uint64_t gsteps = 0;
@@ -395,18 +513,27 @@ double ar_train_text(AutoregressiveNet *net, Vocabulary *v,
 
     if (!net || !v || !text || !*text || epochs < 1)
         return -1.0;
-    /* Reserva os tokens especiais primeiro: ids fixos 0 e 1. */
-    if (vocab_add(v, AR_BOS) != AR_BOS_ID)
-        return -1.0;
-    if (vocab_add(v, AR_FIM) != AR_FIM_ID)
-        return -1.0;
+    /* Reserva os tokens especiais primeiro: ids fixos 0 e 1. No
+     * modo caracteres, semeia o vocabulário fixo de 64 (que já
+     * inclui <bos>/<fim>); no modo palavra, adiciona os dois. */
+    if (net->char_mode) {
+        if (tokenizer_vocab_init_char(v) != 0)
+            return -1.0;
+    } else {
+        if (vocab_add(v, AR_BOS) != AR_BOS_ID)
+            return -1.0;
+        if (vocab_add(v, AR_FIM) != AR_FIM_ID)
+            return -1.0;
+    }
     /* O texto pode ter, no pior caso, 1 token por byte. */
     cap = strlen(text) + 3;
     ids = (int *)malloc(cap * sizeof(int));
     if (!ids)
         return -1.0;
     ids[n++] = AR_BOS_ID;
-    r = tokenizer_encode(v, text, ids + 1, cap - 2);
+    r = net->char_mode
+            ? tokenizer_encode_char(text, ids + 1, cap - 2)
+            : tokenizer_encode(v, text, ids + 1, cap - 2);
     if (r < 0) {
         free(ids);
         return -1.0;
@@ -523,7 +650,7 @@ int ar_hash_add(AutoregressiveNet *net, uint64_t hash)
     return 0;
 }
 
-/* ---- Formato weights.bin v1 (ver MODELO.md §12.5) ---- */
+/* ---- Formato weights.bin v3 (ver MODELO.md §12.5 e §13.5) ---- */
 
 #define AR_MAGIC "ABRW"
 
@@ -587,6 +714,18 @@ int ar_save(const AutoregressiveNet *net, const Vocabulary *v, const char *path)
         rc = -1;
     if (rc == 0 && write_f32(f, net->lr) != 0)
         rc = -1;
+    /* Modo (v3): 0 = palavras, 1 = caracteres. */
+    if (rc == 0 && write_u32(f, (uint32_t)(net->char_mode ? 1 : 0)) != 0)
+        rc = -1;
+    /* Pesos posicionais (v4): um float por posição da janela. */
+    if (rc == 0) {
+        int p;
+        for (p = 0; p < net->context; p++)
+            if (write_f32(f, ar_pos_peso(net, p)) != 0) {
+                rc = -1;
+                break;
+            }
+    }
     /* Vocabulário: tamanho + bytes de cada palavra, em ordem de id. */
     for (i = 0; rc == 0 && i < vs; i++) {
         const char *w = vocab_word(v, (int)i);
@@ -608,7 +747,7 @@ int ar_save(const AutoregressiveNet *net, const Vocabulary *v, const char *path)
     for (i = 0; rc == 0 && i < vs; i++)
         if (write_f32(f, net->bias[i]) != 0)
             rc = -1;
-    /* Registro de textos treinados (v2): quantos hashes + os hashes. */
+    /* Registro de textos treinados (v2 e v3): quantos hashes + os hashes. */
     if (rc == 0 && write_u32(f, (uint32_t)net->n_text_hashes) != 0)
         rc = -1;
     for (i = 0; rc == 0 && i < net->n_text_hashes; i++)
@@ -624,6 +763,7 @@ int ar_load(AutoregressiveNet *net, Vocabulary *v, const char *path)
     FILE *f;
     char magic[4];
     uint32_t version, context, dim, vs;
+    uint32_t mode = 0;  /* v1/v2 não têm o campo: sempre palavras */
     uint64_t trained_tokens, epochs;
     float lr;
     size_t i, d;
@@ -638,8 +778,11 @@ int ar_load(AutoregressiveNet *net, Vocabulary *v, const char *path)
         rc = -1;
     if (rc == 0 && read_u32(f, &version) != 0)
         rc = -1;
-    /* v1 e v2 são legíveis; v1 não tem o registro de textos (fica vazio). */
-    if (rc == 0 && version != AR_FORMAT_VERSION && version != AR_FORMAT_VERSION_MIN)
+    /* v1, v2, v3 e v4 são legíveis; v1 não tem o registro de textos
+     * (fica vazio), v1/v2 não têm o modo (sempre palavras) e v<=3
+     * não têm os pesos posicionais (ficam com o linear). */
+    if (rc == 0 && version != AR_FORMAT_VERSION && version != 3 &&
+        version != 2 && version != AR_FORMAT_VERSION_MIN)
         rc = -1;
     if (rc == 0 && read_u32(f, &context) != 0)
         rc = -1;
@@ -656,6 +799,15 @@ int ar_load(AutoregressiveNet *net, Vocabulary *v, const char *path)
         rc = -1;
     if (rc == 0 && read_f32(f, &lr) != 0)
         rc = -1;
+    /* Modo (v3 e v4). Modo caracteres exige vocabulário de 64 exatos. */
+    if (rc == 0 && version >= 3) {
+        if (read_u32(f, &mode) != 0)
+            rc = -1;
+        else if (mode > 1)
+            rc = -1;
+        else if (mode == 1 && vs != TOKENIZER_CHAR_VOCAB)
+            rc = -1;
+    }
     if (rc != 0) {
         fclose(f);
         return -1;
@@ -667,6 +819,7 @@ int ar_load(AutoregressiveNet *net, Vocabulary *v, const char *path)
         fclose(f);
         return -1;
     }
+    net->char_mode = (int)mode;
     if (vocab_init(v, 0) != 0) {
         fclose(f);
         ar_free(net);
@@ -680,6 +833,33 @@ int ar_load(AutoregressiveNet *net, Vocabulary *v, const char *path)
     }
     net->trained_tokens = trained_tokens;
     net->epochs = epochs;
+    /* Pesos posicionais (v4): lidos logo após o modo, antes do
+     * vocabulário. v<=3 não têm o campo: ficam com o linear do
+     * ar_init. Valores inválidos (não-finitos, negativos, soma
+     * fora de (0,5; 2,0)) recusam o arquivo; depois da leitura, a
+     * soma é normalizada para 1 exato. */
+    if (rc == 0 && version >= 4) {
+        float soma = 0.0f;
+        int p;
+        for (p = 0; rc == 0 && p < (int)context; p++) {
+            float a;
+            if (read_f32(f, &a) != 0) {
+                rc = -1;
+                break;
+            }
+            if (!isfinite(a) || a < 0.0f) {
+                rc = -1;
+                break;
+            }
+            net->pos_w[p] = a;
+            soma += a;
+        }
+        if (rc == 0 && !(soma > 0.5f && soma < 2.0f))
+            rc = -1;
+        if (rc == 0)
+            for (p = 0; p < (int)context; p++)
+                net->pos_w[p] /= soma;
+    }
     /* Vocabulário: as palavras entram em ordem e ganham os mesmos ids. */
     for (i = 0; rc == 0 && i < vs; i++) {
         uint32_t len;
@@ -706,6 +886,24 @@ int ar_load(AutoregressiveNet *net, Vocabulary *v, const char *path)
         }
         free(word);
     }
+    /* Modo caracteres: o vocabulário carregado tem que ser o fixo
+     * de 64, na ordem certa — senão o arquivo não é um modelo de
+     * caracteres íntegro. E trava o vocabulário, como no treino. */
+    if (rc == 0 && mode == 1) {
+        const char *w0 = vocab_word(v, 0);
+        const char *w1 = vocab_word(v, 1);
+        if (!w0 || strcmp(w0, "<bos>") != 0 ||
+            !w1 || strcmp(w1, "<fim>") != 0)
+            rc = -1;
+        for (i = 0; rc == 0 && i < (size_t)TOKENIZER_CHAR_N; i++) {
+            const char *w = vocab_word(v, (int)(2 + i));
+            const char *esperada = tokenizer_char_at((int)i);
+            if (!w || !esperada || strcmp(w, esperada) != 0)
+                rc = -1;
+        }
+        if (rc == 0)
+            vocab_set_fixed(v, 1);
+    }
     for (i = 0; rc == 0 && i < vs; i++)
         for (d = 0; d < (size_t)dim; d++)
             if (read_f32(f, &net->emb[i * (size_t)dim + d]) != 0)
@@ -717,8 +915,8 @@ int ar_load(AutoregressiveNet *net, Vocabulary *v, const char *path)
     for (i = 0; rc == 0 && i < vs; i++)
         if (read_f32(f, &net->bias[i]) != 0)
             rc = -1;
-    /* Registro de textos treinados (v2). v1 não tem: fica vazio. */
-    if (rc == 0 && version == AR_FORMAT_VERSION) {
+    /* Registro de textos treinados (v2 e v3). v1 não tem: fica vazio. */
+    if (rc == 0 && version >= 2) {
         uint32_t n_hashes = 0;
         if (read_u32(f, &n_hashes) != 0 || n_hashes > 100000) {
             rc = -1;

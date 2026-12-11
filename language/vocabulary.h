@@ -6,8 +6,12 @@
  * repetida retorna o id que já tinha. Quando o vocabulário chega ao
  * limite configurável, palavras novas são recusadas (retorna -1).
  *
- * A busca é linear (adequada ao tamanho desta versão); um índice
- * rápido vem depois, quando o vocabulário crescer.
+ * A busca usa um índice hash (endereçamento aberto) sobre as
+ * palavras: os ids continuam em ordem de chegada, mas achar uma
+ * palavra não varre mais o vocabulário inteiro. Sem o índice, a
+ * carga de um modelo custava O(vocab²) — medido em 2026-12-09:
+ * 64,7% do CPU de uma corrida `continuar` com vocab 81k era a
+ * busca linear dentro do ar_load.
  */
 #ifndef ABR_VOCABULARY_H
 #define ABR_VOCABULARY_H
@@ -21,6 +25,9 @@ typedef struct {
     size_t n_words;    /* quantas palavras já existem */
     size_t cap_words;  /* capacidade alocada */
     size_t max_words;  /* limite configurável */
+    int fixed;         /* 1 = vocabulário fixo (modo caracteres): vocab_add recusa palavras novas, mas devolve o id das que já existem */
+    int *index;        /* índice hash: slot -> id da palavra, -1 = vazio (NULL = sem índice, busca linear) */
+    size_t index_cap;  /* tamanho do índice (potência de 2) */
 } Vocabulary;
 
 /* Inicializa um vocabulário vazio com o limite dado (0 = padrão). */
@@ -42,5 +49,14 @@ const char *vocab_word(const Vocabulary *v, int id);
 
 /* Quantas palavras o vocabulário tem. */
 size_t vocab_size(const Vocabulary *v);
+
+/* 1 se o vocabulário é fixo (modo caracteres), 0 caso contrário. */
+int vocab_is_fixed(const Vocabulary *v);
+
+/* Trava (1) ou destrava (0) o vocabulário. Travado, vocab_add só
+ * devolve ids de palavras que já existem; palavra nova é recusada
+ * (retorna -1). A carga de um modelo (ar_load) mantém o
+ * vocabulário destravado até terminar de ler as palavras. */
+void vocab_set_fixed(Vocabulary *v, int fixed);
 
 #endif /* ABR_VOCABULARY_H */
