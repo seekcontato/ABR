@@ -1,52 +1,16 @@
-# ABR — Artificial Brain Runtime
-# Makefile (C11, só stdlib, sem dependências externas)
-#
-#   make        compila o abr
-#   make test   compila e roda a suíte de testes
-#   make clean  remove os binários e objetos
+CC = cc
+CFLAGS = -O2 -std=c11 -Wall -Wextra
 
-CC ?= cc
-CFLAGS = -std=c11 -Wall -Wextra -O2 -I.
-LDLIBS = -lm
-SRC = main.c core/neuron.c core/synapse.c core/neural_web.c core/brain.c core/life.c core/reconstrucao.c core/nucleo5.c core/nucleo_memoria.c core/cerebro_geracao.c runtime/scheduler.c language/tokenizer.c language/vocabulary.c language/generation.c language/giria.c network/autoregressive.c training/continuous.c training/autonomo.c knowledge/concept.c memory/memory.c cognition/thinking.c cognition/reasoning.c cognition/association.c cognition/conversa.c cognition/calculo.c cognition/cerebro_humano.c mental/environment.c mental/simulation.c web/server.c
-OBJ = $(SRC:.c=.o)
-BIN = abr
-TEST_BIN = tests/teste_unidade
-TEST_SRC = tests/teste_unidade.c core/neuron.c core/synapse.c core/neural_web.c core/brain.c core/life.c core/reconstrucao.c core/nucleo5.c core/nucleo_memoria.c core/cerebro_geracao.c runtime/scheduler.c language/tokenizer.c language/vocabulary.c language/generation.c language/giria.c network/autoregressive.c training/continuous.c training/autonomo.c knowledge/concept.c memory/memory.c cognition/thinking.c cognition/reasoning.c cognition/association.c cognition/conversa.c cognition/calculo.c cognition/cerebro_humano.c mental/environment.c mental/simulation.c web/server.c
+abr-novo: main.c cerebro.c cerebro.h
+	$(CC) $(CFLAGS) -o $@ main.c cerebro.c -lm
 
-all: $(BIN)
+test: tests/teste
+	./tests/teste
 
-$(BIN): $(OBJ)
-	$(CC) $(CFLAGS) -o $@ $(OBJ) $(LDLIBS)
-
-%.o: %.c
-	$(CC) $(CFLAGS) -c $< -o $@
-
-# Build OPCIONAL com aceleração OpenCL (ver GPU.md): compila tudo de
-# uma vez (sem reutilizar .o do build normal) para o binário abr-gpu.
-# O build padrão (make) NÃO muda em nada.
-gpu:
-	$(CC) $(CFLAGS) -DABR_HAVE_OPENCL -o abr-gpu $(SRC) network/gpu_opencl.c -lOpenCL $(LDLIBS)
-
-# Build OPCIONAL com aceleração Vulkan compute (ver GPU.md, seção
-# Vulkan): mesmo espírito do alvo gpu, backend alternativo para os
-# aparelhos em que o OpenCL do vendor está bloqueado.
-vulkan:
-	$(CC) $(CFLAGS) -DABR_HAVE_VULKAN -o abr-vulkan $(SRC) network/gpu_vulkan.c -lvulkan $(LDLIBS)
-
-# Regenera network/gpu_vulkan_shaders.h a partir dos .comp
-# (requer glslangValidator; o header gerado já vai no repositório,
-# então este alvo só é necessário ao mexer nos shaders).
-shaders:
-	sh network/shaders/gen_shaders.sh
-
-test: $(TEST_BIN)
-	./$(TEST_BIN)
-
-$(TEST_BIN): $(TEST_SRC)
-	$(CC) $(CFLAGS) -o $@ $(TEST_SRC) $(LDLIBS)
+tests/teste: tests/teste.c cerebro.c cerebro.h
+	$(CC) $(CFLAGS) -o $@ tests/teste.c cerebro.c -lm
 
 clean:
-	rm -f $(OBJ) $(BIN) $(TEST_BIN) abr-gpu abr-vulkan
+	rm -f abr-novo tests/teste
 
-.PHONY: all test clean gpu vulkan shaders
+.PHONY: test clean
