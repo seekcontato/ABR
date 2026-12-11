@@ -71,6 +71,8 @@ static const char *tmp_teste_arquivos[] = {
     "abr_teste_cerebro.bin",
     "abr_teste_posw.bin",
     "abr_teste_v3.bin",
+    "abr_teste_mlp.bin",
+    "abr_teste_mlp_cerebro.bin",
     NULL
 };
 
@@ -4179,6 +4181,348 @@ static void teste_cerebro_geracao(void)
     }
 }
 
+/* ---------------- Camada escondida MLP (frente (b)) ---------------- */
+
+static void teste_mlp(void)
+{
+    /* --- Ativação identidade preserva a função; erros de tamanho --- */
+    {
+        AutoregressiveNet net;
+        Vocabulary v;
+        float p0[64], p1[64];
+        int ids[8], n, j, a0 = 1, a1 = 1;
+        ar_init(&net, AR_CHAR_CONTEXT, AR_CHAR_DIM, 0);
+        net.char_mode = 1;
+        vocab_init(&v, 0);
+        CHECA(ar_train_text(&net, &v,
+                            "abcabcabcabcabcabcabcabcabcabc", 50) > 0.0);
+        CHECA(net.mlp_h == 0);
+        CHECA(ar_mlp_ativar(&net, 0) != 0);
+        CHECA(ar_mlp_ativar(&net, AR_MLP_MAX_H + 1) != 0);
+        n = tokenizer_encode_char("ab", ids, 8);
+        CHECA(ar_predict(&net, &v, ids, (size_t)n, p0) == 0);
+        CHECA(ar_mlp_ativar(&net, net.dim) == 0);
+        CHECA(net.mlp_h == net.dim);
+        /* mesmo tamanho de novo: no-op; tamanho diferente: erro */
+        CHECA(ar_mlp_ativar(&net, net.dim) == 0);
+        CHECA(ar_mlp_ativar(&net, 32) != 0);
+        CHECA(ar_predict(&net, &v, ids, (size_t)n, p1) == 0);
+        for (j = 1; j < 64; j++) {
+            if (p0[j] > p0[a0]) a0 = j;
+            if (p1[j] > p1[a1]) a1 = j;
+        }
+        CHECA(a0 == a1);
+        CHECA(fabs((double)p0[a0] - (double)p1[a1]) < 0.05);
+        ar_free(&net);
+        vocab_free(&v);
+    }
+
+    /* --- Treino MLP reduz a perda --- */
+    {
+        AutoregressiveNet net;
+        Vocabulary v;
+        double perda1, perda50;
+        ar_init(&net, AR_CHAR_CONTEXT, AR_CHAR_DIM, 0);
+        net.char_mode = 1;
+        vocab_init(&v, 0);
+        CHECA(ar_train_text(&net, &v,
+                            "abcabcabcabcabcabcabcabcabcabc", 5) > 0.0);
+        CHECA(ar_mlp_ativar(&net, net.dim) == 0);
+        perda1 = ar_train_text(&net, &v,
+                               "abcabcabcabcabcabcabcabcabcabc", 1);
+        perda50 = ar_train_text(&net, &v,
+                                "abcabcabcabcabcabcabcabcabcabc", 50);
+        CHECA(perda1 > 0.0 && perda50 > 0.0);
+        CHECA(perda50 < perda1);
+        ar_free(&net);
+        vocab_free(&v);
+    }
+
+    /* --- Gradiente MLP por diferenças finitas (V, c, U) --- */
+    {
+        AutoregressiveNet net;
+        Vocabulary v;
+        float probs[8];
+        int ctx[2] = {2, 3};
+        double eps = 1e-3;
+        int idxs[3];
+        float *params[3];
+        int t;
+        ar_init(&net, 2, 4, 0.1f);
+        vocab_init(&v, 0);
+        vocab_add(&v, "<bos>");
+        vocab_add(&v, "<fim>");
+        vocab_add(&v, "a");
+        vocab_add(&v, "b");
+        vocab_add(&v, "c");
+        vocab_add(&v, "d");
+        CHECA(ar_ensure_vocab(&net, 6) == 0);
+        CHECA(ar_mlp_ativar(&net, 3) == 0);
+        params[0] = net.mlp_v; idxs[0] = 1 * 4 + 2;   /* V[1][2] */
+        params[1] = net.mlp_c; idxs[1] = 2;           /* c[2] */
+        params[2] = net.mlp_u; idxs[2] = 4 * 3 + 1;   /* U[4][1] */
+        for (t = 0; t < 3; t++) {
+            float orig = params[t][idxs[t]];
+            double lp, lm, grad_num, delta;
+            params[t][idxs[t]] = orig + (float)eps;
+            CHECA(ar_predict(&net, &v, ctx, 2, probs) == 0);
+            lp = -log((double)probs[4]);
+            params[t][idxs[t]] = orig - (float)eps;
+            CHECA(ar_predict(&net, &v, ctx, 2, probs) == 0);
+            lm = -log((double)probs[4]);
+            params[t][idxs[t]] = orig;
+            grad_num = (lp - lm) / (2.0 * eps);
+            CHECA(ar_train_step(&net, &v, ctx, 2, 4) > 0.0);
+            delta = (double)params[t][idxs[t]] - (double)orig;
+            /* delta = -lr * AR_MLP_LR_FACTOR * grad */
+            CHECA(fabs(delta + 0.1 * AR_MLP_LR_FACTOR * grad_num) <
+                  0.15 * fabs(0.1 * AR_MLP_LR_FACTOR * grad_num) + 1e-5);
+            params[t][idxs[t]] = orig;  /* restaura p/ o próximo */
+        }
+        ar_free(&net);
+        vocab_free(&v);
+    }
+
+    /* --- Formato v5: MLP salva v5, linear continua v4 --- */
+    {
+        AutoregressiveNet net, net2;
+        Vocabulary v, v2;
+        float p0[64], p1[64];
+        int ids[8], n, j;
+        unsigned char cab[8];
+        FILE *f;
+        ar_init(&net, AR_CHAR_CONTEXT, AR_CHAR_DIM, 0);
+        net.char_mode = 1;
+        vocab_init(&v, 0);
+        CHECA(ar_train_text(&net, &v,
+                            "abcabcabcabcabcabcabcabcabcabc", 20) > 0.0);
+        /* linear: versão 4 no arquivo */
+        CHECA(ar_save(&net, &v, "abr_teste_mlp.bin") == 0);
+        f = fopen("abr_teste_mlp.bin", "rb");
+        CHECA(f != NULL);
+        CHECA(fread(cab, 1, 8, f) == 8);
+        fclose(f);
+        CHECA(cab[4] == 4 && cab[5] == 0);
+        ar_init(&net2, 0, 0, 0);
+        vocab_init(&v2, 0);
+        CHECA(ar_load(&net2, &v2, "abr_teste_mlp.bin") == 0);
+        CHECA(net2.mlp_h == 0);
+        ar_free(&net2);
+        vocab_free(&v2);
+        /* MLP: versão 5, ida e volta com as mesmas probs */
+        CHECA(ar_mlp_ativar(&net, net.dim) == 0);
+        CHECA(ar_train_text(&net, &v,
+                            "abcabcabcabcabcabcabcabcabcabc", 10) > 0.0);
+        n = tokenizer_encode_char("ab", ids, 8);
+        CHECA(ar_predict(&net, &v, ids, (size_t)n, p0) == 0);
+        CHECA(ar_save(&net, &v, "abr_teste_mlp.bin") == 0);
+        f = fopen("abr_teste_mlp.bin", "rb");
+        CHECA(f != NULL);
+        CHECA(fread(cab, 1, 8, f) == 8);
+        fclose(f);
+        CHECA(cab[4] == 5 && cab[5] == 0);
+        ar_init(&net2, 0, 0, 0);
+        vocab_init(&v2, 0);
+        CHECA(ar_load(&net2, &v2, "abr_teste_mlp.bin") == 0);
+        CHECA(net2.mlp_h == net.dim);
+        CHECA(ar_predict(&net2, &v2, ids, (size_t)n, p1) == 0);
+        for (j = 0; j < 64; j++)
+            CHECA(fabs((double)p0[j] - (double)p1[j]) < 1e-6);
+        ar_free(&net);
+        vocab_free(&v);
+        ar_free(&net2);
+        vocab_free(&v2);
+    }
+
+    /* --- Layout do cérebro MLP --- */
+    CHECA(cg_mlp_fatias(64) == 48);
+    CHECA(cg_mlp_fatias(32) == 24);
+    CHECA(cg_mlp_fatias(0) == -1);
+    CHECA(cg_n_modelo_neuronios_mlp(16, 64) == 50952);
+    CHECA(cg_n_modelo_neuronios_mlp(16, 32) ==
+          24 * 64 * 16 + 32 * CG_MLP_G * 2 + 24 * CG_MLP_R_VIES +
+              CG_BIAS_NEURONIOS * CG_MLP_R_VIES_SAIDA +
+              CG_OUT_NEURONIOS);
+
+    /* --- Cérebro MLP sintético: 'a' -> 'c' nos dois modos --- */
+    {
+        AutoregressiveNet net;
+        Vocabulary v;
+        Nucleo5 n5;
+        CerebroGen cg;
+        CGPasso passo;
+        int prompt[4], n, modo;
+        ar_init(&net, AR_CHAR_CONTEXT, AR_CHAR_DIM, 0);
+        net.char_mode = 1;
+        vocab_init(&v, 0);
+        CHECA(tokenizer_vocab_init_char(&v) == 0);
+        CHECA(ar_train_text(&net, &v, "ab", 1) > 0.0);
+        memset(net.w, 0, (size_t)64 * (size_t)net.dim * sizeof(float));
+        memset(net.emb, 0, (size_t)64 * (size_t)net.dim * sizeof(float));
+        memset(net.bias, 0, (size_t)64 * sizeof(float));
+        {
+            int p;
+            for (p = 0; p < net.context; p++)
+                net.pos_w[p] = (float)(p + 1) / 136.0f;
+        }
+        CHECA(ar_mlp_ativar(&net, net.dim) == 0);  /* V=0,5I, U=0 */
+        net.emb[25 * net.dim + 0] = 2.0f;          /* 'a' */
+        net.mlp_v[0 * net.dim + 0] = 4.0f;         /* z0 forte */
+        net.mlp_u[27 * net.mlp_h + 0] = 3.0f;      /* 'c' lê a unid. 0 */
+        n5_init(&n5);
+        CHECA(n5_semear(&n5, 2000) == 0);
+        n = tokenizer_encode_char("a", prompt, 4);
+        for (modo = 0; modo < 2; modo++) {
+            CHECA(cg_importar(&cg, &n5, &net, &v, 0.0, modo) == 0);
+            CHECA(cg.mlp_h == net.dim);
+            CHECA(cg_pontuar(&cg, prompt, (size_t)n, &passo) == 27);
+            CHECA(cg.disparos_esperados ==
+                  (uint64_t)(cg_mlp_fatias(net.dim) * net.context +
+                             cg_mlp_fatias(net.dim) * CG_MLP_R_VIES +
+                             CG_BIAS_NEURONIOS * CG_MLP_R_VIES_SAIDA));
+            CHECA(cg.disparos >= cg.disparos_esperados);
+            /* ida e volta dos pesos MLP; o leitor linear recusa */
+            CHECA(cg_ler_peso(&cg, 25, 27) == -1000);
+            CHECA(cg_ler_peso_mlp_ctx(&cg, 25, 0) != -1000);
+            CHECA(cg_ler_peso_mlp_saida(&cg, 0, CG_MLP_G - 1, 27) !=
+                  -1000);
+            CHECA(cg_ler_peso_mlp_ctx(&cg, 25, net.dim) == -1000);
+        }
+        ar_free(&net);
+        vocab_free(&v);
+        n5_free(&n5);
+    }
+
+    /* --- Tabela zerada: o modelo MLP mora no cérebro --- */
+    {
+        AutoregressiveNet net;
+        Vocabulary v;
+        Nucleo5 n5;
+        CerebroGen cg;
+        int prompt[8], n, modo, i;
+        int out1[2][24], out2[24], n1[2], n2;
+        ar_init(&net, AR_CHAR_CONTEXT, AR_CHAR_DIM, 0);
+        net.char_mode = 1;
+        vocab_init(&v, 0);
+        CHECA(ar_train_text(&net, &v,
+                            "abcabcabcabcabcabcabcabcabcabc", 50) > 0.0);
+        CHECA(ar_mlp_ativar(&net, net.dim) == 0);
+        CHECA(ar_train_text(&net, &v,
+                            "abcabcabcabcabcabcabcabcabcabc", 20) > 0.0);
+        n5_init(&n5);
+        CHECA(n5_semear(&n5, 2000) == 0);
+        n = tokenizer_encode_char("ab", prompt, 8);
+        /* gera nos dois modos (reimportando entre eles) */
+        for (modo = 0; modo < 2; modo++) {
+            CHECA(cg_importar(&cg, &n5, &net, &v, 0.0, modo) == 0);
+            n1[modo] = cg_gerar(&cg, prompt, (size_t)n, 20, out1[modo],
+                                NULL, 0, NULL);
+            CHECA(n1[modo] > 0);
+        }
+        /* zera a tabela inteira: sem reimportar, a geração do
+         * cérebro (modo temporal, o último importado) tem que ser
+         * idêntica — o modelo mora nas sinapses. */
+        memset(net.emb, 0,
+               (size_t)net.vocab_cap * (size_t)net.dim * sizeof(float));
+        memset(net.w, 0,
+               (size_t)net.vocab_cap * (size_t)net.dim * sizeof(float));
+        memset(net.bias, 0, (size_t)net.vocab_cap * sizeof(float));
+        memset(net.mlp_v, 0,
+               (size_t)net.mlp_h * (size_t)net.dim * sizeof(float));
+        memset(net.mlp_c, 0, (size_t)net.mlp_h * sizeof(float));
+        memset(net.mlp_u, 0,
+               (size_t)net.vocab_cap * (size_t)net.mlp_h *
+                   sizeof(float));
+        n2 = cg_gerar(&cg, prompt, (size_t)n, 20, out2, NULL, 0, NULL);
+        CHECA(n2 == n1[1]);
+        for (i = 0; i < n1[1]; i++)
+            CHECA(out2[i] == out1[1][i]);
+        ar_free(&net);
+        vocab_free(&v);
+        n5_free(&n5);
+    }
+
+    /* --- Layout grande demais é recusado, não escreve fora --- */
+    {
+        AutoregressiveNet net;
+        Vocabulary v;
+        Nucleo5 n5;
+        CerebroGen cg;
+        ar_init(&net, AR_CHAR_CONTEXT, AR_CHAR_DIM, 0);
+        net.char_mode = 1;
+        vocab_init(&v, 0);
+        CHECA(ar_train_text(&net, &v, "abcabcabc", 5) > 0.0);
+        CHECA(ar_mlp_ativar(&net, 128) == 0);
+        n5_init(&n5);
+        CHECA(n5_semear(&n5, 2000) == 0);
+        CHECA(cg_importar(&cg, &n5, &net, &v, 0.0, 1) != 0);
+        ar_free(&net);
+        vocab_free(&v);
+        n5_free(&n5);
+    }
+
+    /* --- Persistência: cérebro MLP sobrevive ao nucleo.bin --- */
+    {
+        Brain b, b2;
+        Life vida, vida2;
+        Nucleo5 n5, n52;
+        CerebroGen cg, cg2;
+        AutoregressiveNet net;
+        Vocabulary v;
+        int tem_n5 = 0, i, out1[24], out2[24], n1, n2;
+        int prompt[8], n;
+        ar_init(&net, AR_CHAR_CONTEXT, AR_CHAR_DIM, 0);
+        net.char_mode = 1;
+        vocab_init(&v, 0);
+        CHECA(ar_train_text(&net, &v,
+                            "abcabcabcabcabcabcabcabcabcabc", 50) > 0.0);
+        CHECA(ar_mlp_ativar(&net, net.dim) == 0);
+        CHECA(ar_train_text(&net, &v,
+                            "abcabcabcabcabcabcabcabcabcabc", 20) > 0.0);
+        brain_init(&b);
+        life_init(&vida);
+        brain_add_region(&b, "entrada");
+        brain_add_region(&b, "processamento");
+        brain_add_region(&b, "saida");
+        brain_add_region(&b, "memoria");
+        life_seed(&vida, &b, 20);
+        n5_init(&n5);
+        CHECA(n5_semear(&n5, 2000) == 0);
+        CHECA(cg_importar(&cg, &n5, &net, &v, 0.0, 1) == 0);
+        n = tokenizer_encode_char("ab", prompt, 8);
+        n1 = cg_gerar(&cg, prompt, (size_t)n, 20, out1, NULL, 0, NULL);
+        CHECA(n1 > 0);
+        CHECA(nucleo_salvar("abr_teste_mlp_cerebro.bin", &b, &vida,
+                            &n5) == 0);
+        brain_init(&b2);
+        life_init(&vida2);
+        n5_init(&n52);
+        CHECA(nucleo_carregar("abr_teste_mlp_cerebro.bin", &b2, &vida2,
+                              &n52, &tem_n5) == 0);
+        CHECA(tem_n5 == 1);
+        memset(&cg2, 0, sizeof cg2);
+        cg2.n = &n52;
+        cg2.importado = 1;
+        cg2.modo_temporal = 1;
+        cg2.escala = CG_MLP_ESCALA_PADRAO;
+        cg2.contexto = AR_CHAR_CONTEXT;
+        cg2.mlp_h = net.dim;
+        cg2.mlp_fatias = cg_mlp_fatias(net.dim);
+        cg2.temp_softmax = CG_MLP_ESCALA_PADRAO;
+        cg2.temp_amostragem = 1.0;
+        n2 = cg_gerar(&cg2, prompt, (size_t)n, 20, out2, NULL, 0, NULL);
+        CHECA(n2 == n1);
+        for (i = 0; i < n1; i++)
+            CHECA(out2[i] == out1[i]);
+        brain_free(&b);
+        brain_free(&b2);
+        n5_free(&n5);
+        n5_free(&n52);
+        ar_free(&net);
+        vocab_free(&v);
+    }
+}
+
 /* ---------------- Ambiente mental ---------------- */
 
 static void teste_mental(void)
@@ -5139,6 +5483,7 @@ int main(void)
     teste_persistencia_nucleo();
     teste_peso_posicional();
     teste_cerebro_geracao();
+    teste_mlp();
     teste_mental();
     teste_servidor();
     teste_autonomo();

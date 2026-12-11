@@ -678,12 +678,151 @@ saturação, sem saída morta). Se os disparos superarem muito o
 esperado (34 por caractere), alguma saída disparou no meio da
 pontuação — ver a limitação da regulação acima.
 
+## Frente (b) — pequeno MLP (2026-12-11)
+
+Camada escondida sobre a média de contexto, mantendo o peso
+posicional aprendido: `a = tanh(V h + c)`, `logits = U a + bias`
+(formato v5, MODELO.md §13.5d; flag `--mlp[=H]` em
+treinar/continuar/retomar). Tabela e cérebro andam juntos: cada
+unidade escondida vira um **grupo de neurônios com limiares
+diferentes** no núcleo — uma escada de G=12 níveis que aproxima
+o tanh (`a_m ≈ c0 + soma_g Δ_g·1[z_m >= t_g]`, limiares
+concentrados perto de 0, onde o tanh é íngreme). O modelo
+continua morando inteiro dentro do cérebro (teste de tabela
+zerada idêntico, nos dois modos).
+
+**Tabela.** Inicialização identidade escalada (V=0,5I, U=2W):
+ao ativar no campeão v3, argmax idêntico em 16/16 prompts, KL
+médio 0,0001 — parte da função que já tinha. Com lr cheia
+(0,10) o treino **diverge** (viés escondido explode, tanh
+satura, perda 5,28 > uniforme); os parâmetros MLP aprendem com
+`lr·0,1` (`AR_MLP_LR_FACTOR`). Mesma receita de dados do v3
+(dialogos 2 + conversa 2 + kkk 2 + kkk 10, a partir do v3;
+`treino-char/modelo_char16_mlp.bin`, 152 épocas, H=64):
+
+| perda (última época) | v3 linear | MLP H=64 |
+|---|---|---|
+| dialogos_v4 | 3,55 | **2,07** |
+| conversa-treino | 3,28 | **1,63** |
+| kkk.txt | 0,68 | **0,35** |
+
+Rollout da tabela MLP: `oi.` limpo (o vazamento de "risada"
+sumiu da primeira frase), `kkk é risada.` exato, `como você
+funciona.` exato. Novo atrator: frases "kkk" depois da primeira
+frase. Rodada extra intercalada piorou (como no v3) e foi
+descartada. Variante H=32 (init aleatória na época;
+`modelo_char16_mlp32.bin`): perdas 1,92/1,54/0,63, mas o "oi"
+da tabela vaza "risada" de novo.
+
+**Cérebro.** Layout H=64: 48 fatias de contexto (49.152
+neurônios) + 1.536 escondidos (64 unidades × 12 níveis × 2
+fatias de saída) + vieses replicados + 64 saídas = 50.952
+neurônios do modelo no bloco 0 (cabe nos 65.536; H=128 não
+cabe e o import recusa). Pontuação: uniforme 3 passos, temporal
+K+2, com as escondidas seguradas em repouso refratário durante
+a acumulação temporal (relógio de fases — só decidem no passo
+em que os limiares de nível são escritos).
+
+A primeira realização deu concordância 5/16 (uniforme) e 2/16
+(temporal), com a escada em float a 13/16 — o erro era da
+realização, decomposto por simulação da aritmética do núcleo
+(600 contextos reais de diálogos): escada 0,907 → +V
+quantizado → +saída quantizada 0,578. Três correções, todas
+medidas:
+
+1. **Compensação de arredondamento**: a propagação soma
+   `trunc(w/4)`; com `w=q(4x)` a contribuição é enviesada para
+   zero — no linear são 34 termos, no MLP são centenas por
+   saída e o viés afoga o sinal. O peso passou a ser escolhido
+   para `trunc(w/4) = round(x)` (erro sem viés, ≤0,5/sinapse).
+2. **Viés de saída replicado ×4**: `bias + soma U·c0` pedia
+   contribuição até ±56 contra o teto 31 do int8 — clipava.
+   (O viés escondido já era replicado pelo mesmo motivo.)
+3. **Difusão de erro na importação** (escondidas→saídas): o
+   erro de arredondamento de cada sinapse é carregado para a
+   próxima (ordem unidade, nível), os erros se cancelam em vez
+   de somar. Concordância simulada 0,578 → 0,82. Escada
+   estreita (limiares até ±1,50, S_h=16, resolução de z de
+   1/16) e escala de saída S=3,5 (varredura na sonda; S maior
+   satura a acumulação sequencial, S menor perde resolução).
+
+Resultado (sonda de 16 prompts, top-1/top-3): MLP H=64
+**uniforme 13/16, top-3 16/16; temporal 11/16, top-3 14/16**
+(v3 linear: 15/16 e 12/16 — a fidelidade do MLP ficou perto da
+do linear, contra uma tabela melhor e mais afiada). H=32:
+13/16 e 13/16 (menos termos ruidosos, tabela pior no "oi").
+
+Rollout cérebro MLP H=64 (40 caracteres) vs tabela MLP:
+
+| prompt | tabela | cérebro temporal | cérebro uniforme |
+|---|---|---|---|
+| oi | **oi.** / kkk é risada mesmo. | **oi.** / kkk é risêsado. | **oi.** / kkk é risado. |
+| kkk é | **kkk é risada.** | **kkk é risada.** sadêo. | **kkk é risada.** |
+| como você funciona | **como você funciona.** | **como você funciona.** | **como você funciona.** |
+| quantos olhos nós temos | ...temosa. | ...temosrauebo. | ...temosarado. |
+| tchau | tchauo. | **tchau.** | tchauo. |
+| o que é um gato | o que é um gatogue nra. | **o que é um gato.** | **o que é um gato.** |
+
+A prova do "kkk" passa nos dois modos e o "oi" não vaza mais
+"risada" em nenhum dos três caminhos. Em "tchau" e "o que é um
+gato" a primeira frase do cérebro é **melhor que a da tabela**
+(o ruído de quantização, aqui, empurrou para a frase certa).
+Depois da primeira frase, os três caminhos ainda garbleiam.
+
+## Frente (c) — mais capacidade: dim 96/128 (2026-12-11)
+
+Dimensão maior com a arquitetura vencedora (MLP + peso
+posicional), treinando do zero replicando a linhagem do v3
+(conversa 100 → dialogos 10 → kkk 10 → intercalação → receita
+MLP), flag nova `--dim=N` em treinar. H continua 64 (H=dim não
+cabe no bloco do cérebro com G=12; a inicialização identidade
+virou parcial: V=0,5[I|0], U=2[W|0]).
+
+| modelo | perdas dial./conv./kkk | sonda cérebro (unif./temp.) | "oi" tabela |
+|---|---|---|---|
+| dim64 MLP H64 (campeão) | 2,07 / 1,63 / 0,35 | 13/16 · 11/16 | **oi.** |
+| dim96 linear | 2,11 / 1,82 / 0,65 | 13/16 · 12/16 | oi risada. |
+| dim96 MLP H64 | 1,98 / 1,51 / 0,40 | 14/16 · 11/16 | oi risada. |
+| dim128 MLP H64 | **1,93 / 1,43 / 0,34** | 11/16 · 10/16 | **oi.** |
+
+A tabela melhora com a dimensão (dim128: primeiras frases
+limpas em 5/6 prompts — `oi.`, `tchau.`, `o que é um gato.`
+exatos), mas a fidelidade do cérebro cai (logits mais afiados
+saturam a acumulação int8; varredura de S recupera parte:
+dim96 a S=2,5 dá 15/16 no uniforme). Veredito da frente (c):
+**capacidade ajuda a tabela, não o conjunto tabela+ cérebro** —
+o campeão do conjunto continua o dim64 MLP H64. Os modelos
+dim96/dim128 ficam versionados em `treino-char/` como
+referência; nada foi revertido no código (`--dim` e a init
+parcial são úteis e inofensivos).
+
+## Veredito atualizado (2026-12-11, frentes (b) e (c))
+
+O cérebro **ainda não gera melhor que a tabela no geral** —
+depois da primeira frase os dois garbleiam, e a concordância
+por passo (13/16 uniforme) não é 16/16. Mas o conjunto
+melhorou de verdade: a tabela MLP é muito melhor que a linear
+(perdas ~40% menores, "oi" limpo), e o cérebro MLP reproduz
+essa tabela nas primeiras frases — prova do "kkk" exata nos
+dois modos, "oi." sem vazamento, e em 2 de 6 prompts a primeira
+frase do cérebro é melhor que a da tabela. Comparado ao cérebro
+linear do v3 (`oi rado.isada.`, `funcionado.a...`), o cérebro
+MLP é outro nível de geração.
+
+O que ainda falta, em ordem: (1) fidelidade da realização —
+a variância de arredondamento das centenas de termos por saída
+é o teto atual (difusão de erro ajudou; difusão também no
+contexto e/ou treino consciente da quantização são os próximos
+candidatos); (2) o atrator "kkk" depois da primeira frase
+(receita de dados: mais diálogo limpo intercalado sem lavar a
+nitidez); (3) "quantos olhos nós temos" continua sem fechar
+("temosa"/sufixo garbleado nos três caminhos).
+
 ## Testes
 
-`teste_cerebro_geracao()` e `teste_peso_posicional()` em
-`tests/teste_unidade.c` (a suíte está em **2329 ok, 0 falhas** —
-era 2191; +138 checagens do peso posicional, do uniforme que
-realiza o perfil e dos valores atualizados):
+`teste_cerebro_geracao()`, `teste_peso_posicional()` e
+`teste_mlp()` em `tests/teste_unidade.c` (a suíte está em
+**2530 ok, 0 falhas** — era 2329; +201 checagens do MLP):
 
 - **Peso posicional (v4)**: nasce linear (soma 1, todos
   positivos); o treino move (a posição mais recente ganha peso
@@ -726,6 +865,17 @@ realiza o perfil e dos valores atualizados):
   igual ao guloso, e os tokens amostrados são válidos (1..63).
   (O softmax é monótono, então a sonda de concordância 13/16
   não muda — verificado na sonda 3 após a calibração.)
+- **MLP (frente (b))**: ativação identidade preserva o argmax
+  (prob perto); tamanhos inválidos e troca de arquitetura são
+  erro; treino MLP reduz a perda; gradiente de V/c/U confere
+  com diferenças finitas; formato v5 ida e volta com probs
+  idênticas e linear continua salvando v4; layout
+  (`cg_mlp_fatias`, `cg_n_modelo_neuronios_mlp` = 50.952 para
+  K=16/H=64); cérebro MLP sintético ('a'→'c' nos dois modos,
+  disparos esperados determinísticos, ida e volta
+  `cg_ler_peso_mlp_*`, leitor linear recusa); **tabela zerada**
+  (emb/W/bias/V/c/U) com geração idêntica; layout grande demais
+  (H=128) recusado; persistência em `nucleo.bin` sem reimportar.
 
 ## Arquivos
 
@@ -737,18 +887,25 @@ realiza o perfil e dos valores atualizados):
 - Alterados: `core/nucleo5.h`/`nucleo5.c` (`n5_injetar`,
   `sem_pontes`/`n5_sem_pontes`, `n5_estender_bloco0`),
   `network/autoregressive.h`/`autoregressive.c` (formato v4:
-  `pos_w`, `ar_pos_peso`, gradiente e projeção, portão da GPU),
+  `pos_w`, `ar_pos_peso`, gradiente e projeção, portão da GPU;
+  formato v5: camada MLP `mlp_h/mlp_v/mlp_c/mlp_u`,
+  `ar_mlp_ativar`, forward/backward tanh, `AR_MLP_LR_FACTOR`),
   `core/cerebro_geracao.c` (`cg_razao_perfil`, os dois modos
-  realizam `pos_w`), `cognition/thinking.h`/`thinking.c`
+  realizam `pos_w`; realização MLP: escada do tanh, difusão de
+  erro, compensação de arredondamento, relógio de fases),
+  `cognition/thinking.h`/`thinking.c`
   (`CogEngine.cerebro`, `cog_usar_cerebro`),
   `cognition/conversa.h`/`conversa.c` (ramo do cérebro em
   `chat_reply`, campos de diagnóstico em `ChatReply`), `main.c`
-  (flag `--cerebro`, `ABR_CEREBRO_MODO`, `ABR_CEREBRO_SOFTMAX_T`,
+  (flags `--cerebro`, `--mlp[=H]`, `--dim=N`,
+  `ABR_CEREBRO_MODO`, `ABR_CEREBRO_SOFTMAX_T`,
   `ABR_CEREBRO_TEMP`, `cmd_gerar` e `cmd_conversar`, reimportação
   após o treino autônomo),
   `Makefile` (`SRC`/`TEST_SRC`), `tests/teste_unidade.c`
-  (`teste_cerebro_geracao`, `teste_peso_posicional`),
-  `MODELO.md` (§13.5c, formato v4), `README.md` (uso).
+  (`teste_cerebro_geracao`, `teste_peso_posicional`,
+  `teste_mlp`),
+  `MODELO.md` (§13.5c formato v4, §13.5d formato v5), `README.md`
+  (uso).
 - Validação: sondas em `treino-char/probes/` (versionadas junto
   com o trabalho): `probe3_cerebro.c` (top-1 por passo, 16
   prompts), `probe4_softmax.c` + `probe4_softmax.txt` (calibração
@@ -772,17 +929,25 @@ realiza o perfil e dos valores atualizados):
   Modelos: `treino-char/modelo_char16.bin` (base, intacto),
   `treino-char/modelo_char16_v2.bin` (campeão da frente 1, 120
   épocas), `treino-char/modelo_char16_v3.bin` (frente 1(a), 136
-  épocas; checkpoint em `modelo_char16_v3_r1kkk.bin`).
+  épocas; checkpoint em `modelo_char16_v3_r1kkk.bin`),
+  `treino-char/modelo_char16_mlp.bin` (frente (b), H=64, 152
+  épocas — campeão do conjunto), `modelo_char16_mlp32.bin`
+  (variante H=32), `modelo_char16_dim96.bin` /
+  `modelo_char16_dim96_mlp64.bin` / `modelo_char16_dim128.bin` /
+  `modelo_char16_dim128_mlp64.bin` (frente (c), referência).
 
 ## Pendências
 
 - Nada publicado; modelo vivo, Colab e árvores abr-256/abr-500k
   intocados. Para testar no celular, o código precisa ser
-  publicado primeiro.
-- Próximos passos, em ordem: (b) pequeno MLP (só se o v3
-  mostrar limite — o critério principal já passou); (c) mais
-  capacidade (dim maior), só se (b) não resolver; o "oi" do
-  modelo de caracteres continua fraco (vazamento do kkk no v3).
+  publicado primeiro (o formato v5 não é lido pelo binário
+  publicado — modelo MLP exige binário novo; modelo linear
+  continua v4 e compatível).
+- Próximos passos, em ordem: fidelidade da realização MLP
+  (difusão de erro no contexto, treino consciente da
+  quantização); receita de dados contra o atrator "kkk" depois
+  da primeira frase; H entre 32 e 64 com init identidade
+  parcial (fidelidade × tabela).
 - `servir` (web) ainda não liga o gerador do cérebro.
 - O reforço de conhecimento não se aplica na geração do cérebro
   (os pesos são as sinapses) — documentado no código; as palavras

@@ -141,6 +141,88 @@ static int extrair_flag_cerebro(int *argc, char **argv)
     return achou;
 }
 
+/* Extrai a flag --mlp / --mlp=H de argv (a partir de argv[2]):
+ * devolve H (unidades escondidas) ou 0 se ausente; --mlp sem
+ * número devolve -1 (H = dimensão do modelo, resolvido depois de
+ * carregar/criar a rede). Só vale para treinar/continuar/retomar:
+ * ativa a camada escondida (formato v5); num modelo que já tem
+ * MLP, a flag só valida o tamanho. */
+static int extrair_flag_mlp(int *argc, char **argv)
+{
+    int a, achou = 0;
+    for (a = 2; a < *argc; a++) {
+        int h = 0;
+        if (strcmp(argv[a], "--mlp") == 0)
+            h = -1;
+        else if (strncmp(argv[a], "--mlp=", 6) == 0)
+            h = atoi(argv[a] + 6);
+        if (h != 0) {
+            int b;
+            achou = h;
+            for (b = a; b + 1 < *argc; b++)
+                argv[b] = argv[b + 1];
+            (*argc)--;
+            a--;
+        }
+    }
+    return achou;
+}
+
+/* Extrai a flag --dim=N de argv (a partir de argv[2]): devolve N
+ * ou 0 se ausente. Só vale para treinar (cria o modelo com outra
+ * dimensão; nos demais comandos a dimensão vem do arquivo). */
+static int extrair_flag_dim(int *argc, char **argv)
+{
+    int a, achou = 0;
+    for (a = 2; a < *argc; a++) {
+        if (strncmp(argv[a], "--dim=", 6) == 0) {
+            int b;
+            achou = atoi(argv[a] + 6);
+            for (b = a; b + 1 < *argc; b++)
+                argv[b] = argv[b + 1];
+            (*argc)--;
+            a--;
+        }
+    }
+    return achou;
+}
+
+/* Aplica o pedido --mlp numa rede já criada/carregada: ativa a
+ * camada escondida (H = dimensão quando mlp_req == -1, com a
+ * inicialização identidade que preserva a função atual) ou valida
+ * o tamanho de um MLP já existente. Devolve 1 e imprime o erro em
+ * divergência, 0 caso contrário. mlp_req 0 = flag não passada. */
+static int aplicar_mlp(AutoregressiveNet *net, int mlp_req,
+                       const char *modelo)
+{
+    int h;
+    if (mlp_req == 0)
+        return 0;
+    h = mlp_req < 0 ? net->dim : mlp_req;
+    if (h < 1 || h > AR_MLP_MAX_H) {
+        printf("erro: --mlp=%d fora do intervalo 1..%d\n", mlp_req,
+               AR_MLP_MAX_H);
+        return 1;
+    }
+    if (net->mlp_h == h)
+        return 0;
+    if (net->mlp_h != 0) {
+        printf("erro: o modelo '%s' já tem camada MLP de %d unidades; "
+               "--mlp=%d diverge\n", modelo, net->mlp_h, h);
+        return 1;
+    }
+    if (ar_mlp_ativar(net, h) != 0) {
+        printf("erro: nao consegui ativar a camada MLP de %d unidades\n",
+               h);
+        return 1;
+    }
+    printf("camada MLP ativada: %d unidades escondidas (tanh)%s\n", h,
+           h == net->dim ? " — inicialização identidade (parte da "
+                           "função atual)"
+                         : "");
+    return 0;
+}
+
 /* Modo do cérebro: temporal por padrão (a cadeia de disparos
  * preserva a ordem); ABR_CEREBRO_MODO=uniforme alterna para o
  * modo uniforme (todos os caracteres do contexto juntos). */
@@ -174,9 +256,9 @@ static void usage(const char *prog)
     printf("  %s nucleo           semeia 2.000 neurônios (teto: 5 milhões) e mede a ativação esparsa\n", prog);
     printf("  %s nucleo cheio     materializa o núcleo compacto de 5M (INT8, 4 B/sinapse) e mede a RAM\n", prog);
     printf("  %s tokens \"texto\"   codifica e decodifica um texto\n", prog);
-    printf("  %s treinar <arq.txt> [epocas] [saida] [--char]  treina a rede e salva o modelo (padrão: 100 épocas, abr.bin)\n", prog);
-    printf("  %s continuar <modelo> <novo.txt> [epocas] [saida] [replay.txt] [--char]  continua o treino com texto novo (padrão: 50 épocas, atualiza o modelo)\n", prog);
-    printf("  %s retomar <checkpoint> <texto.txt> [epocas] [saida] [--char]  continua um treino interrompido (padrão: 50 épocas)\n", prog);
+    printf("  %s treinar <arq.txt> [epocas] [saida] [--char] [--mlp[=H]] [--dim=N]  treina a rede e salva o modelo (padrão: 100 épocas, abr.bin)\n", prog);
+    printf("  %s continuar <modelo> <novo.txt> [epocas] [saida] [replay.txt] [--char] [--mlp[=H]]  continua o treino com texto novo (padrão: 50 épocas, atualiza o modelo)\n", prog);
+    printf("  %s retomar <checkpoint> <texto.txt> [epocas] [saida] [--char] [--mlp[=H]]  continua um treino interrompido (padrão: 50 épocas)\n", prog);
     printf("  %s info <modelo>  mostra os dados do modelo salvo\n", prog);
     printf("  %s gerar \"texto\" [n] [modelo] [-v] [--char] [--cerebro]  gera texto a partir do prompt (padrão: 20 tokens, abr.bin; -v mostra as 3 candidatas de cada palavra gerada)\n", prog);
     printf("  %s aprender <arquivo.txt> [base]  aprende conceitos [CONCEITO] (padrão: conceitos.txt)\n", prog);
@@ -195,6 +277,8 @@ static void usage(const char *prog)
     printf("  %s observar <pasta> [modelo] [epocas]  treino autônomo: treina cada .txt novo da pasta e move para <pasta>/treinados/ (padrão: conversa.bin, 50 épocas; o `servir` varre data/novos/ ao iniciar)\n", prog);
     printf("  %s test             roda a suíte de testes\n", prog);
     printf("  --char  modo caracteres: gera letra por letra com alfabeto fixo de 62 caracteres (ver MODO-CARACTERES.md); em treinar, cria o modelo; nos demais, só valida o modo do arquivo\n");
+    printf("  --mlp[=H]  camada escondida MLP (tanh) sobre a média de contexto, formato v5 (ver MODELO.md §13.5d e CEREBRO-GERACAO.md); sem número, H = dimensão do modelo e a inicialização é identidade (parte da função atual); num modelo que já tem MLP, só valida o tamanho; o cérebro realiza a camada como grupos de neurônios com limiares diferentes\n");
+    printf("  --dim=N  dimensão dos embeddings ao criar o modelo em treinar (padrão: 16 palavras, 64 caracteres); nos demais comandos a dimensão vem do arquivo\n");
     printf("  --cerebro  geração no cérebro (só com --char): o modelo é importado para dentro do núcleo e a geração nasce da ativação dos neurônios, sem consultar a tabela (ver CEREBRO-GERACAO.md); modo temporal por padrão, ABR_CEREBRO_MODO=uniforme alterna para o uniforme; ABR_CEREBRO_SOFTMAX_T=<T> calibra as probs (padrão 4,0, medido); ABR_CEREBRO_TEMP=<T> amostra entre as 3 maiores (padrão 1,0 = argmax)\n");
 }
 
@@ -627,9 +711,12 @@ static char *ler_arquivo(const char *path, long *out_len)
 /* Treina com um texto em memória (mesma codificação do treino
  * inicial) e salva o modelo em out_path. `char_mode` 1 cria um
  * modelo de caracteres (contexto 32, dim 64, vocabulário fixo 64);
- * 0 é o modo palavra de sempre. */
+ * 0 é o modo palavra de sempre. `mlp_req` é o pedido --mlp
+ * (0 = sem MLP, -1 = H = dim, >0 = H). `dim_req` > 0 sobrescreve
+ * a dimensão padrão do modo (--dim=N). */
 static int treinar_texto_mem(const char *texto, long len, int epochs,
-                             const char *out_path, int char_mode)
+                             const char *out_path, int char_mode,
+                             int mlp_req, int dim_req)
 {
     Vocabulary v;
     AutoregressiveNet net;
@@ -639,9 +726,14 @@ static int treinar_texto_mem(const char *texto, long len, int epochs,
     double perda;
     int rc = 0;
 
+    if (dim_req < 0 || dim_req > 1024) {
+        printf("erro: --dim=%d fora do intervalo 1..1024\n", dim_req);
+        return 1;
+    }
     if (vocab_init(&v, 0) != 0 ||
         ar_init(&net, char_mode ? AR_CHAR_CONTEXT : 0,
-                char_mode ? AR_CHAR_DIM : 0, 0) != 0) {
+                dim_req > 0 ? dim_req
+                            : (char_mode ? AR_CHAR_DIM : 0), 0) != 0) {
         printf("erro: nao consegui criar a rede\n");
         return 1;
     }
@@ -655,6 +747,9 @@ static int treinar_texto_mem(const char *texto, long len, int epochs,
     ids = cont_encode_text(&net, &v, texto, &n_ids);
     if (!ids) {
         printf("erro: nao consegui codificar o texto (vazio ou vocabulario cheio?)\n");
+        rc = 1;
+    } else if (aplicar_mlp(&net, mlp_req, out_path)) {
+        /* erro já impresso */
         rc = 1;
     } else {
         if (ar_hash_add(&net, cont_hash(texto, (size_t)len)) < 0) {
@@ -691,7 +786,7 @@ static int treinar_texto_mem(const char *texto, long len, int epochs,
 /* Treina a rede autorregressiva com um arquivo de texto e salva o
  * modelo (rede + vocabulário) em arquivo. */
 static int cmd_treinar(const char *path, int epochs, const char *out_path,
-                       int char_mode)
+                       int char_mode, int mlp_req, int dim_req)
 {
     char *texto;
     long len = 0;
@@ -703,7 +798,8 @@ static int cmd_treinar(const char *path, int epochs, const char *out_path,
         return 1;
     }
     printf("arquivo: %s (%ld bytes)\n", path, len);
-    rc = treinar_texto_mem(texto, len, epochs, out_path, char_mode);
+    rc = treinar_texto_mem(texto, len, epochs, out_path, char_mode, mlp_req,
+                           dim_req);
     free(texto);
     return rc;
 }
@@ -711,11 +807,13 @@ static int cmd_treinar(const char *path, int epochs, const char *out_path,
 /* Treino contínuo com um texto em memória: carrega um modelo salvo
  * e continua treinando com o texto novo, sem apagar o que já
  * aprendeu. `replay` (pode ser NULL) é o texto antigo misturado a
- * cada época. `char_req` valida o modo do modelo (-1 = sem checar).
- * Retorna 0, 1 (erro) ou 2 (texto já treinado). */
+ * cada época. `char_req` valida o modo do modelo (-1 = sem checar);
+ * `mlp_req` é o pedido --mlp (0 = nenhum). Retorna 0, 1 (erro) ou
+ * 2 (texto já treinado). */
 static int continuar_texto_mem(const char *model_path, const char *texto,
                                long len, const char *replay, int epochs,
-                               const char *out_path, int char_req)
+                               const char *out_path, int char_req,
+                               int mlp_req)
 {
     Vocabulary v;
     AutoregressiveNet net;
@@ -735,6 +833,11 @@ static int continuar_texto_mem(const char *model_path, const char *texto,
         return 1;
     }
     if (erro_modo(model_path, char_req, net.char_mode)) {
+        ar_free(&net);
+        vocab_free(&v);
+        return 1;
+    }
+    if (aplicar_mlp(&net, mlp_req, model_path)) {
         ar_free(&net);
         vocab_free(&v);
         return 1;
@@ -781,7 +884,8 @@ static int continuar_texto_mem(const char *model_path, const char *texto,
  * um texto novo, sem apagar o que já aprendeu. */
 static int cmd_continuar(const char *model_path, const char *path,
                          int epochs, const char *out_path,
-                         const char *replay_path, int char_req)
+                         const char *replay_path, int char_req,
+                         int mlp_req)
 {
     char *texto, *replay = NULL;
     long len = 0, rlen = 0;
@@ -801,7 +905,7 @@ static int cmd_continuar(const char *model_path, const char *path,
         }
     }
     printf("texto novo: %s (%ld bytes)\n", path, len);
-    rc = continuar_texto_mem(model_path, texto, len, replay, epochs, out_path, char_req);
+    rc = continuar_texto_mem(model_path, texto, len, replay, epochs, out_path, char_req, mlp_req);
     free(texto);
     free(replay);
     return rc;
@@ -809,9 +913,10 @@ static int cmd_continuar(const char *model_path, const char *path,
 
 /* Retomada de um treino interrompido: carrega o checkpoint e treina
  * mais épocas com o mesmo texto. `char_req` valida o modo do modelo
- * (-1 = sem checar). */
+ * (-1 = sem checar); `mlp_req` é o pedido --mlp (0 = nenhum). */
 static int cmd_retomar(const char *ckpt_path, const char *path,
-                       int epochs, const char *out_path, int char_req)
+                       int epochs, const char *out_path, int char_req,
+                       int mlp_req)
 {
     char *texto;
     long len = 0;
@@ -839,6 +944,12 @@ static int cmd_retomar(const char *ckpt_path, const char *path,
         return 1;
     }
     if (erro_modo(ckpt_path, char_req, net.char_mode)) {
+        free(texto);
+        ar_free(&net);
+        vocab_free(&v);
+        return 1;
+    }
+    if (aplicar_mlp(&net, mlp_req, ckpt_path)) {
         free(texto);
         ar_free(&net);
         vocab_free(&v);
@@ -945,6 +1056,10 @@ static int cmd_info(const char *model_path)
                                        : "palavras");
     printf("contexto: %d | dimensão: %d | lr: %.2f\n",
            net.context, net.dim, (double)net.lr);
+    printf("arquitetura: %s\n",
+           net.mlp_h > 0 ? "MLP (camada escondida tanh)" : "log-linear");
+    if (net.mlp_h > 0)
+        printf("unidades escondidas: %d\n", net.mlp_h);
     printf("vocabulario: %d %s\n", (int)vocab_size(&v),
            net.char_mode ? "caractere(s) (fixo)" : "palavra(s)");
     printf("epocas treinadas: %llu | tokens treinados: %llu\n",
@@ -1435,10 +1550,10 @@ static int cmd_ensinar(const char *base_path, const char *model_path,
         fclose(f);
         printf("modelo '%s' existe: treino contínuo (sem replay).\n", model_path);
         rc = continuar_texto_mem(model_path, texto, (long)strlen(texto),
-                                 NULL, epochs, model_path, -1);
+                                 NULL, epochs, model_path, -1, 0);
     } else {
         printf("modelo '%s' nao existe: treino inicial.\n", model_path);
-        rc = treinar_texto_mem(texto, (long)strlen(texto), epochs, model_path, 0);
+        rc = treinar_texto_mem(texto, (long)strlen(texto), epochs, model_path, 0, 0, 0);
     }
     free(texto);
     kb_free(&kb);
@@ -1858,9 +1973,15 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
         }
         cog_usar_cerebro(&eng, &cg);
         tem_cerebro = 1;
-        printf("cérebro: modelo de caracteres importado para o núcleo (64 caracteres, %d sinapses, modo %s) — a geração nasce da ativação.\n",
-               (2 * 64 * net.context + 2) * 32,
-               cerebro_modo_temporal() ? "temporal" : "uniforme");
+        if (net.mlp_h > 0)
+            printf("cérebro: modelo de caracteres MLP importado para o núcleo (64 caracteres, %d unidades escondidas em grupos de neurônios, %d neurônios do modelo, modo %s) — a geração nasce da ativação.\n",
+                   net.mlp_h,
+                   cg_n_modelo_neuronios_mlp(net.context, net.mlp_h),
+                   cerebro_modo_temporal() ? "temporal" : "uniforme");
+        else
+            printf("cérebro: modelo de caracteres importado para o núcleo (64 caracteres, %d sinapses, modo %s) — a geração nasce da ativação.\n",
+                   (2 * 64 * net.context + 2) * 32,
+                   cerebro_modo_temporal() ? "temporal" : "uniforme");
     }
     mem_set_context(&m, "conversa com o usuário");
     auto_init(&ap);
@@ -2490,6 +2611,18 @@ int main(int argc, char **argv)
         if (extrair_flag_cerebro(&argc, argv))
             cerebro_req = 1;
     }
+    /* --mlp[=H]: camada escondida. Só vale para os comandos de
+     * treino; gerar/conversar leem a arquitetura do arquivo. */
+    int mlp_req = 0;
+    if (strcmp(argv[1], "treinar") == 0 ||
+        strcmp(argv[1], "continuar") == 0 ||
+        strcmp(argv[1], "retomar") == 0) {
+        mlp_req = extrair_flag_mlp(&argc, argv);
+    }
+    /* --dim=N: dimensão ao criar o modelo. Só treinar. */
+    int dim_req = 0;
+    if (strcmp(argv[1], "treinar") == 0)
+        dim_req = extrair_flag_dim(&argc, argv);
     if (strcmp(argv[1], "demo") == 0)
         return demo();
     if (strcmp(argv[1], "demo-vivo") == 0)
@@ -2521,7 +2654,8 @@ int main(int argc, char **argv)
             epochs = 1;
         if (epochs > 10000)
             epochs = 10000;
-        return cmd_treinar(argv[2], epochs, out, char_req == 1 ? 1 : 0);
+        return cmd_treinar(argv[2], epochs, out, char_req == 1 ? 1 : 0,
+                           mlp_req, dim_req);
     }
     if (strcmp(argv[1], "continuar") == 0) {
         int epochs = 50;
@@ -2543,7 +2677,8 @@ int main(int argc, char **argv)
             epochs = 1;
         if (epochs > 10000)
             epochs = 10000;
-        return cmd_continuar(argv[2], argv[3], epochs, out, replay, char_req);
+        return cmd_continuar(argv[2], argv[3], epochs, out, replay, char_req,
+                             mlp_req);
     }
     if (strcmp(argv[1], "retomar") == 0) {
         int epochs = 50;
@@ -2562,7 +2697,8 @@ int main(int argc, char **argv)
             epochs = 1;
         if (epochs > 10000)
             epochs = 10000;
-        return cmd_retomar(argv[2], argv[3], epochs, out, char_req);
+        return cmd_retomar(argv[2], argv[3], epochs, out, char_req,
+                           mlp_req);
     }
     if (strcmp(argv[1], "info") == 0) {
         if (argc < 3) {

@@ -3,7 +3,8 @@
  *
  * Modelo log-linear (ver MODELO.md §12): média dos embeddings dos
  * últimos K tokens -> camada linear -> softmax. Treino por SGD com
- * entropia cruzada. Pesos salvos em formato weights.bin v4.
+ * entropia cruzada. Pesos salvos em formato weights.bin v4 (v5 com
+ * a camada escondida MLP opcional, §13.5d).
  *
  * Por que este modelo (e não contagem de n-gramas nem transformer):
  * é uma rede neural de verdade (embeddings + pesos treináveis), cabe
@@ -86,6 +87,10 @@ int ar_init(AutoregressiveNet *net, int context, int dim, float lr)
     net->w = NULL;
     net->bias = NULL;
     net->pos_w = NULL;
+    net->mlp_h = 0;
+    net->mlp_v = NULL;
+    net->mlp_c = NULL;
+    net->mlp_u = NULL;
     net->trained_tokens = 0;
     net->epochs = 0;
     net->text_hashes = NULL;
@@ -109,11 +114,18 @@ void ar_free(AutoregressiveNet *net)
     free(net->w);
     free(net->bias);
     free(net->pos_w);
+    free(net->mlp_v);
+    free(net->mlp_c);
+    free(net->mlp_u);
     free(net->text_hashes);
     net->emb = NULL;
     net->w = NULL;
     net->bias = NULL;
     net->pos_w = NULL;
+    net->mlp_h = 0;
+    net->mlp_v = NULL;
+    net->mlp_c = NULL;
+    net->mlp_u = NULL;
     net->text_hashes = NULL;
     net->vocab_cap = 0;
     net->n_text_hashes = 0;
@@ -190,7 +202,7 @@ static int ar_pos_eh_linear(const AutoregressiveNet *net)
 int ar_ensure_vocab(AutoregressiveNet *net, size_t vocab_size)
 {
     size_t need, i, j;
-    float *nemb, *nw, *nbias;
+    float *nemb, *nw, *nbias, *nu = NULL;
 
     if (!net || vocab_size == 0)
         return -1;
@@ -203,7 +215,11 @@ int ar_ensure_vocab(AutoregressiveNet *net, size_t vocab_size)
     nemb = (float *)realloc(net->emb, need * (size_t)net->dim * sizeof(float));
     nw = (float *)realloc(net->w, need * (size_t)net->dim * sizeof(float));
     nbias = (float *)realloc(net->bias, need * sizeof(float));
-    if (!nemb || !nw || !nbias) {
+    /* Com MLP ativo, a matriz escondida->saída cresce junto. */
+    if (net->mlp_h > 0)
+        nu = (float *)realloc(net->mlp_u,
+                              need * (size_t)net->mlp_h * sizeof(float));
+    if (!nemb || !nw || !nbias || (net->mlp_h > 0 && !nu)) {
         /* Não perde os ponteiros antigos em caso de falha parcial. */
         if (nemb)
             net->emb = nemb;
@@ -211,11 +227,15 @@ int ar_ensure_vocab(AutoregressiveNet *net, size_t vocab_size)
             net->w = nw;
         if (nbias)
             net->bias = nbias;
+        if (nu)
+            net->mlp_u = nu;
         return -1;
     }
     net->emb = nemb;
     net->w = nw;
     net->bias = nbias;
+    if (net->mlp_h > 0)
+        net->mlp_u = nu;
     /* Inicializa as linhas novas com valores pequenos. */
     for (i = (size_t)net->vocab_cap; i < need; i++) {
         for (j = 0; j < (size_t)net->dim; j++) {
@@ -223,23 +243,97 @@ int ar_ensure_vocab(AutoregressiveNet *net, size_t vocab_size)
             net->w[i * (size_t)net->dim + j] = ar_rand_sym();
         }
         net->bias[i] = 0.0f;
+        for (j = 0; j < (size_t)net->mlp_h; j++)
+            net->mlp_u[i * (size_t)net->mlp_h + j] =
+                ar_rand_sym() * (10.0f / sqrtf((float)net->mlp_h));
     }
     net->vocab_cap = (int)need;
+    return 0;
+}
+
+/* Ativa a camada escondida MLP (ver autoregressive.h). A matriz
+ * escondida->saída é alocada para o vocab_cap atual; se o
+ * vocabulário ainda não cresceu, ar_ensure_vocab aloca/cresce
+ * depois. */
+int ar_mlp_ativar(AutoregressiveNet *net, int h)
+{
+    int m, d;
+    float *v, *c, *u = NULL;
+
+    if (!net || h < 1 || h > AR_MLP_MAX_H)
+        return -1;
+    if (net->mlp_h == h)
+        return 0;  /* já ativo com este tamanho: nada a fazer */
+    if (net->mlp_h != 0)
+        return -1;  /* já tem outra arquitetura: não troca em silêncio */
+    v = (float *)malloc((size_t)h * (size_t)net->dim * sizeof(float));
+    c = (float *)calloc((size_t)h, sizeof(float));
+    if (net->vocab_cap > 0)
+        u = (float *)malloc((size_t)net->vocab_cap * (size_t)h *
+                            sizeof(float));
+    if (!v || !c || (net->vocab_cap > 0 && !u)) {
+        free(v);
+        free(c);
+        free(u);
+        return -1;
+    }
+    if (net->w) {
+        /* Identidade escalada (parcial quando h != dim): V =
+         * 0,5 [I | 0], U = 2 [W | 0] — a = tanh(0,5 h[0..h)),
+         * logits = 2 W[:,0..h) a. Para h = dim e |h| pequeno,
+         * tanh(0,5 h) ≈ 0,5 h e os logits partem de ≈ W h — a
+         * função que o modelo já tinha. Para h < dim, preserva a
+         * parte da função nas primeiras h dimensões; para
+         * h > dim, as unidades extras nascem zeradas e aprendem.
+         * O treino depois dobra a camada onde ela ajuda. */
+        int j;
+        for (m = 0; m < h; m++)
+            for (d = 0; d < net->dim; d++)
+                v[m * net->dim + d] = (m == d) ? 0.5f : 0.0f;
+        if (u)
+            for (j = 0; j < net->vocab_cap; j++)
+                for (m = 0; m < h; m++)
+                    u[j * h + m] = m < net->dim
+                                       ? 2.0f * net->w[j * net->dim + m]
+                                       : 0.0f;
+    } else {
+        float sv = 10.0f / sqrtf((float)net->dim);
+        float su = 10.0f / sqrtf((float)h);
+        int j;
+        for (m = 0; m < h; m++)
+            for (d = 0; d < net->dim; d++)
+                v[m * net->dim + d] = ar_rand_sym() * sv;
+        if (u)
+            for (j = 0; j < net->vocab_cap; j++)
+                for (m = 0; m < h; m++)
+                    u[j * h + m] = ar_rand_sym() * su;
+    }
+    net->mlp_h = h;
+    net->mlp_v = v;
+    net->mlp_c = c;
+    net->mlp_u = u;
     return 0;
 }
 
 /* Monta a oculta h (média ponderada dos embeddings dos últimos K
  * tokens, com peso maior para os mais recentes) e os logits; preenche
  * probs com o softmax. `ctx` já vem com os últimos K ids (com <bos>
- * à esquerda se o contexto for curto). */
+ * à esquerda se o contexto for curto). Com MLP ativo (mlp_h > 0),
+ * `act` recebe as ativações escondidas a = tanh(V h + c) e os
+ * logits são U a + bias; sem MLP, `act` pode ser NULL e os logits
+ * são W h + bias. */
 static int ar_forward(const AutoregressiveNet *net, const Vocabulary *v,
-                      const int *ctx, float *hidden, float *probs)
+                      const int *ctx, float *hidden, float *act,
+                      float *probs)
 {
     size_t vs = vocab_size(v);
     size_t j, d, i;
     float mx, sum, z;
 
     if (!net || !v || !ctx || !hidden || !probs || vs == 0)
+        return -1;
+    if (net->mlp_h > 0 && (!act || !net->mlp_v || !net->mlp_c ||
+                           !net->mlp_u))
         return -1;
     for (d = 0; d < (size_t)net->dim; d++)
         hidden[d] = 0.0f;
@@ -254,11 +348,27 @@ static int ar_forward(const AutoregressiveNet *net, const Vocabulary *v,
             hidden[d] += wi * net->emb[(size_t)id * (size_t)net->dim + d];
     }
 
+    if (net->mlp_h > 0) {
+        int m;
+        for (m = 0; m < net->mlp_h; m++) {
+            z = net->mlp_c[m];
+            for (d = 0; d < (size_t)net->dim; d++)
+                z += net->mlp_v[m * (size_t)net->dim + d] * hidden[d];
+            act[m] = tanhf(z);
+        }
+    }
+
     mx = -1e30f;
     for (j = 0; j < vs; j++) {
         z = net->bias[j];
-        for (d = 0; d < (size_t)net->dim; d++)
-            z += net->w[j * (size_t)net->dim + d] * hidden[d];
+        if (net->mlp_h > 0) {
+            int m;
+            for (m = 0; m < net->mlp_h; m++)
+                z += net->mlp_u[j * (size_t)net->mlp_h + m] * act[m];
+        } else {
+            for (d = 0; d < (size_t)net->dim; d++)
+                z += net->w[j * (size_t)net->dim + d] * hidden[d];
+        }
         probs[j] = z;
         if (z > mx)
             mx = z;
@@ -302,27 +412,33 @@ int ar_predict(const AutoregressiveNet *net, const Vocabulary *v,
         return -1;
     ar_make_context(context_ids ? context_ids : NULL, n_ctx, net->context, ctx);
     float *hidden = (float *)malloc((size_t)net->dim * sizeof(float));
-    if (!hidden) {
+    float *act = net->mlp_h > 0
+                     ? (float *)malloc((size_t)net->mlp_h * sizeof(float))
+                     : NULL;
+    if (!hidden || (net->mlp_h > 0 && !act)) {
         free(ctx);
+        free(hidden);
+        free(act);
         return -1;
     }
-    rc = ar_forward(net, v, ctx, hidden, probs);
+    rc = ar_forward(net, v, ctx, hidden, act, probs);
     free(ctx);
     free(hidden);
+    free(act);
     return rc;
 }
 
-/* Um passo SGD com buffers já alocados (hidden, probs). */
+/* Um passo SGD com buffers já alocados (hidden, act, probs). */
 static double ar_step_bufs(AutoregressiveNet *net, const Vocabulary *v,
                            const int *ctx, int target,
-                           float *hidden, float *probs)
+                           float *hidden, float *act, float *probs)
 {
     size_t vs = vocab_size(v);
     size_t j, d, i;
     double loss;
     float g, lr = net->lr;
 
-    if (ar_forward(net, v, ctx, hidden, probs) != 0)
+    if (ar_forward(net, v, ctx, hidden, act, probs) != 0)
         return -1.0;
     if (target < 0 || (size_t)target >= vs)
         return -1.0;
@@ -336,25 +452,72 @@ static double ar_step_bufs(AutoregressiveNet *net, const Vocabulary *v,
     loss = -log((double)(probs[target] > 0.0f ? probs[target] : 1e-12f));
 
     /* Gradiente da oculta (com os pesos ANTES da atualização): soma
-     * dos gradientes dos logits ponderados pela linha de saída. */
+     * dos gradientes dos logits ponderados pela linha de saída.
+     * Com MLP, o gradiente atravessa a camada escondida:
+     * delta_m = (soma_j g_j U[j][m]) (1 - a_m^2) e
+     * dh = soma_m delta_m V[m][.]; U, c e V atualizam com os
+     * valores de antes (delta e dh calculados primeiro). */
     float *dh = (float *)malloc((size_t)net->dim * sizeof(float));
     if (!dh)
         return -1.0;
-    for (d = 0; d < (size_t)net->dim; d++) {
-        dh[d] = 0.0f;
+    if (net->mlp_h > 0) {
+        int m;
+        /* Parâmetros MLP aprendem com lr reduzida (AR_MLP_LR_FACTOR):
+         * com lr cheio o viés escondido explode e o tanh satura. */
+        float lr_mlp = lr * AR_MLP_LR_FACTOR;
+        float *delta = (float *)malloc((size_t)net->mlp_h * sizeof(float));
+        if (!delta) {
+            free(dh);
+            return -1.0;
+        }
+        for (m = 0; m < net->mlp_h; m++) {
+            float s = 0.0f;
+            for (j = 0; j < vs; j++) {
+                g = probs[j] - ((int)j == target ? 1.0f : 0.0f);
+                s += g * net->mlp_u[j * (size_t)net->mlp_h + m];
+            }
+            delta[m] = s * (1.0f - act[m] * act[m]);
+        }
+        for (d = 0; d < (size_t)net->dim; d++) {
+            dh[d] = 0.0f;
+            for (m = 0; m < net->mlp_h; m++)
+                dh[d] += delta[m] * net->mlp_v[m * (size_t)net->dim + d];
+        }
+        /* Atualiza U e o viés de saída (viés com lr cheia, como no
+         * linear; U com lr reduzida). */
         for (j = 0; j < vs; j++) {
             g = probs[j] - ((int)j == target ? 1.0f : 0.0f);
-            dh[d] += g * net->w[j * (size_t)net->dim + d];
+            if (g == 0.0f)
+                continue;
+            for (m = 0; m < net->mlp_h; m++)
+                net->mlp_u[j * (size_t)net->mlp_h + m] -= lr_mlp * g * act[m];
+            net->bias[j] -= lr * g;
         }
-    }
-    /* Gradiente dos logits: p - onehot(alvo). Atualiza W e o viés. */
-    for (j = 0; j < vs; j++) {
-        g = probs[j] - ((int)j == target ? 1.0f : 0.0f);
-        if (g == 0.0f)
-            continue;
-        for (d = 0; d < (size_t)net->dim; d++)
-            net->w[j * (size_t)net->dim + d] -= lr * g * hidden[d];
-        net->bias[j] -= lr * g;
+        /* Atualiza V e o viés da escondida. */
+        for (m = 0; m < net->mlp_h; m++) {
+            for (d = 0; d < (size_t)net->dim; d++)
+                net->mlp_v[m * (size_t)net->dim + d] -=
+                    lr_mlp * delta[m] * hidden[d];
+            net->mlp_c[m] -= lr_mlp * delta[m];
+        }
+        free(delta);
+    } else {
+        for (d = 0; d < (size_t)net->dim; d++) {
+            dh[d] = 0.0f;
+            for (j = 0; j < vs; j++) {
+                g = probs[j] - ((int)j == target ? 1.0f : 0.0f);
+                dh[d] += g * net->w[j * (size_t)net->dim + d];
+            }
+        }
+        /* Gradiente dos logits: p - onehot(alvo). Atualiza W e o viés. */
+        for (j = 0; j < vs; j++) {
+            g = probs[j] - ((int)j == target ? 1.0f : 0.0f);
+            if (g == 0.0f)
+                continue;
+            for (d = 0; d < (size_t)net->dim; d++)
+                net->w[j * (size_t)net->dim + d] -= lr * g * hidden[d];
+            net->bias[j] -= lr * g;
+        }
     }
     /* O gradiente da oculta é repartido entre os embeddings do
      * contexto, com os mesmos pesos posicionais do forward. O peso
@@ -407,7 +570,7 @@ double ar_train_step(AutoregressiveNet *net, Vocabulary *v,
                      const int *context_ids, size_t n_ctx, int target)
 {
     int *ctx;
-    float *hidden, *probs;
+    float *hidden, *act, *probs;
     double loss;
 
     if (!net || !v || target < 0 || (size_t)target >= vocab_size(v))
@@ -416,17 +579,22 @@ double ar_train_step(AutoregressiveNet *net, Vocabulary *v,
         return -1.0;
     ctx = (int *)malloc((size_t)net->context * sizeof(int));
     hidden = (float *)malloc((size_t)net->dim * sizeof(float));
+    act = net->mlp_h > 0
+              ? (float *)malloc((size_t)net->mlp_h * sizeof(float))
+              : NULL;
     probs = (float *)malloc(vocab_size(v) * sizeof(float));
-    if (!ctx || !hidden || !probs) {
+    if (!ctx || !hidden || !probs || (net->mlp_h > 0 && !act)) {
         free(ctx);
         free(hidden);
+        free(act);
         free(probs);
         return -1.0;
     }
     ar_make_context(context_ids, n_ctx, net->context, ctx);
-    loss = ar_step_bufs(net, v, ctx, target, hidden, probs);
+    loss = ar_step_bufs(net, v, ctx, target, hidden, act, probs);
     free(ctx);
     free(hidden);
+    free(act);
     free(probs);
     return loss;
 }
@@ -435,7 +603,7 @@ double ar_train_ids(AutoregressiveNet *net, Vocabulary *v,
                     const int *ids, size_t n_ids, int epochs)
 {
     int *ctx;
-    float *hidden, *probs;
+    float *hidden, *act, *probs;
     double epoch_loss = -1.0;
     int e;
     size_t i;
@@ -448,10 +616,10 @@ double ar_train_ids(AutoregressiveNet *net, Vocabulary *v,
     {
         int gm = ar_gpu_mode();
         size_t vs = vocab_size(v);
-        /* O kernel GPU usa pesos lineares fixos: só pode treinar
-         * enquanto pos_w ainda é o linear. Com pos_w aprendido,
-         * cai para a CPU (que usa pos_w). */
-        if (gm >= 0 && ar_pos_eh_linear(net) &&
+        /* O kernel GPU usa pesos lineares fixos e não conhece a
+         * camada escondida: só pode treinar enquanto pos_w ainda é
+         * o linear e não há MLP. Nos outros casos, cai para a CPU. */
+        if (gm >= 0 && net->mlp_h == 0 && ar_pos_eh_linear(net) &&
             (gm == 1 || (double)vs * (double)net->dim >= AR_GPU_MIN_WORK)) {
             double gl = -1.0;
             uint64_t gsteps = 0;
@@ -470,10 +638,14 @@ double ar_train_ids(AutoregressiveNet *net, Vocabulary *v,
 #endif
     ctx = (int *)malloc((size_t)net->context * sizeof(int));
     hidden = (float *)malloc((size_t)net->dim * sizeof(float));
+    act = net->mlp_h > 0
+              ? (float *)malloc((size_t)net->mlp_h * sizeof(float))
+              : NULL;
     probs = (float *)malloc(vocab_size(v) * sizeof(float));
-    if (!ctx || !hidden || !probs) {
+    if (!ctx || !hidden || !probs || (net->mlp_h > 0 && !act)) {
         free(ctx);
         free(hidden);
+        free(act);
         free(probs);
         return -1.0;
     }
@@ -484,10 +656,11 @@ double ar_train_ids(AutoregressiveNet *net, Vocabulary *v,
         for (i = 1; i < n_ids; i++) {
             size_t start = i >= (size_t)net->context ? i - (size_t)net->context : 0;
             ar_make_context(ids + start, i - start, net->context, ctx);
-            double l = ar_step_bufs(net, v, ctx, ids[i], hidden, probs);
+            double l = ar_step_bufs(net, v, ctx, ids[i], hidden, act, probs);
             if (l < 0.0) {
                 free(ctx);
                 free(hidden);
+                free(act);
                 free(probs);
                 return -1.0;
             }
@@ -499,6 +672,7 @@ double ar_train_ids(AutoregressiveNet *net, Vocabulary *v,
     }
     free(ctx);
     free(hidden);
+    free(act);
     free(probs);
     return epoch_loss;
 }
@@ -558,7 +732,7 @@ int ar_generate(const AutoregressiveNet *net, const Vocabulary *v,
                 int max_tokens, int *out_ids)
 {
     int *ctx;
-    float *hidden, *probs;
+    float *hidden, *act, *probs;
     int generated = 0;
     int t;
 
@@ -568,10 +742,14 @@ int ar_generate(const AutoregressiveNet *net, const Vocabulary *v,
         return -1;
     ctx = (int *)malloc((size_t)net->context * sizeof(int));
     hidden = (float *)malloc((size_t)net->dim * sizeof(float));
+    act = net->mlp_h > 0
+              ? (float *)malloc((size_t)net->mlp_h * sizeof(float))
+              : NULL;
     probs = (float *)malloc(vocab_size(v) * sizeof(float));
-    if (!ctx || !hidden || !probs) {
+    if (!ctx || !hidden || !probs || (net->mlp_h > 0 && !act)) {
         free(ctx);
         free(hidden);
+        free(act);
         free(probs);
         return -1;
     }
@@ -580,6 +758,7 @@ int ar_generate(const AutoregressiveNet *net, const Vocabulary *v,
     if (!window) {
         free(ctx);
         free(hidden);
+        free(act);
         free(probs);
         return -1;
     }
@@ -590,7 +769,7 @@ int ar_generate(const AutoregressiveNet *net, const Vocabulary *v,
     for (t = 0; t < max_tokens; t++) {
         size_t start = wlen >= (size_t)net->context ? wlen - (size_t)net->context : 0;
         ar_make_context(window + start, wlen - start, net->context, ctx);
-        if (ar_forward(net, v, ctx, hidden, probs) != 0)
+        if (ar_forward(net, v, ctx, hidden, act, probs) != 0)
             break;
         /* Argmax, sem o <bos> (ele nunca é alvo no treino). */
         int best = -1;
@@ -610,6 +789,7 @@ int ar_generate(const AutoregressiveNet *net, const Vocabulary *v,
     }
     free(ctx);
     free(hidden);
+    free(act);
     free(probs);
     free(window);
     return generated;
@@ -650,7 +830,8 @@ int ar_hash_add(AutoregressiveNet *net, uint64_t hash)
     return 0;
 }
 
-/* ---- Formato weights.bin v3 (ver MODELO.md §12.5 e §13.5) ---- */
+/* ---- Formato weights.bin (v1 a v5; ver MODELO.md §12.5, §13.5,
+ * §13.5b, §13.5c e §13.5d) ---- */
 
 #define AR_MAGIC "ABRW"
 
@@ -700,7 +881,10 @@ int ar_save(const AutoregressiveNet *net, const Vocabulary *v, const char *path)
     int rc = 0;
     if (fwrite(AR_MAGIC, 1, 4, f) != 4)
         rc = -1;
-    if (rc == 0 && write_u32(f, AR_FORMAT_VERSION) != 0)
+    /* v5 só quando há camada MLP: modelo linear continua v4, para
+     * o binário já publicado seguir lendo. */
+    if (rc == 0 && write_u32(f, net->mlp_h > 0 ? AR_FORMAT_VERSION_MLP
+                                               : AR_FORMAT_VERSION) != 0)
         rc = -1;
     if (rc == 0 && write_u32(f, (uint32_t)net->context) != 0)
         rc = -1;
@@ -747,6 +931,24 @@ int ar_save(const AutoregressiveNet *net, const Vocabulary *v, const char *path)
     for (i = 0; rc == 0 && i < vs; i++)
         if (write_f32(f, net->bias[i]) != 0)
             rc = -1;
+    /* Bloco MLP (v5): H, V [H][dim], c [H], U [vs][H]. Fica entre
+     * o viés e o registro de hashes. */
+    if (rc == 0 && net->mlp_h > 0) {
+        int m;
+        if (write_u32(f, (uint32_t)net->mlp_h) != 0)
+            rc = -1;
+        for (m = 0; rc == 0 && m < net->mlp_h; m++)
+            for (d = 0; d < (size_t)net->dim; d++)
+                if (write_f32(f, net->mlp_v[m * (size_t)net->dim + d]) != 0)
+                    rc = -1;
+        for (m = 0; rc == 0 && m < net->mlp_h; m++)
+            if (write_f32(f, net->mlp_c[m]) != 0)
+                rc = -1;
+        for (i = 0; rc == 0 && i < vs; i++)
+            for (m = 0; m < net->mlp_h; m++)
+                if (write_f32(f, net->mlp_u[i * (size_t)net->mlp_h + m]) != 0)
+                    rc = -1;
+    }
     /* Registro de textos treinados (v2 e v3): quantos hashes + os hashes. */
     if (rc == 0 && write_u32(f, (uint32_t)net->n_text_hashes) != 0)
         rc = -1;
@@ -778,10 +980,12 @@ int ar_load(AutoregressiveNet *net, Vocabulary *v, const char *path)
         rc = -1;
     if (rc == 0 && read_u32(f, &version) != 0)
         rc = -1;
-    /* v1, v2, v3 e v4 são legíveis; v1 não tem o registro de textos
-     * (fica vazio), v1/v2 não têm o modo (sempre palavras) e v<=3
-     * não têm os pesos posicionais (ficam com o linear). */
-    if (rc == 0 && version != AR_FORMAT_VERSION && version != 3 &&
+    /* v1 a v5 são legíveis; v1 não tem o registro de textos (fica
+     * vazio), v1/v2 não têm o modo (sempre palavras), v<=3 não têm
+     * os pesos posicionais (ficam com o linear) e v<=4 não têm a
+     * camada MLP (mlp_h = 0, log-linear). */
+    if (rc == 0 && version != AR_FORMAT_VERSION_MLP &&
+        version != AR_FORMAT_VERSION && version != 3 &&
         version != 2 && version != AR_FORMAT_VERSION_MIN)
         rc = -1;
     if (rc == 0 && read_u32(f, &context) != 0)
@@ -915,6 +1119,49 @@ int ar_load(AutoregressiveNet *net, Vocabulary *v, const char *path)
     for (i = 0; rc == 0 && i < vs; i++)
         if (read_f32(f, &net->bias[i]) != 0)
             rc = -1;
+    /* Bloco MLP (v5): H, V [H][dim], c [H], U [vs][H], entre o
+     * viés e o registro de hashes. H fora de [1, AR_MLP_MAX_H] ou
+     * peso não-finito recusa o arquivo. */
+    if (rc == 0 && version >= AR_FORMAT_VERSION_MLP) {
+        uint32_t h = 0;
+        int m;
+        if (read_u32(f, &h) != 0 || h < 1 || h > AR_MLP_MAX_H) {
+            rc = -1;
+        } else {
+            net->mlp_v = (float *)malloc((size_t)h * (size_t)dim *
+                                         sizeof(float));
+            net->mlp_c = (float *)malloc((size_t)h * sizeof(float));
+            net->mlp_u = (float *)malloc((size_t)net->vocab_cap *
+                                         (size_t)h * sizeof(float));
+            if (!net->mlp_v || !net->mlp_c || !net->mlp_u)
+                rc = -1;
+            else
+                net->mlp_h = (int)h;
+        }
+        for (m = 0; rc == 0 && m < net->mlp_h; m++)
+            for (d = 0; d < (size_t)dim; d++) {
+                float x;
+                if (read_f32(f, &x) != 0 || !isfinite(x))
+                    rc = -1;
+                else
+                    net->mlp_v[m * (size_t)dim + d] = x;
+            }
+        for (m = 0; rc == 0 && m < net->mlp_h; m++) {
+            float x;
+            if (read_f32(f, &x) != 0 || !isfinite(x))
+                rc = -1;
+            else
+                net->mlp_c[m] = x;
+        }
+        for (i = 0; rc == 0 && i < vs; i++)
+            for (m = 0; m < net->mlp_h; m++) {
+                float x;
+                if (read_f32(f, &x) != 0 || !isfinite(x))
+                    rc = -1;
+                else
+                    net->mlp_u[i * (size_t)net->mlp_h + m] = x;
+            }
+    }
     /* Registro de textos treinados (v2 e v3). v1 não tem: fica vazio. */
     if (rc == 0 && version >= 2) {
         uint32_t n_hashes = 0;

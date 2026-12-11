@@ -532,6 +532,48 @@ o treino cai para a CPU. O cérebro realiza pos_w nos dois modos
 (temporal: escala por posição que desfaz o decaimento; uniforme:
 escala direta, sem decaimento) — ver CEREBRO-GERACAO.md.
 
+### 13.5d Formato de pesos (weights.bin v5): camada escondida MLP
+
+A v5 é a v4 mais o bloco da camada escondida (frente (b) do
+CEREBRO-GERACAO.md), entre o viés e o registro de hashes.
+`ar_save` só escreve v5 quando o modelo tem MLP (`mlp_h > 0`);
+modelo linear continua v4, para o binário já publicado seguir
+lendo. `ar_load` aceita v1 a v5.
+
+```
+"ABRW" (4 bytes)
+u32 versão (= 5)
+... (cabeçalho, pos_w, vocabulário, E, W, b como na v4)
+u32 H (unidades escondidas, 1..1024)
+H*D f32: V (contexto -> escondida, linha por unidade)
+H f32: c (viés da escondida)
+V*H f32: U (escondida -> saída, linha por token)
+u32 nº de hashes de textos treinados
+n_hashes x u64: hashes FNV-1a dos textos (ordem de treino)
+```
+
+O forward com MLP é `a = tanh(V h + c)`, `logits = U a + b`
+(sem MLP, `logits = W h + b`; W continua gravado no arquivo —
+é a origem da inicialização identidade e permite voltar ao
+linear). A ativação é pela flag `--mlp[=H]` em
+treinar/continuar/retomar (sem número, H = dimensão): a
+inicialização é identidade escalada (V = 0,5[I|0], c = 0,
+U = 2[W|0]), de modo que com H = dim os logits partem de ≈ W h
+— a função que o modelo já tinha (medido: argmax idêntico em
+16/16 prompts, KL médio 0,0001 ao ativar no campeão v3). Num
+modelo que já tem MLP, a flag só valida o tamanho; tamanho
+diferente é erro. Os parâmetros MLP aprendem com
+`lr * AR_MLP_LR_FACTOR` (0,1): com lr cheia (0,10) o treino
+diverge (o viés escondido explode, o tanh satura, perda 5,28 —
+pior que uniforme); com o fator, a perda de diálogos do modelo
+de caracteres cai de 3,55 (linear) para 2,07 em 2 épocas. O
+kernel GPU não conhece a camada escondida: modelo com MLP
+treina na CPU. No cérebro, cada unidade escondida vira um grupo
+de neurônios com limiares diferentes (escada que aproxima o
+tanh) — ver CEREBRO-GERACAO.md. A flag `--dim=N` em treinar
+cria o modelo com outra dimensão (padrão 16 palavras / 64
+caracteres); nos demais comandos a dimensão vem do arquivo.
+
 ### 13.6 Preservação do conhecimento anterior
 
 O que garante que o treino contínuo não apaga o que já foi

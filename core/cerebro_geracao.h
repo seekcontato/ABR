@@ -78,6 +78,51 @@
  * núcleo. O treino continua manual e na tabela; o cérebro é
  * reconstruído por importação (em `conversar`, reimportado após
  * cada treino autônomo, para não ficar defasado).
+ *
+ * CAMADA ESCONDIDA MLP (frente (b), 2026-12-11): quando o modelo
+ * tem camada escondida (mlp_h > 0, formato v5), cada unidade
+ * escondida vira um GRUPO de neurônios com limiares diferentes —
+ * uma escada que aproxima o tanh:
+ *
+ *   a_m = tanh(z_m) ≈ c0 + soma_g Δ_g * 1[z_m >= t_g]
+ *
+ * com G = CG_MLP_G níveis (limiares t_g concentrados perto de 0,
+ * onde o tanh é íngreme; Δ_g é o salto do tanh entre os centros
+ * das células vizinhas; c0 é o valor da célula mais baixa e dobra
+ * no viés de saída). O layout (Ativação, bloco 0, local 200):
+ *
+ *   contexto: (posição p, token c, fatia) — fatias =
+ *             teto(H*G*2/32), para alcançar todos os neurônios
+ *             escondidos (densidade 32); a sinapse para o grupo
+ *             (m,g,f) tem peso q(4 * S_h * alfa_p * (V_m . emb[c])
+ *             / decaimento), o mesmo para todo g,f da unidade m
+ *   escondida: (unidade m, nível g, fatia de saída f) — H*G*2
+ *             neurônios; o potencial na decisão vale
+ *             ~S_h * (z_m + O) e o limiar do nível é
+ *             round(S_h * (t_g + O)) - 32, de modo que o neurônio
+ *             dispara sse z_m >= t_g; as sinapses para as saídas
+ *             têm peso q(4 * S * U[j][m] * Δ_g / 0,85)
+ *   viés escondido: fatias * CG_MLP_R_VIES neurônios replicados
+ *             (o peso q(4 * S_h * (c_m + O) / 0,85) estouraria o
+ *             int8 sozinho; cada réplica carrega 1/R dele)
+ *   viés de saída: 2 neurônios, peso
+ *             q(4 * S * (bias_j + soma_m U[j][m] * c0) / 0,85)
+ *   saídas: 64 neurônios, como no linear
+ *
+ * Pontuação MLP: uniforme em 3 passos (contexto+viés escondido
+ * disparam; escondidas decidem e viés de saída dispara; saídas
+ * acumulam), temporal em K+2 (caracteres um por passo acumulando
+ * nas escondidas; passo K+1 decide os níveis; K+2 lê as saídas).
+ * Durante a acumulação temporal as escondidas ficam em repouso
+ * refratário (relógio de fases, como as pontes desligadas e o
+ * estado zerado): elas só podem disparar no passo de decisão,
+ * quando os limiares de nível são escritos. Sem isso, uma unidade
+ * forte dispararia no meio da janela e a escada perderia o
+ * sentido. Os disparos escondidos variam com o prompt (quantos
+ * níveis cada unidade acende), então disparos_esperados conta só
+ * a parte determinística (contexto + vieses). Se o layout não
+ * couber no bloco de 65.536 (ex.: H grande com G=12), o import
+ * recusa com erro em vez de escrever fora do bloco.
  */
 #ifndef ABR_CEREBRO_GERACAO_H
 #define ABR_CEREBRO_GERACAO_H
@@ -109,6 +154,23 @@
 #define CG_OUT_NEURONIOS 64    /* 1 por token */
 #define CG_BIAS_NEURONIOS 2    /* 2 neurônios de viés */
 
+/* Escada do tanh (MLP): G níveis por unidade escondida, escala do
+ * potencial escondido S_h, offset O (o potencial vale
+ * S_h*(z+O), para caber nos limiares [16,64]) e réplicas dos
+ * vieses. Valores medidos em 2026-12-11 (simulação da aritmética
+ * do núcleo em 600 contextos reais + sonda de 16 prompts; ver
+ * CEREBRO-GERACAO.md): escada estreita (limiares até ±1,50) com
+ * S_h=16 realiza z com resolução 1/16; a escala de saída do MLP
+ * é maior que a do linear porque os logits do MLP são maiores e
+ * a resolução do potencial (1 unidade) precisa ser fina frente
+ * às centenas de termos somados. */
+#define CG_MLP_G 12
+#define CG_MLP_S_H 16.0
+#define CG_MLP_O 2.5
+#define CG_MLP_R_VIES 4
+#define CG_MLP_R_VIES_SAIDA 4  /* réplicas do viés de saída (idem: bias + soma U*c0 estoura o int8 sozinho) */
+#define CG_MLP_ESCALA_PADRAO 3.5  /* S padrão do MLP, medido na sonda (linear: CG_ESCALA_PADRAO) */
+
 /* Quantos neurônios de contexto há para contexto K (2 por
  * (posição, token)): 2*64*K. */
 int cg_ctx_neuronios(int k);
@@ -116,6 +178,16 @@ int cg_ctx_neuronios(int k);
 /* Quantos neurônios o modelo inteiro ocupa para contexto K:
  * contexto + saídas + viés (2*64*K + 66). */
 int cg_n_modelo_neuronios(int k);
+
+/* Fatias de contexto do layout MLP: quantos neurônios por
+ * (posição, token) para alcançar os H*G*2 escondidos com
+ * densidade 32. -1 se h inválido. */
+int cg_mlp_fatias(int h);
+
+/* Quantos neurônios o modelo MLP inteiro ocupa (contexto K,
+ * escondidas H): contexto + escondidas + viés escondido + viés
+ * de saída + saídas. -1 se inválido. */
+int cg_n_modelo_neuronios_mlp(int k, int h);
 
 /* Estímulo de um caractere de contexto (2,0, como N5_ESTIMULO) e
  * limiar das saídas (+32 = limiar 64, o máximo). */
@@ -150,12 +222,16 @@ typedef struct CerebroGen {
     int modo_temporal;          /* 0 = uniforme, 1 = temporal */
     double escala;              /* S */
     int contexto;               /* K do modelo importado */
+    int mlp_h;                  /* H do modelo importado (0 = linear) */
+    int mlp_fatias;             /* fatias de contexto (MLP; 2 no linear) */
     /* --- diagnóstico da última pontuação/geração --- */
     uint64_t passos;            /* passos de núcleo executados */
     uint64_t disparos;          /* disparos durante a pontuação */
-    uint64_t disparos_esperados; /* disparos dos neurônios do modelo
-                                 * (2 por posição da janela + 2 do
-                                 * viés) por caractere */
+    uint64_t disparos_esperados; /* disparos determinísticos por
+                                 * caractere: linear 2*K+2; MLP
+                                 * fatias*K + fatias*R + 2 (os
+                                 * disparos escondidos variam com o
+                                 * prompt e somam por cima) */
     int maior_v;                /* maior potencial lido */
     int menor_v;                /* menor potencial lido */
     size_t n_saturados;         /* saídas com |v| == 127 */
@@ -182,20 +258,30 @@ int cg_neuronio_saida(int token, int k);
 int cg_neuronio_vies(int fatia, int k);
 
 /* Importa os pesos do modelo de caracteres para dentro do núcleo:
- * escreve as sinapses (produto interno W.emb + viés, na escala),
- * zera os traços e ajusta os limiares das saídas. Exige modelo
- * de caracteres (char_mode=1, vocab 64) e Ativação que alcance o
- * local CG_BASE_ATIVACAO; o bloco 0 é estendido sozinho até o
- * tamanho do modelo (ver n5_estender_bloco0). Idempotente.
- * `escala` <= 0 usa CG_ESCALA_PADRAO. Retorna 0 ou -1. */
+ * escreve as sinapses (linear: produto interno W.emb + viés;
+ * MLP: grupos de neurônios por unidade escondida — ver o
+ * cabeçalho), zera os traços e ajusta os limiares das saídas.
+ * Exige modelo de caracteres (char_mode=1, vocab 64) e Ativação
+ * que alcance o local CG_BASE_ATIVACAO; o bloco 0 é estendido
+ * sozinho até o tamanho do modelo (ver n5_estender_bloco0).
+ * Idempotente. `escala` <= 0 usa CG_ESCALA_PADRAO. Retorna 0 ou
+ * -1 (inclusive quando o layout MLP não cabe no bloco). */
 int cg_importar(CerebroGen *cg, Nucleo5 *n,
                 const AutoregressiveNet *net, const Vocabulary *v,
                 double escala, int modo_temporal);
 
 /* Lê de volta o peso da sinapse do par (contexto c, saída j)
  * (-127..127) ou -1000 em erro. É o teste de ida e volta do
- * mapeamento: o que foi importado é o que está no núcleo. */
+ * mapeamento: o que foi importado é o que está no núcleo. Só no
+ * modelo linear; com MLP devolve -1000 (use cg_ler_peso_mlp). */
 int cg_ler_peso(const CerebroGen *cg, int token_ctx, int token_out);
+
+/* Ida e volta do MLP: peso da sinapse contexto c (posição 0) ->
+ * neurônio escondido (unidade m, nível 0, fatia 0), e peso da
+ * sinapse escondida (m, nível g, fatia da saída j) -> saída j.
+ * -1000 em erro ou modelo linear. */
+int cg_ler_peso_mlp_ctx(const CerebroGen *cg, int token_ctx, int m);
+int cg_ler_peso_mlp_saida(const CerebroGen *cg, int m, int g, int token_out);
 
 /* Softmax sobre os potenciais das saídas (tokens 1..63):
  * p_j = exp((v_j - max_v)/temp) / soma. `v` tem 63 entradas

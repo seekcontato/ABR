@@ -11,6 +11,19 @@
  * Treino por SGD com entropia cruzada (um passo por posição do texto).
  * Geração gulosa (argmax), com parada no token <fim>.
  *
+ * Camada escondida opcional (MLP, formato v5, frente (b) de
+ * 2026-12-11): com mlp_h > 0, os logits vêm de uma camada escondida
+ * sobre a média de contexto em vez da projeção linear:
+ *
+ *   a = tanh(V * h + c)        (V: [H][dim], c: [H])
+ *   logits = U * a + b         (U: [vocab][H])
+ *
+ * Com mlp_h = 0 é o log-linear de sempre (logits = W * h + b). O
+ * cérebro realiza as duas arquiteturas (core/cerebro_geracao.c): no
+ * MLP, cada unidade escondida vira um grupo de neurônios com
+ * limiares diferentes (escada que aproxima o tanh) e o modelo
+ * continua morando inteiro dentro do núcleo.
+ *
  * Tokens especiais (reservados pelo treino, ids fixos):
  *   <bos> = 0   início da sequência (também preenche o contexto curto)
  *   <fim> = 1   fim da sequência (a geração para quando o prevê)
@@ -38,8 +51,11 @@
 #define AR_FIM "<fim>"
 #define AR_BOS_ID 0
 #define AR_FIM_ID 1
-#define AR_FORMAT_VERSION 4   /* versão do arquivo de pesos (v4: + pesos posicionais aprendidos; v3: + modo palavra/caracteres; v2: + registro de textos treinados) */
+#define AR_FORMAT_VERSION 4   /* versão do arquivo de pesos sem MLP (v4: + pesos posicionais aprendidos; v3: + modo palavra/caracteres; v2: + registro de textos treinados) */
+#define AR_FORMAT_VERSION_MLP 5  /* versão com camada escondida MLP (v5: v4 + bloco MLP antes do registro de hashes; ar_save só escreve v5 quando mlp_h > 0, para o binário publicado continuar lendo modelos lineares) */
 #define AR_FORMAT_VERSION_MIN 1  /* versão mais antiga legível (v1: sem o registro) */
+#define AR_MLP_MAX_H 1024     /* teto de unidades escondidas aceito no arquivo/CLI */
+#define AR_MLP_LR_FACTOR 0.1f /* lr dos parâmetros MLP (V, c, U) = lr * fator: medido em 2026-12-11 — com lr cheio (0,10) o treino diverge (viés escondido explode, tanh satura, perda 5,28 > uniforme); com o fator, lr efetivo 0,01 e a perda de diálogos cai a 1,76 em 3 épocas (linear: 3,55) */
 
 typedef struct {
     int context;      /* K: tokens de contexto */
@@ -58,6 +74,15 @@ typedef struct {
      * O cérebro realiza pos_w pela escala por posição na
      * importação (r_p = pos_w[p]/B_p, ver cerebro_geracao.c). */
     float *pos_w;     /* [context]: peso treinável por posição */
+    /* Camada escondida MLP (v5): mlp_h = 0 é o log-linear de
+     * sempre (ponteiros NULL). Com mlp_h > 0 o forward usa
+     * a = tanh(V h + c), logits = U a + bias; w continua guardado
+     * no arquivo (é a origem da inicialização identidade e permite
+     * voltar ao linear), mas não entra no forward. */
+    int mlp_h;        /* H: unidades escondidas (0 = sem MLP) */
+    float *mlp_v;     /* [mlp_h][dim]: contexto -> escondida */
+    float *mlp_c;     /* [mlp_h]: viés da escondida */
+    float *mlp_u;     /* [vocab_cap][mlp_h]: escondida -> saída */
     uint64_t trained_tokens;  /* tokens de treino processados */
     uint64_t epochs;          /* épocas completas de treino */
     uint64_t *text_hashes;    /* hashes (FNV-1a) dos textos já treinados (v0.4.0) */
@@ -114,23 +139,38 @@ int ar_generate(const AutoregressiveNet *net, const Vocabulary *v,
 int ar_hash_add(AutoregressiveNet *net, uint64_t hash);
 int ar_hash_has(const AutoregressiveNet *net, uint64_t hash);
 
+/* Ativa a camada escondida MLP com h unidades (1..AR_MLP_MAX_H).
+ * Inicialização: se os pesos de saída já existem (vocab_cap > 0),
+ * identidade escalada (parcial quando h != dim) — V = 0,5 [I|0],
+ * c = 0, U = 2 [W|0] — de modo que com h = dim os logits partem
+ * de ≈ W h: o modelo parte (quase) da função que já tinha e o
+ * treino refina a partir daí, em vez de destruir o que o
+ * log-linear aprendeu. Sem pesos ainda, V e U pequenos
+ * aleatórios (escala 1/sqrt(dim) e 1/sqrt(h)), c = 0. Se o MLP
+ * já está ativo com o mesmo h, não faz nada; com h diferente,
+ * retorna -1 (não troca a arquitetura de um modelo já treinado
+ * em silêncio). Retorna 0 ou -1. */
+int ar_mlp_ativar(AutoregressiveNet *net, int h);
+
 /* Peso posicional da posição p (0 = mais antiga, context-1 = mais
  * recente): pos_w[p] quando alocado, senão o linear (p+1)/soma(1..K).
  * É o que a importação do cérebro usa para realizar o perfil. */
 float ar_pos_peso(const AutoregressiveNet *net, int p);
 
-/* Salva rede + vocabulário em arquivo (formato weights.bin v4, ver
- * MODELO.md §12.5 e §13.3: v4 + pesos posicionais; v3 + modo
- * palavra/caracteres, para um modelo de caracteres nunca ser
- * carregado como palavra e vice-versa). Retorna 0 ou -1. */
+/* Salva rede + vocabulário em arquivo (formato weights.bin v4, ou
+ * v5 quando há camada MLP — ver MODELO.md §12.5, §13.3 e §13.5d:
+ * v4 + pesos posicionais; v3 + modo palavra/caracteres, para um
+ * modelo de caracteres nunca ser carregado como palavra e
+ * vice-versa; v5 + bloco MLP). Retorna 0 ou -1. */
 int ar_save(const AutoregressiveNet *net, const Vocabulary *v,
             const char *path);
 
 /* Carrega rede + vocabulário de um arquivo (o vocabulário é
  * reconstruído do arquivo; a rede é reinicializada com os pesos
- * salvos). Aceita v1, v2, v3 e v4. v1/v2 são sempre modo palavras;
- * v3 traz o modo no cabeçalho; v4 traz também os pesos posicionais
- * (v<=3 carregam com o linear). Retorna 0 ou -1. */
+ * salvos). Aceita v1 a v5. v1/v2 são sempre modo palavras; v3 traz
+ * o modo no cabeçalho; v4 traz também os pesos posicionais (v<=3
+ * carregam com o linear); v5 traz também a camada MLP. Retorna 0
+ * ou -1. */
 int ar_load(AutoregressiveNet *net, Vocabulary *v, const char *path);
 
 #endif /* ABR_AUTOREGRESSIVE_H */

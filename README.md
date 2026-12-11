@@ -110,12 +110,21 @@ runtime e a integração geral — isso vem nas próximas versões
   é que manda.
 - **Geração no cérebro** (ver `CEREBRO-GERACAO.md`): `abr gerar
   --char --cerebro "texto"` e `abr conversar ... --char --cerebro`
-  importam o modelo de caracteres para dentro do núcleo (64
-  caracteres, 4.160 sinapses na Ativação) e geram a partir da
-  ativação dos neurônios, sem consultar a tabela. Modo temporal por
-  padrão (`ABR_CEREBRO_MODO=uniforme` alterna). Veredito medido:
-  o cérebro ainda não gera melhor que a tabela (o temporal acerta
-  81% do top-1 por passo, mas o erro se acumula no rollout).
+  importam o modelo de caracteres para dentro do núcleo e geram a
+  partir da ativação dos neurônios, sem consultar a tabela. Modo
+  temporal por padrão (`ABR_CEREBRO_MODO=uniforme` alterna).
+  Veredito medido: com a camada MLP (abaixo), a prova do "kkk"
+  passa nos dois modos e o "oi" não vaza mais "risada", mas
+  depois da primeira frase cérebro e tabela ainda garbleiam.
+- **Camada escondida MLP** (ver `CEREBRO-GERACAO.md` e
+  `MODELO.md` §13.5d): `--mlp[=H]` em treinar/continuar/retomar
+  ativa uma camada escondida tanh sobre a média de contexto
+  (formato v5; sem número, H = dimensão, inicialização
+  identidade que parte da função atual). No cérebro, cada
+  unidade escondida vira um grupo de neurônios com limiares
+  diferentes (escada do tanh) — o modelo continua morando
+  inteiro dentro do núcleo. `--dim=N` em treinar cria o modelo
+  com outra dimensão (padrão 16 palavras / 64 caracteres).
 - **Treino e geração** (`main.c`): `abr treinar <arquivo.txt>
   [epocas] [saida]` treina com um texto e salva o modelo (padrão:
   100 épocas, `abr.bin`); `abr gerar "texto" [n_tokens] [modelo]`

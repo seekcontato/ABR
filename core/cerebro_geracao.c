@@ -47,6 +47,127 @@ int cg_n_modelo_neuronios(int k)
     return ctx + CG_OUT_NEURONIOS + CG_BIAS_NEURONIOS;
 }
 
+/* --- escada do tanh (MLP, frente (b)) --- */
+
+/* Limiares de nível t_g em z: concentrados perto de 0 (tanh
+ * íngreme) e espaçados nas caudas. A distribuição medida de z no
+ * modelo MLP treinado: mediana |z| ~1,3, 23% |z| > 2 — os níveis
+ * externos (±1,50) já estão em tanh 0,91, e a escada estreita
+ * permite S_h=16 (resolução de z de 1/16 no potencial). */
+static const double cg_mlp_t[CG_MLP_G] = {
+    -1.50, -1.05, -0.75, -0.50, -0.29, -0.10,
+     0.10,  0.29,  0.50,  0.75,  1.05,  1.50
+};
+
+/* Valor da célula i da escada (i = 0..G): tanh do centro da
+ * célula; as células externas usam o centro ±1,85 (tanh 0,95),
+ * para a escada saturar perto de ±1 sem gastar nível na cauda. */
+static double cg_mlp_celula(int i)
+{
+    if (i <= 0)
+        return tanh(-1.85);
+    if (i >= CG_MLP_G)
+        return tanh(1.85);
+    return tanh(0.5 * (cg_mlp_t[i - 1] + cg_mlp_t[i]));
+}
+
+/* Salto Δ_g da escada no nível g e valor base c0 (célula 0):
+ * a_m ≈ c0 + soma_g Δ_g * 1[z_m >= t_g]. */
+static double cg_mlp_delta(int g)
+{
+    return cg_mlp_celula(g + 1) - cg_mlp_celula(g);
+}
+
+static double cg_mlp_c0(void)
+{
+    return cg_mlp_celula(0);
+}
+
+/* Desvio de limiar (th) do nível g: o potencial na decisão vale
+ * ~S_h*(z+O) e o limiar efetivo é 32+th; th = round(S_h*(t_g+O))
+ * - 32 faz o neurônio disparar sse z >= t_g. Com S_h=16, O=2,5:
+ * limiares efetivos de 16 a 64, a faixa inteira. */
+static int cg_mlp_th_nivel(int g)
+{
+    long th = lround(CG_MLP_S_H * (cg_mlp_t[g] + CG_MLP_O)) - 32;
+    if (th < -16)
+        th = -16;
+    if (th > 32)
+        th = 32;
+    return (int)th;
+}
+
+int cg_mlp_fatias(int h)
+{
+    if (h < 1 || h > AR_MLP_MAX_H)
+        return -1;
+    /* Alvos escondidos H*G*2, densidade 32 por neurônio de contexto. */
+    return (h * CG_MLP_G * 2 + N5_DENS_ATIVACAO - 1) / N5_DENS_ATIVACAO;
+}
+
+int cg_n_modelo_neuronios_mlp(int k, int h)
+{
+    int fatias = cg_mlp_fatias(h);
+    if (k < 1 || k > 32 || fatias < 0)
+        return -1;
+    return fatias * TOKENIZER_CHAR_VOCAB * k   /* contexto */
+           + h * CG_MLP_G * 2                  /* escondidas */
+           + fatias * CG_MLP_R_VIES            /* viés escondido */
+           + CG_BIAS_NEURONIOS * CG_MLP_R_VIES_SAIDA  /* viés de saída */
+           + CG_OUT_NEURONIOS;                 /* saídas */
+}
+
+/* --- locais no layout (linear e MLP) --- */
+
+/* Fatias efetivas: um CerebroGen montado à mão sobre um núcleo
+ * restaurado do nucleo.bin (sem reimportar) tem mlp_fatias = 0;
+ * no linear isso vale 2, como sempre foi. */
+static int cg_fatias(const CerebroGen *cg)
+{
+    return cg->mlp_fatias > 0 ? cg->mlp_fatias : 2;
+}
+
+static int cg_local_ctx(const CerebroGen *cg, int token, int fatia,
+                        int pos)
+{
+    return CG_BASE_ATIVACAO +
+           (pos * TOKENIZER_CHAR_VOCAB + token) * cg_fatias(cg) +
+           fatia;
+}
+
+static int cg_local_oculta(const CerebroGen *cg, int m, int g, int f)
+{
+    int ctx_n = cg_fatias(cg) * TOKENIZER_CHAR_VOCAB * cg->contexto;
+    return CG_BASE_ATIVACAO + ctx_n + (m * CG_MLP_G + g) * 2 + f;
+}
+
+static int cg_local_vies_oculto(const CerebroGen *cg, int fatia, int r)
+{
+    int ctx_n = cg_fatias(cg) * TOKENIZER_CHAR_VOCAB * cg->contexto;
+    return CG_BASE_ATIVACAO + ctx_n + cg->mlp_h * CG_MLP_G * 2 +
+           fatia * CG_MLP_R_VIES + r;
+}
+
+static int cg_local_vies_saida(const CerebroGen *cg, int f, int r)
+{
+    int ctx_n = cg_fatias(cg) * TOKENIZER_CHAR_VOCAB * cg->contexto;
+    if (cg->mlp_h > 0)
+        return CG_BASE_ATIVACAO + ctx_n + cg->mlp_h * CG_MLP_G * 2 +
+               cg_fatias(cg) * CG_MLP_R_VIES +
+               f * CG_MLP_R_VIES_SAIDA + r;
+    return CG_BASE_ATIVACAO + ctx_n + CG_OUT_NEURONIOS + f;
+}
+
+static int cg_local_saida(const CerebroGen *cg, int token)
+{
+    int ctx_n = cg_fatias(cg) * TOKENIZER_CHAR_VOCAB * cg->contexto;
+    if (cg->mlp_h > 0)
+        return CG_BASE_ATIVACAO + ctx_n + cg->mlp_h * CG_MLP_G * 2 +
+               cg_fatias(cg) * CG_MLP_R_VIES +
+               CG_BIAS_NEURONIOS * CG_MLP_R_VIES_SAIDA + token;
+    return CG_BASE_ATIVACAO + ctx_n + token;
+}
+
 int cg_neuronio_contexto(int token, int fatia, int pos)
 {
     if (token < 0 || token >= TOKENIZER_CHAR_VOCAB || fatia < 0 ||
@@ -110,6 +231,40 @@ static int cg_qpeso(double x)
     return (int)q;
 }
 
+/* Peso compensado do MLP: a propagação soma trunc(w/4) ao
+ * potencial. Com w = q(4x), a contribuição trunc(q(4x)/4) é
+ * enviesada para zero (perde a fração sempre no mesmo sentido) —
+ * no linear são 34 termos e o viés é pequeno; no MLP são
+ * centenas de termos por saída e o viés afoga o sinal (medido:
+ * concordância 5/16 sem compensação, com a escada em float a
+ * 13/16). Aqui w é escolhido para trunc(w/4) = round(x): erro
+ * de arredondamento sem viés, no máximo 0,5 por sinapse.
+ * `x` é a contribuição desejada ao potencial (antes do
+ * decaimento do passo); |x| > 31 clipa. */
+static int cg_qpeso_comp(double x)
+{
+    long r = lround(x);
+    long w = 4 * r + (x >= 0.0 ? 2 : -2);
+    if (w > 127)
+        w = 127;
+    if (w < -127)
+        w = -127;
+    return (int)w;
+}
+
+/* Peso cuja contribuição trunc(w/4) é exatamente q (inteiro):
+ * usado com a difusão de erro, onde a contribuição já vem
+ * arredondada com o erro acumulado das sinapses anteriores. */
+static int cg_peso_de_contribuicao(long q)
+{
+    long w = 4 * q + (q >= 0 ? 2 : -2);
+    if (w > 127)
+        w = 127;
+    if (w < -127)
+        w = -127;
+    return (int)w;
+}
+
 /* Soma de decaimento temporal: soma_{k=1..K} 0,85^k. */
 /* Soma dos pesos de recência do modo temporal: 0,85 + 0,85^2 +
  * ... + 0,85^K. O caractere mais recente chega com 0,85 (o
@@ -147,6 +302,57 @@ static double cg_razao_perfil(int p, int k, double alfa)
     return alfa / b_p;
 }
 
+/* Fechamento comum do import (linear e MLP): registra o estado
+ * no CerebroGen e lê as calibrações do ambiente. */
+static void cg_importar_finalizar(CerebroGen *cg, Nucleo5 *n, double s,
+                                  int modo_temporal, int k, int mlp_h,
+                                  int fatias)
+{
+    cg->n = n;
+    cg->importado = 1;
+    cg->modo_temporal = modo_temporal ? 1 : 0;
+    cg->escala = s;
+    cg->contexto = k;
+    cg->mlp_h = mlp_h;
+    cg->mlp_fatias = fatias;
+    /* Calibração (frente 2): o softmax usa T = S por padrão (os
+     * potenciais valem ~S x logit); ABR_CEREBRO_SOFTMAX_T
+     * sobrescreve. A amostragem é argmax por padrão (1,0);
+     * ABR_CEREBRO_TEMP > 1,0 sorteia entre as 3 maiores. */
+    cg->temp_softmax = s > 0.0 ? s : CG_SOFTMAX_T_PADRAO;
+    {
+        const char *t = getenv("ABR_CEREBRO_SOFTMAX_T");
+        if (t) {
+            double tv = atof(t);
+            if (tv > 0.0)
+                cg->temp_softmax = tv;
+        }
+    }
+    cg->temp_amostragem = 1.0;
+    {
+        const char *t = getenv("ABR_CEREBRO_TEMP");
+        if (t) {
+            double tv = atof(t);
+            if (tv >= 1.0)
+                cg->temp_amostragem = tv;
+        }
+    }
+    cg->passos = 0;
+    cg->disparos = 0;
+    cg->disparos_esperados = 0;
+    cg->maior_v = 0;
+    cg->menor_v = 0;
+    cg->n_saturados = 0;
+}
+
+/* Import do modelo com camada escondida MLP (ver o cabeçalho do
+ * .h): cada unidade vira um grupo de G*2 neurônios com limiares
+ * de nível (escada do tanh). */
+static int cg_importar_mlp(CerebroGen *cg, Nucleo5 *n,
+                           const AutoregressiveNet *net,
+                           const Vocabulary *v, double escala,
+                           int modo_temporal);
+
 int cg_importar(CerebroGen *cg, Nucleo5 *n,
                 const AutoregressiveNet *net, const Vocabulary *v,
                 double escala, int modo_temporal)
@@ -166,6 +372,8 @@ int cg_importar(CerebroGen *cg, Nucleo5 *n,
     k = net->context;
     if (k < 1 || k > 32 || net->dim < 1)
         return -1;
+    if (net->mlp_h > 0)
+        return cg_importar_mlp(cg, n, net, v, escala, modo_temporal);
     /* A Ativação precisa alcançar o local do modelo (200); o
      * bloco 0 é estendido sozinho até o tamanho do modelo
      * (2.114 neurônios para K=16) — os 1.000 semeados não bastam
@@ -282,39 +490,220 @@ int cg_importar(CerebroGen *cg, Nucleo5 *n,
             }
         }
     }
-    cg->n = n;
-    cg->importado = 1;
-    cg->modo_temporal = modo_temporal ? 1 : 0;
-    cg->escala = s;
-    cg->contexto = k;
-    /* Calibração (frente 2): o softmax usa T = S por padrão (os
-     * potenciais valem ~S x logit); ABR_CEREBRO_SOFTMAX_T
-     * sobrescreve. A amostragem é argmax por padrão (1,0);
-     * ABR_CEREBRO_TEMP > 1,0 sorteia entre as 3 maiores. */
-    cg->temp_softmax = CG_SOFTMAX_T_PADRAO;
-    {
-        const char *t = getenv("ABR_CEREBRO_SOFTMAX_T");
-        if (t) {
-            double tv = atof(t);
-            if (tv > 0.0)
-                cg->temp_softmax = tv;
+    cg_importar_finalizar(cg, n, s, modo_temporal, k, 0, 2);
+    return 0;
+}
+
+static int cg_importar_mlp(CerebroGen *cg, Nucleo5 *n,
+                           const AutoregressiveNet *net,
+                           const Vocabulary *v, double escala,
+                           int modo_temporal)
+{
+    int k = net->context;
+    int h = net->mlp_h;
+    int fatias = cg_mlp_fatias(h);
+    int nmod = cg_n_modelo_neuronios_mlp(k, h);
+    int ctx_n, oculta_base, vies_oculto_base, vies_saida_base, saida_base;
+    double s;
+    double *dot;  /* [64][h]: V_m . emb[c] */
+    int c, m, g, f, p, j;
+    size_t n_ativ;
+    CerebroGen tmp;
+
+    (void)v;
+    if (fatias < 0 || nmod < 0 || !net->mlp_v || !net->mlp_c ||
+        !net->mlp_u)
+        return -1;
+    /* O layout inteiro tem que caber no bloco 0 (a sinapse só
+     * endereça o próprio bloco). H=64/G=12/K=16: 50.946 neurônios
+     * — cabe; H=128 não caberia e o import recusa em vez de
+     * escrever fora. */
+    if (CG_BASE_ATIVACAO + nmod > N5_BLOCK)
+        return -1;
+    n_ativ = n5_n_neuronios_regiao(n, N5_ATIVACAO);
+    if (n_ativ < (size_t)CG_BASE_ATIVACAO)
+        return -1;
+    if (n5_estender_bloco0(n, N5_ATIVACAO,
+                           (size_t)(CG_BASE_ATIVACAO + nmod)) != 0)
+        return -1;
+    s = escala > 0.0 ? escala : CG_MLP_ESCALA_PADRAO;
+    /* Layout temporário para os helpers de local. */
+    memset(&tmp, 0, sizeof tmp);
+    tmp.contexto = k;
+    tmp.mlp_h = h;
+    tmp.mlp_fatias = fatias;
+    ctx_n = fatias * TOKENIZER_CHAR_VOCAB * k;
+    oculta_base = CG_BASE_ATIVACAO + ctx_n;
+    vies_oculto_base = oculta_base + h * CG_MLP_G * 2;
+    vies_saida_base = vies_oculto_base + fatias * CG_MLP_R_VIES;
+    saida_base = vies_saida_base +
+                 CG_BIAS_NEURONIOS * CG_MLP_R_VIES_SAIDA;
+
+    dot = (double *)malloc((size_t)TOKENIZER_CHAR_VOCAB * (size_t)h *
+                           sizeof(double));
+    if (!dot)
+        return -1;
+    for (c = 0; c < TOKENIZER_CHAR_VOCAB; c++)
+        for (m = 0; m < h; m++) {
+            double dsum = 0.0;
+            int d;
+            for (d = 0; d < net->dim; d++)
+                dsum += (double)net->mlp_v[m * net->dim + d] *
+                        (double)net->emb[c * net->dim + d];
+            dot[c * h + m] = dsum;
+        }
+
+    /* Contexto -> escondidas: o potencial escondido na decisão
+     * vale S_h*(z+O). Uniforme: uma propagação + um decaimento
+     * (0,85) — a_p = S_h*alfa_p/0,85. Temporal: a contribuição da
+     * posição p decai 0,85^(K-p) até a decisão — a_p =
+     * S_h*alfa_p/0,85^(K-p), a mesma realização de perfil do
+     * linear (cg_razao_perfil sem a normalização soma_dec, porque
+     * aqui a escala absoluta importa: é ela que posiciona z na
+     * escada). O peso é o mesmo para todo nível/fatia da unidade. */
+    for (p = 0; p < k; p++) {
+        double alfa = (double)ar_pos_peso(net, p);
+        double a_p = modo_temporal
+                         ? CG_MLP_S_H * alfa / pow(0.85, (double)(k - p))
+                         : CG_MLP_S_H * alfa / 0.85;
+        for (c = 0; c < TOKENIZER_CHAR_VOCAB; c++) {
+            int fatia;
+            for (fatia = 0; fatia < fatias; fatia++) {
+                int neur = cg_local_ctx(&tmp, c, fatia, p);
+                int sidx;
+                for (sidx = 0; sidx < N5_DENS_ATIVACAO; sidx++) {
+                    int idx = fatia * N5_DENS_ATIVACAO + sidx;
+                    int alvo, peso;
+                    if (idx >= h * CG_MLP_G * 2) {
+                        alvo = oculta_base;  /* preenchimento */
+                        peso = 0;
+                    } else {
+                        m = idx / (CG_MLP_G * 2);
+                        alvo = oculta_base + idx;
+                        peso = cg_qpeso_comp(a_p * dot[c * h + m]);
+                    }
+                    if (cg_escrever_sinapse(n, neur, sidx, alvo,
+                                            peso) != 0) {
+                        free(dot);
+                        return -1;
+                    }
+                }
+            }
         }
     }
-    cg->temp_amostragem = 1.0;
+    free(dot);
+
+    /* Escondidas -> saídas: cada nível que dispara soma
+     * S*U[j][m]*Δ_g ao potencial da saída (uma propagação + um
+     * decaimento: /0,85). São centenas de termos por saída, cada
+     * um arredondado para inteiro: sem cuidado, a variância do
+     * arredondamento afoga o sinal (medido: concordância 0,58 em
+     * 600 contextos). A importação usa DIFUSÃO DE ERRO por saída:
+     * o erro de arredondamento de cada sinapse é carregado para
+     * a próxima (ordem unidade, nível), de modo que os erros se
+     * cancelam em vez de somar — concordância 0,82 medida. */
+    for (j = 0; j < TOKENIZER_CHAR_VOCAB; j++) {
+        double erro = 0.0;
+        f = j / N5_DENS_ATIVACAO;
+        for (m = 0; m < h; m++)
+            for (g = 0; g < CG_MLP_G; g++) {
+                double x = s * (double)net->mlp_u[j * h + m] *
+                           cg_mlp_delta(g) / 0.85;
+                long q = lround(x + erro);
+                erro += x - (double)q;
+                if (cg_escrever_sinapse(
+                        n, cg_local_oculta(&tmp, m, g, f),
+                        j % N5_DENS_ATIVACAO, saida_base + j,
+                        cg_peso_de_contribuicao(q)) != 0)
+                    return -1;
+            }
+    }
+
+    /* Viés escondido replicado: soma S_h*(c_m+O) ao potencial da
+     * unidade (o O posiciona z na escada; sem ele, z negativo
+     * nunca alcançaria limiar positivo nenhum). Cada réplica
+     * carrega 1/R do peso para não clipar no int8. */
     {
-        const char *t = getenv("ABR_CEREBRO_TEMP");
-        if (t) {
-            double tv = atof(t);
-            if (tv >= 1.0)
-                cg->temp_amostragem = tv;
+        int fatia, r;
+        for (fatia = 0; fatia < fatias; fatia++)
+            for (r = 0; r < CG_MLP_R_VIES; r++) {
+                int neur = cg_local_vies_oculto(&tmp, fatia, r);
+                int sidx;
+                for (sidx = 0; sidx < N5_DENS_ATIVACAO; sidx++) {
+                    int idx = fatia * N5_DENS_ATIVACAO + sidx;
+                    int alvo, peso;
+                    if (idx >= h * CG_MLP_G * 2) {
+                        alvo = oculta_base;
+                        peso = 0;
+                    } else {
+                        m = idx / (CG_MLP_G * 2);
+                        alvo = oculta_base + idx;
+                        peso = cg_qpeso_comp(CG_MLP_S_H *
+                                             ((double)net->mlp_c[m] +
+                                              CG_MLP_O) /
+                                             (0.85 * CG_MLP_R_VIES));
+                    }
+                    if (cg_escrever_sinapse(n, neur, sidx, alvo,
+                                            peso) != 0)
+                        return -1;
+                }
+            }
+    }
+
+    /* Viés de saída replicado: bias_j + soma_m U[j][m]*c0 (a base
+     * da escada dobra aqui — é a parte de a_m que não depende de
+     * disparo). A soma sobre H unidades estoura o int8 sozinha
+     * (contribuição desejada até ~±56 contra o teto 31); cada
+     * réplica carrega 1/R dela. */
+    for (f = 0; f < 2; f++) {
+        int r;
+        for (r = 0; r < CG_MLP_R_VIES_SAIDA; r++) {
+            int neur = cg_local_vies_saida(&tmp, f, r);
+            int sidx;
+            for (sidx = 0; sidx < N5_DENS_ATIVACAO; sidx++) {
+                double soma = 0.0;
+                j = f * N5_DENS_ATIVACAO + sidx;
+                for (m = 0; m < h; m++)
+                    soma += (double)net->mlp_u[j * h + m] * cg_mlp_c0();
+                if (cg_escrever_sinapse(
+                        n, neur, sidx, saida_base + j,
+                        cg_qpeso_comp(s * ((double)net->bias[j] + soma) /
+                                      (0.85 * CG_MLP_R_VIES_SAIDA))) != 0)
+                    return -1;
+            }
         }
     }
-    cg->passos = 0;
-    cg->disparos = 0;
-    cg->disparos_esperados = 0;
-    cg->maior_v = 0;
-    cg->menor_v = 0;
-    cg->n_saturados = 0;
+
+    /* Estado inicial: potencial zero; saídas com limiar máximo e
+     * sem energia (leitura); escondidas com limiar máximo e
+     * energia cheia (os limiares de nível são escritos na
+     * pontuação); contexto e vieses com energia cheia. */
+    {
+        int t;
+        for (t = 0; t < nmod; t++) {
+            int local = CG_BASE_ATIVACAO + t;
+            N5Bloco *b2;
+            size_t l2;
+            b2 = cg_bloco_ativacao(n, (size_t)local, &l2);
+            if (!b2)
+                return -1;
+            b2->v[l2] = 0;
+            b2->fl[l2] &= (uint8_t)~(N5_FL_PRE | N5_FL_DISPAROU |
+                                     N5_FL_REPOUSO);
+            if (local >= saida_base) {
+                b2->th[l2] = CG_LIMIAR_SAIDA;
+                b2->e[l2] = 0;
+            } else if (local >= oculta_base &&
+                       local < vies_oculto_base) {
+                b2->th[l2] = CG_LIMIAR_SAIDA;
+                b2->e[l2] = 255;
+            } else {
+                b2->th[l2] = 0;
+                b2->e[l2] = 255;
+            }
+        }
+    }
+    cg_importar_finalizar(cg, n, s, modo_temporal, k, h, fatias);
     return 0;
 }
 
@@ -324,9 +713,9 @@ int cg_ler_peso(const CerebroGen *cg, int token_ctx, int token_out)
     size_t li;
     int neur, fatia, sidx;
     size_t t;
-    if (!cg || !cg->importado || !cg->n || token_ctx < 0 ||
-        token_ctx >= TOKENIZER_CHAR_VOCAB || token_out < 0 ||
-        token_out >= TOKENIZER_CHAR_VOCAB)
+    if (!cg || !cg->importado || !cg->n || cg->mlp_h > 0 ||
+        token_ctx < 0 || token_ctx >= TOKENIZER_CHAR_VOCAB ||
+        token_out < 0 || token_out >= TOKENIZER_CHAR_VOCAB)
         return -1000;
     fatia = token_out / 32;
     sidx = token_out % 32;
@@ -338,6 +727,50 @@ int cg_ler_peso(const CerebroGen *cg, int token_ctx, int token_out)
     t = li * (size_t)N5_DENS_ATIVACAO + (size_t)sidx;
     if (bl->tgt[t] != (uint16_t)cg_neuronio_saida(token_out,
                                                   cg->contexto))
+        return -1000;
+    return (int)bl->w[t];
+}
+
+int cg_ler_peso_mlp_ctx(const CerebroGen *cg, int token_ctx, int m)
+{
+    N5Bloco *bl;
+    size_t li, t;
+    int idx, fatia, sidx, neur;
+    if (!cg || !cg->importado || !cg->n || cg->mlp_h <= 0 ||
+        token_ctx < 0 || token_ctx >= TOKENIZER_CHAR_VOCAB ||
+        m < 0 || m >= cg->mlp_h)
+        return -1000;
+    idx = (m * CG_MLP_G + 0) * 2 + 0;  /* nível 0, fatia 0 */
+    fatia = idx / N5_DENS_ATIVACAO;
+    sidx = idx % N5_DENS_ATIVACAO;
+    neur = cg_local_ctx(cg, token_ctx, fatia, 0);
+    bl = cg_bloco_ativacao(cg->n, (size_t)neur, &li);
+    if (!bl)
+        return -1000;
+    t = li * (size_t)N5_DENS_ATIVACAO + (size_t)sidx;
+    if (bl->tgt[t] != (uint16_t)cg_local_oculta(cg, m, 0, 0))
+        return -1000;
+    return (int)bl->w[t];
+}
+
+int cg_ler_peso_mlp_saida(const CerebroGen *cg, int m, int g,
+                          int token_out)
+{
+    N5Bloco *bl;
+    size_t li, t;
+    int f, sidx, neur;
+    if (!cg || !cg->importado || !cg->n || cg->mlp_h <= 0 ||
+        m < 0 || m >= cg->mlp_h || g < 0 || g >= CG_MLP_G ||
+        token_out < 0 || token_out >= TOKENIZER_CHAR_VOCAB)
+        return -1000;
+    f = token_out / N5_DENS_ATIVACAO;
+    sidx = token_out % N5_DENS_ATIVACAO;
+    neur = cg_local_oculta(cg, m, g, f);
+    bl = cg_bloco_ativacao(cg->n, (size_t)neur, &li);
+    if (!bl)
+        return -1000;
+    t = li * (size_t)N5_DENS_ATIVACAO + (size_t)sidx;
+    if (bl->tgt[t] != (uint16_t)cg_local_saida(cg, token_out))
         return -1000;
     return (int)bl->w[t];
 }
@@ -418,6 +851,54 @@ static void cg_zerar_para_pontuar(CerebroGen *cg)
         }
     }
     n->n_ativos = 0;
+    if (cg->mlp_h > 0) {
+        /* Layout MLP: escondidas com energia cheia; no uniforme
+         * já nascem com o limiar do nível (decidem no passo 2 e
+         * a regulação do passo 1 não as toca — ainda não estão
+         * na fileira); no temporal, limiar máximo + repouso
+         * refratário durante a acumulação (relógio de fases: os
+         * limiares de nível são escritos só no passo de decisão,
+         * ver cg_pontuar). Saídas como sempre: leitura. */
+        int t;
+        int nmod = cg_n_modelo_neuronios_mlp(cg->contexto, cg->mlp_h);
+        int ctx_n = cg_fatias(cg) * TOKENIZER_CHAR_VOCAB *
+                    cg->contexto;
+        int oculta_base = CG_BASE_ATIVACAO + ctx_n;
+        int vies_oculto_base = oculta_base + cg->mlp_h * CG_MLP_G * 2;
+        int saida_base = vies_oculto_base +
+                         cg_fatias(cg) * CG_MLP_R_VIES +
+                         CG_BIAS_NEURONIOS * CG_MLP_R_VIES_SAIDA;
+        for (t = 0; t < nmod; t++) {
+            int local = CG_BASE_ATIVACAO + t;
+            N5Bloco *bl;
+            size_t li;
+            bl = cg_bloco_ativacao(n, (size_t)local, &li);
+            if (!bl)
+                continue;
+            bl->v[li] = 0;
+            bl->fl[li] &= (uint8_t)~(N5_FL_PRE | N5_FL_DISPAROU |
+                                     N5_FL_REPOUSO);
+            if (local >= saida_base) {
+                bl->th[li] = CG_LIMIAR_SAIDA;
+                bl->e[li] = 0;
+            } else if (local >= oculta_base &&
+                       local < vies_oculto_base) {
+                int idx = local - oculta_base;
+                int g = (idx / 2) % CG_MLP_G;
+                bl->e[li] = 255;
+                if (cg->modo_temporal) {
+                    bl->th[li] = CG_LIMIAR_SAIDA;
+                    bl->fl[li] |= N5_FL_REPOUSO;
+                } else {
+                    bl->th[li] = (int8_t)cg_mlp_th_nivel(g);
+                }
+            } else {
+                bl->th[li] = 0;
+                bl->e[li] = 255;
+            }
+        }
+        return;
+    }
     {
         int t;
         int nctx = cg_ctx_neuronios(cg->contexto);
@@ -443,14 +924,53 @@ static void cg_zerar_para_pontuar(CerebroGen *cg)
     }
 }
 
+/* Relógio de fases do MLP temporal: durante a acumulação, as
+ * escondidas ficam em repouso refratário — o potencial pode
+ * passar do limiar sem disparar; elas só decidem no passo em que
+ * cg_liberar_ocultas escreve os limiares de nível. O repouso é
+ * consumido a cada passo em que o neurônio está na fileira,
+ * então precisa ser reposto antes de cada passo de acumulação. */
+static void cg_segurar_ocultas(CerebroGen *cg)
+{
+    int m, g, f;
+    for (m = 0; m < cg->mlp_h; m++)
+        for (g = 0; g < CG_MLP_G; g++)
+            for (f = 0; f < 2; f++) {
+                N5Bloco *bl;
+                size_t li;
+                bl = cg_bloco_ativacao(
+                    cg->n, (size_t)cg_local_oculta(cg, m, g, f), &li);
+                if (bl)
+                    bl->fl[li] |= N5_FL_REPOUSO;
+            }
+}
+
+/* Passo de decisão: escreve o limiar de cada nível e libera o
+ * repouso. Escrever na hora (e não no zerar) também anula a
+ * deriva de limiar da regulação durante a acumulação. */
+static void cg_liberar_ocultas(CerebroGen *cg)
+{
+    int m, g, f;
+    for (m = 0; m < cg->mlp_h; m++)
+        for (g = 0; g < CG_MLP_G; g++)
+            for (f = 0; f < 2; f++) {
+                N5Bloco *bl;
+                size_t li;
+                bl = cg_bloco_ativacao(
+                    cg->n, (size_t)cg_local_oculta(cg, m, g, f), &li);
+                if (!bl)
+                    continue;
+                bl->th[li] = (int8_t)cg_mlp_th_nivel(g);
+                bl->fl[li] &= (uint8_t)~N5_FL_REPOUSO;
+            }
+}
+
 /* Potencial da saída do token j. */
 static int cg_potencial_saida(CerebroGen *cg, int token)
 {
     N5Bloco *bl;
     size_t li;
-    bl = cg_bloco_ativacao(cg->n,
-                           (size_t)cg_neuronio_saida(token,
-                                                     cg->contexto),
+    bl = cg_bloco_ativacao(cg->n, (size_t)cg_local_saida(cg, token),
                            &li);
     if (!bl)
         return 0;
@@ -577,10 +1097,78 @@ int cg_pontuar(CerebroGen *cg, const int *ctx_ids, size_t n_ctx,
     n5_sem_pontes(n, 1);
     /* Disparos esperados por caractere: 2 neurônios por POSIÇÃO
      * da janela (cada ocorrência dispara uma vez, mesmo repetida
-     * — são neurônios diferentes) + 2 do viés. */
-    cg->disparos_esperados = (uint64_t)(2 * k + 2);
+     * — são neurônios diferentes) + 2 do viés. No MLP: fatias por
+     * posição + viés escondido replicado + viés de saída (os
+     * disparos escondidos variam com o prompt). */
+    if (cg->mlp_h > 0)
+        cg->disparos_esperados =
+            (uint64_t)(cg_fatias(cg) * k +
+                       cg_fatias(cg) * CG_MLP_R_VIES +
+                       CG_BIAS_NEURONIOS * CG_MLP_R_VIES_SAIDA);
+    else
+        cg->disparos_esperados = (uint64_t)(2 * k + 2);
 
-    if (cg->modo_temporal) {
+    if (cg->mlp_h > 0 && cg->modo_temporal) {
+        /* MLP temporal (K+2 passos): os caracteres entram um por
+         * passo e acumulam nas escondidas (seguradas em repouso);
+         * o viés escondido entra com o último caractere. No passo
+         * K+1 os limiares de nível são escritos e as escondidas
+         * decidem (o viés de saída dispara junto); no K+2 a
+         * propagação chega às saídas e lê-se o potencial. */
+        for (i = 0; i < k; i++) {
+            int fatia;
+            for (fatia = 0; fatia < cg_fatias(cg); fatia++)
+                n5_injetar(n, N5_ATIVACAO,
+                           (size_t)cg_local_ctx(cg, win[i], fatia, i),
+                           CG_ESTIMULO);
+            if (i == k - 1) {
+                int fatia2, r;
+                for (fatia2 = 0; fatia2 < cg_fatias(cg); fatia2++)
+                    for (r = 0; r < CG_MLP_R_VIES; r++)
+                        n5_injetar(
+                            n, N5_ATIVACAO,
+                            (size_t)cg_local_vies_oculto(cg, fatia2, r),
+                            CG_ESTIMULO);
+            }
+            cg_segurar_ocultas(cg);
+            n5_passo(n);
+        }
+        cg_liberar_ocultas(cg);
+        {
+            int f, r;
+            for (f = 0; f < 2; f++)
+                for (r = 0; r < CG_MLP_R_VIES_SAIDA; r++)
+                    n5_injetar(n, N5_ATIVACAO,
+                               (size_t)cg_local_vies_saida(cg, f, r),
+                               CG_ESTIMULO);
+        }
+        n5_passo(n); /* escondidas decidem; viés de saída dispara */
+        n5_passo(n); /* propaga para as saídas */
+    } else if (cg->mlp_h > 0) {
+        /* MLP uniforme (3 passos): contexto + viés escondido
+         * disparam; as escondidas decidem (limiares de nível já
+         * escritos no zerar) e o viés de saída dispara; a
+         * propagação chega às saídas. */
+        int fatia, r, f;
+        for (i = 0; i < k; i++)
+            for (fatia = 0; fatia < cg_fatias(cg); fatia++)
+                n5_injetar(n, N5_ATIVACAO,
+                           (size_t)cg_local_ctx(cg, win[i], fatia, i),
+                           CG_ESTIMULO);
+        for (fatia = 0; fatia < cg_fatias(cg); fatia++)
+            for (r = 0; r < CG_MLP_R_VIES; r++)
+                n5_injetar(n, N5_ATIVACAO,
+                           (size_t)cg_local_vies_oculto(cg, fatia, r),
+                           CG_ESTIMULO);
+        n5_passo(n);
+        for (f = 0; f < 2; f++)
+            for (r = 0; r < CG_MLP_R_VIES_SAIDA; r++)
+                n5_injetar(n, N5_ATIVACAO,
+                           (size_t)cg_local_vies_saida(cg, f, r),
+                           CG_ESTIMULO);
+        n5_passo(n); /* escondidas decidem; viés de saída dispara */
+        n5_passo(n); /* propaga para as saídas */
+    } else if (cg->modo_temporal) {
         /* Temporal: um caractere por passo, do mais antigo ao
          * mais recente — o decaimento vira o peso de recência.
          * O viés entra com o último caractere (decai só 0,85). */
