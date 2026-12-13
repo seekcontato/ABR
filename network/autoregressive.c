@@ -91,6 +91,7 @@ int ar_init(AutoregressiveNet *net, int context, int dim, float lr)
     net->mlp_v = NULL;
     net->mlp_c = NULL;
     net->mlp_u = NULL;
+    net->attn = NULL;
     net->trained_tokens = 0;
     net->epochs = 0;
     net->text_hashes = NULL;
@@ -117,6 +118,10 @@ void ar_free(AutoregressiveNet *net)
     free(net->mlp_v);
     free(net->mlp_c);
     free(net->mlp_u);
+    if (net->attn) {
+        atn_free(net->attn);
+        free(net->attn);
+    }
     free(net->text_hashes);
     net->emb = NULL;
     net->w = NULL;
@@ -126,6 +131,7 @@ void ar_free(AutoregressiveNet *net)
     net->mlp_v = NULL;
     net->mlp_c = NULL;
     net->mlp_u = NULL;
+    net->attn = NULL;
     net->text_hashes = NULL;
     net->vocab_cap = 0;
     net->n_text_hashes = 0;
@@ -315,6 +321,60 @@ int ar_mlp_ativar(AutoregressiveNet *net, int h)
     return 0;
 }
 
+/* Ativa a atenção causal (ver autoregressive.h). A rede vira só
+ * o envelope: contexto/dim passam a ser os da atenção, a lr vira
+ * a do AdamW (0,003) e emb/w/bias são realocados zerados no
+ * tamanho novo (o formato v6 os grava por compatibilidade, mas
+ * quem gera é a atenção). */
+int ar_atencao_ativar_config(AutoregressiveNet *net, int contexto,
+                             int dim, int cabecas, int camadas,
+                             int ff)
+{
+    AtencaoNet *atn;
+    float *pos;
+    if (!net || !net->char_mode || contexto < 0 || contexto > 512 ||
+        dim < 0 || cabecas < 0 || camadas < 0 || ff < 0)
+        return -1;
+    if (net->attn)
+        return 0;
+    if (net->trained_tokens > 0 || net->mlp_h > 0)
+        return -1; /* não converte modelo treinado em silêncio */
+    atn = (AtencaoNet *)calloc(1, sizeof(AtencaoNet));
+    if (!atn)
+        return -1;
+    if (atn_init(atn, 0, contexto, dim, cabecas, camadas, ff) != 0) {
+        free(atn);
+        return -1;
+    }
+    free(net->emb);
+    free(net->w);
+    free(net->bias);
+    free(net->pos_w);
+    net->emb = net->w = net->bias = NULL;
+    net->vocab_cap = 0;
+    net->context = atn->contexto;
+    net->dim = atn->dim;
+    net->lr = 0.003f;
+    pos = (float *)malloc((size_t)net->context * sizeof(float));
+    if (!pos) {
+        atn_free(atn);
+        free(atn);
+        net->pos_w = NULL;
+        return -1;
+    }
+    net->pos_w = pos;
+    ar_pos_init_linear(net);
+    net->attn = atn;
+    if (ar_ensure_vocab(net, (size_t)atn->vocab) != 0)
+        return -1;
+    return 0;
+}
+
+int ar_atencao_ativar(AutoregressiveNet *net)
+{
+    return ar_atencao_ativar_config(net, 0, 0, 0, 0, 0);
+}
+
 /* Monta a oculta h (média ponderada dos embeddings dos últimos K
  * tokens, com peso maior para os mais recentes) e os logits; preenche
  * probs com o softmax. `ctx` já vem com os últimos K ids (com <bos>
@@ -405,6 +465,34 @@ int ar_predict(const AutoregressiveNet *net, const Vocabulary *v,
 
     if (!net || !v || !probs || vocab_size(v) == 0)
         return -1;
+    if (net->attn) {
+        /* Atenção: logits da última posição + softmax. */
+        float *logits;
+        size_t j, vs = vocab_size(v);
+        float mx = -1e30f, soma = 0.0f;
+        if ((int)vs != net->attn->vocab || n_ctx < 1)
+            return -1;
+        logits = (float *)malloc(vs * sizeof(float));
+        if (!logits)
+            return -1;
+        if (atn_logits(net->attn, context_ids, n_ctx, logits) != 0) {
+            free(logits);
+            return -1;
+        }
+        for (j = 0; j < vs; j++)
+            if (logits[j] > mx)
+                mx = logits[j];
+        for (j = 0; j < vs; j++) {
+            probs[j] = expf(logits[j] - mx);
+            soma += probs[j];
+        }
+        free(logits);
+        if (soma <= 0.0f)
+            return -1;
+        for (j = 0; j < vs; j++)
+            probs[j] /= soma;
+        return 0;
+    }
     if (ar_ensure_vocab((AutoregressiveNet *)net, vocab_size(v)) != 0)
         return -1;
     ctx = (int *)malloc((size_t)net->context * sizeof(int));
@@ -575,6 +663,8 @@ double ar_train_step(AutoregressiveNet *net, Vocabulary *v,
 
     if (!net || !v || target < 0 || (size_t)target >= vocab_size(v))
         return -1.0;
+    if (net->attn)
+        return -1.0; /* atenção treina em lote (ar_train_ids) */
     if (ar_ensure_vocab(net, vocab_size(v)) != 0)
         return -1.0;
     ctx = (int *)malloc((size_t)net->context * sizeof(int));
@@ -610,6 +700,23 @@ double ar_train_ids(AutoregressiveNet *net, Vocabulary *v,
 
     if (!net || !v || !ids || n_ids < 2 || epochs < 1)
         return -1.0;
+    if (net->attn) {
+        double lr = net->lr > 0.02f ? 0.003 : (double)net->lr;
+        /* Texto curto (troca de conversa do treino autônomo):
+         * poucos passos Adam com a lr cheia deslocam todos os
+         * pesos e apagam o dataset (medido: 3 trocas destruíam
+         * a geração). Texto curto treina com lr 10x menor —
+         * aprende devagar, sem esquecer. */
+        if (n_ids < 5000)
+            lr *= 0.1;
+        double perda = atn_treinar_fluxo(net->attn, ids, n_ids,
+                                         epochs, lr);
+        if (perda < 0.0)
+            return -1.0;
+        net->trained_tokens += (uint64_t)epochs * (n_ids - 1);
+        net->epochs += (uint64_t)epochs;
+        return perda;
+    }
     if (ar_ensure_vocab(net, vocab_size(v)) != 0)
         return -1.0;
 #ifdef ABR_HAVE_GPU
@@ -688,7 +795,7 @@ double ar_train_text(AutoregressiveNet *net, Vocabulary *v,
     if (!net || !v || !text || !*text || epochs < 1)
         return -1.0;
     /* Reserva os tokens especiais primeiro: ids fixos 0 e 1. No
-     * modo caracteres, semeia o vocabulário fixo de 64 (que já
+     * modo caracteres, semeia o vocabulário fixo de 129 (que já
      * inclui <bos>/<fim>); no modo palavra, adiciona os dois. */
     if (net->char_mode) {
         if (tokenizer_vocab_init_char(v) != 0)
@@ -738,6 +845,9 @@ int ar_generate(const AutoregressiveNet *net, const Vocabulary *v,
 
     if (!net || !v || !prompt_ids || n_prompt == 0 || max_tokens < 1 || !out_ids)
         return -1;
+    if (net->attn)
+        return atn_gerar(net->attn, prompt_ids, n_prompt, max_tokens,
+                         out_ids, NULL, 0, NULL, 0.0, 1, 0);
     if (ar_ensure_vocab((AutoregressiveNet *)net, vocab_size(v)) != 0)
         return -1;
     ctx = (int *)malloc((size_t)net->context * sizeof(int));
@@ -881,9 +991,11 @@ int ar_save(const AutoregressiveNet *net, const Vocabulary *v, const char *path)
     int rc = 0;
     if (fwrite(AR_MAGIC, 1, 4, f) != 4)
         rc = -1;
-    /* v5 só quando há camada MLP: modelo linear continua v4, para
-     * o binário já publicado seguir lendo. */
-    if (rc == 0 && write_u32(f, net->mlp_h > 0 ? AR_FORMAT_VERSION_MLP
+    /* v6 só quando há atenção, v5 só quando há camada MLP: modelo
+     * linear continua v4, para o binário já publicado seguir
+     * lendo os modelos antigos. */
+    if (rc == 0 && write_u32(f, net->attn ? AR_FORMAT_VERSION_ATN
+                               : net->mlp_h > 0 ? AR_FORMAT_VERSION_MLP
                                                : AR_FORMAT_VERSION) != 0)
         rc = -1;
     if (rc == 0 && write_u32(f, (uint32_t)net->context) != 0)
@@ -949,6 +1061,24 @@ int ar_save(const AutoregressiveNet *net, const Vocabulary *v, const char *path)
                 if (write_f32(f, net->mlp_u[i * (size_t)net->mlp_h + m]) != 0)
                     rc = -1;
     }
+    /* Bloco de atenção (v6): configuração + pesos, entre o viés e
+     * o registro de hashes. */
+    if (rc == 0 && net->attn) {
+        AtencaoNet *a = net->attn;
+        size_t pi;
+        if (write_u32(f, (uint32_t)a->vocab) != 0 ||
+            write_u32(f, (uint32_t)a->contexto) != 0 ||
+            write_u32(f, (uint32_t)a->dim) != 0 ||
+            write_u32(f, (uint32_t)a->cabecas) != 0 ||
+            write_u32(f, (uint32_t)a->camadas) != 0 ||
+            write_u32(f, (uint32_t)a->ff) != 0 ||
+            write_u64(f, a->adam_t) != 0 ||
+            write_u32(f, a->rng) != 0)
+            rc = -1;
+        for (pi = 0; rc == 0 && pi < a->n_params; pi++)
+            if (write_f32(f, a->params[pi]) != 0)
+                rc = -1;
+    }
     /* Registro de textos treinados (v2 e v3): quantos hashes + os hashes. */
     if (rc == 0 && write_u32(f, (uint32_t)net->n_text_hashes) != 0)
         rc = -1;
@@ -984,7 +1114,8 @@ int ar_load(AutoregressiveNet *net, Vocabulary *v, const char *path)
      * vazio), v1/v2 não têm o modo (sempre palavras), v<=3 não têm
      * os pesos posicionais (ficam com o linear) e v<=4 não têm a
      * camada MLP (mlp_h = 0, log-linear). */
-    if (rc == 0 && version != AR_FORMAT_VERSION_MLP &&
+    if (rc == 0 && version != AR_FORMAT_VERSION_ATN &&
+        version != AR_FORMAT_VERSION_MLP &&
         version != AR_FORMAT_VERSION && version != 3 &&
         version != 2 && version != AR_FORMAT_VERSION_MIN)
         rc = -1;
@@ -994,7 +1125,7 @@ int ar_load(AutoregressiveNet *net, Vocabulary *v, const char *path)
         rc = -1;
     if (rc == 0 && read_u32(f, &vs) != 0)
         rc = -1;
-    if (rc == 0 && (context == 0 || context > 64 || dim == 0 || dim > 1024 ||
+    if (rc == 0 && (context == 0 || context > 512 || dim == 0 || dim > 1024 ||
                     vs == 0 || vs > 1000000))
         rc = -1;
     if (rc == 0 && read_u64(f, &trained_tokens) != 0)
@@ -1003,13 +1134,16 @@ int ar_load(AutoregressiveNet *net, Vocabulary *v, const char *path)
         rc = -1;
     if (rc == 0 && read_f32(f, &lr) != 0)
         rc = -1;
-    /* Modo (v3 e v4). Modo caracteres exige vocabulário de 64 exatos. */
+    /* Modo (v3+). Modo caracteres: vocabulário atual (129) ou o
+     * antigo de 64, que é migrado no fim da carga (alfabeto
+     * expandido em 2026-12-13, ids antigos intactos). */
     if (rc == 0 && version >= 3) {
         if (read_u32(f, &mode) != 0)
             rc = -1;
         else if (mode > 1)
             rc = -1;
-        else if (mode == 1 && vs != TOKENIZER_CHAR_VOCAB)
+        else if (mode == 1 && vs != TOKENIZER_CHAR_VOCAB &&
+                 vs != TOKENIZER_CHAR_VOCAB_ANTIGO)
             rc = -1;
     }
     if (rc != 0) {
@@ -1091,15 +1225,16 @@ int ar_load(AutoregressiveNet *net, Vocabulary *v, const char *path)
         free(word);
     }
     /* Modo caracteres: o vocabulário carregado tem que ser o fixo
-     * de 64, na ordem certa — senão o arquivo não é um modelo de
-     * caracteres íntegro. E trava o vocabulário, como no treino. */
+     * (129 atual ou 64 antigo), na ordem certa — senão o arquivo
+     * não é um modelo de caracteres íntegro. E trava o
+     * vocabulário, como no treino. */
     if (rc == 0 && mode == 1) {
         const char *w0 = vocab_word(v, 0);
         const char *w1 = vocab_word(v, 1);
         if (!w0 || strcmp(w0, "<bos>") != 0 ||
             !w1 || strcmp(w1, "<fim>") != 0)
             rc = -1;
-        for (i = 0; rc == 0 && i < (size_t)TOKENIZER_CHAR_N; i++) {
+        for (i = 0; rc == 0 && i + 2 < vs; i++) {
             const char *w = vocab_word(v, (int)(2 + i));
             const char *esperada = tokenizer_char_at((int)i);
             if (!w || !esperada || strcmp(w, esperada) != 0)
@@ -1121,8 +1256,9 @@ int ar_load(AutoregressiveNet *net, Vocabulary *v, const char *path)
             rc = -1;
     /* Bloco MLP (v5): H, V [H][dim], c [H], U [vs][H], entre o
      * viés e o registro de hashes. H fora de [1, AR_MLP_MAX_H] ou
-     * peso não-finito recusa o arquivo. */
-    if (rc == 0 && version >= AR_FORMAT_VERSION_MLP) {
+     * peso não-finito recusa o arquivo. (v6 não tem bloco MLP:
+     * tem bloco de atenção, logo abaixo.) */
+    if (rc == 0 && version == AR_FORMAT_VERSION_MLP) {
         uint32_t h = 0;
         int m;
         if (read_u32(f, &h) != 0 || h < 1 || h > AR_MLP_MAX_H) {
@@ -1162,6 +1298,45 @@ int ar_load(AutoregressiveNet *net, Vocabulary *v, const char *path)
                     net->mlp_u[i * (size_t)net->mlp_h + m] = x;
             }
     }
+    /* Bloco de atenção (v6): configuração + pesos. Configuração
+     * divergente do cabeçalho (contexto/dim/vocab) ou peso
+     * não-finito recusa o arquivo. */
+    if (rc == 0 && version == AR_FORMAT_VERSION_ATN) {
+        uint32_t av, actx, adim, acab, acam, aff, arng;
+        uint64_t aadam;
+        AtencaoNet *a = NULL;
+        size_t pi;
+        if (read_u32(f, &av) != 0 || read_u32(f, &actx) != 0 ||
+            read_u32(f, &adim) != 0 || read_u32(f, &acab) != 0 ||
+            read_u32(f, &acam) != 0 || read_u32(f, &aff) != 0 ||
+            read_u64(f, &aadam) != 0 || read_u32(f, &arng) != 0)
+            rc = -1;
+        else if (av != vs || actx != context || adim != dim)
+            rc = -1;
+        else {
+            a = (AtencaoNet *)calloc(1, sizeof(AtencaoNet));
+            if (!a || atn_init(a, (int)av, (int)actx, (int)adim,
+                               (int)acab, (int)acam, (int)aff) != 0)
+                rc = -1;
+        }
+        if (rc == 0) {
+            a->adam_t = aadam;
+            a->rng = arng ? arng : a->rng;
+            for (pi = 0; rc == 0 && pi < a->n_params; pi++) {
+                float x;
+                if (read_f32(f, &x) != 0 || !isfinite(x))
+                    rc = -1;
+                else
+                    a->params[pi] = x;
+            }
+        }
+        if (rc == 0)
+            net->attn = a;
+        else if (a) {
+            atn_free(a);
+            free(a);
+        }
+    }
     /* Registro de textos treinados (v2 e v3). v1 não tem: fica vazio. */
     if (rc == 0 && version >= 2) {
         uint32_t n_hashes = 0;
@@ -1181,6 +1356,26 @@ int ar_load(AutoregressiveNet *net, Vocabulary *v, const char *path)
     }
     if (fclose(f) != 0)
         rc = -1;
+    /* Migração do alfabeto antigo (64 -> 129): o checkpoint de
+     * caracteres anterior a 2026-12-13 carrega expandido — os ids
+     * 0..63 e os pesos deles ficam intactos, os caracteres novos
+     * (acentos, símbolos, emojis) entram no fim com linhas novas
+     * inicializadas pequenas por ar_ensure_vocab, prontas para o
+     * treino contínuo ensinar. Salvar depois grava já no tamanho
+     * novo. */
+    if (rc == 0 && mode == 1 && vs == TOKENIZER_CHAR_VOCAB_ANTIGO) {
+        int i2;
+        vocab_set_fixed(v, 0);
+        if (ar_ensure_vocab(net, TOKENIZER_CHAR_VOCAB) != 0)
+            rc = -1;
+        for (i2 = TOKENIZER_CHAR_N_ANTIGO;
+             rc == 0 && i2 < TOKENIZER_CHAR_N; i2++) {
+            if (vocab_add(v, tokenizer_char_at(i2)) != 2 + i2)
+                rc = -1;
+        }
+        if (rc == 0)
+            vocab_set_fixed(v, 1);
+    }
     if (rc != 0) {
         ar_free(net);
         vocab_free(v);

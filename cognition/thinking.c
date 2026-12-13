@@ -332,6 +332,8 @@ static const char *COG_SUBSTRING_SKIP[] = {
     "este", "esta", "isto", "isso", "esse", "essa",
     "como", "quando", "onde", "quem", "qual", "porque",
     "você", "voce", "eu", "ele", "ela", "não", "nao", "sim",
+    "seu", "sua", "seus", "suas", "meu", "minha", "meus", "minhas",
+    "teu", "tua", "nosso", "nossa", "dele", "dela", "deles", "delas",
     NULL
 };
 
@@ -371,6 +373,96 @@ static int alvo_eh_voce(const char *alvo)
         eh = strcmp(dobrado, "você") == 0 || strcmp(dobrado, "voce") == 0;
     free(dobrado);
     return eh;
+}
+
+/* 1 se a pergunta (já dobrada) é sobre a identidade do ABR, nas
+ * formas que o Sergio usa: "qual é o seu nome", "como você se
+ * chama", "seu nome" etc. Sem isto, "qual é o seu nome" caía no
+ * alvo "seu nome" e gerava qualquer coisa (bug de 2026-12-13). */
+static int eh_pergunta_identidade(const char *dobrada)
+{
+    static const char *const formas[] = {
+        "qual é o seu nome", "qual e o seu nome", "qual o seu nome",
+        "qual seu nome", "qual é seu nome", "qual e seu nome",
+        "como você se chama", "como voce se chama",
+        "como se chama", "me diz seu nome", "diga seu nome",
+        "fala seu nome", "seu nome", "o seu nome",
+        "quem é você", "quem e voce", "o que é você", "o que e voce",
+        NULL
+    };
+    char buf[256];
+    size_t len, i;
+    if (!dobrada)
+        return 0;
+    snprintf(buf, sizeof(buf), "%s", dobrada);
+    trim_seps(buf);
+    len = strlen(buf);
+    (void)len;
+    for (i = 0; formas[i]; i++)
+        if (strcmp(buf, formas[i]) == 0)
+            return 1;
+    return 0;
+}
+
+/* Intenção "conhece X" / "sabe sobre X" / "X existe": extrai a
+ * entidade X da pergunta dobrada (os índices valem para a
+ * original, a dobra preserva bytes). Devolve 1 e escreve X
+ * (sem artigo) em `entidade`, ou 0. */
+static int extrair_entidade_conhece(const char *dobrada,
+                                    const char *original,
+                                    char *entidade, size_t cap)
+{
+    static const char *const gatilhos[] = {
+        "conhece ", "sabe sobre ", "sabe o que é ", "sabe o que e ",
+        "já ouviu falar de ", "ja ouviu falar de ",
+        "ouviu falar de ", NULL
+    };
+    static const char *const artigos[] = {
+        "o ", "a ", "os ", "as ", "um ", "uma ", NULL
+    };
+    const char *ini = NULL;
+    size_t i, len;
+    if (!dobrada || !original || !entidade || cap == 0)
+        return 0;
+    for (i = 0; gatilhos[i]; i++) {
+        const char *p = strstr(dobrada, gatilhos[i]);
+        if (p) {
+            ini = original + (p - dobrada) + strlen(gatilhos[i]);
+            break;
+        }
+    }
+    if (!ini) {
+        /* "X existe?" — a entidade é o começo. */
+        const char *p = strstr(dobrada, " existe");
+        if (p && p > dobrada) {
+            size_t n = (size_t)(p - dobrada);
+            if (n >= cap)
+                n = cap - 1;
+            memcpy(entidade, original, n);
+            entidade[n] = '\0';
+            trim_seps(entidade);
+            return entidade[0] != '\0';
+        }
+        return 0;
+    }
+    for (i = 0; artigos[i]; i++) {
+        size_t al = strlen(artigos[i]);
+        /* compara na dobrada, avança na original (mesmos bytes) */
+        const char *d = dobrada + (ini - original);
+        if (strncmp(d, artigos[i], al) == 0) {
+            ini += al;
+            break;
+        }
+    }
+    snprintf(entidade, cap, "%s", ini);
+    trim_seps(entidade);
+    len = strlen(entidade);
+    while (len > 0 && (entidade[len - 1] == '?' ||
+                       entidade[len - 1] == '.' ||
+                       entidade[len - 1] == '!'))
+        entidade[--len] = '\0';
+    trim_seps(entidade);
+    return entidade[0] != '\0';
 }
 
 /* Identifica o conceito perguntado, nesta ordem: o alvo inteiro,
@@ -649,8 +741,15 @@ int cog_ask(CogEngine *e, const char *question, CogAnswer *ans)
      * segue o caminho de antes (o corpus de conversa, via
      * chat_reply). A pergunta já virou estímulo; o episódio da
      * memória é registrado como nas outras respostas. */
-    if (e->identity && (ans->type == COG_QUEM || ans->type == COG_O_QUE) &&
-        alvo_eh_voce(ans->target)) {
+    {
+        char *dobrada_id = lower_dup(question);
+        int pergunta_id = dobrada_id &&
+                          eh_pergunta_identidade(dobrada_id);
+        free(dobrada_id);
+        if (e->identity &&
+            (pergunta_id ||
+             ((ans->type == COG_QUEM || ans->type == COG_O_QUE) &&
+              alvo_eh_voce(ans->target)))) {
         char resposta[ID_ANSWER_MAX];
         if (id_answer(e->identity, resposta, sizeof(resposta)) == 0) {
             add_thought(ans, COG_PENS_FATO, 1.0,
@@ -658,6 +757,49 @@ int cog_ask(CogEngine *e, const char *question, CogAnswer *ans)
             snprintf(ans->answer, sizeof(ans->answer), "%s", resposta);
             ans->confidence = 1.0;
             ans->identidade = 1;
+            if (e->mem) {
+                char episodio[1024];
+                snprintf(episodio, sizeof(episodio),
+                         "pergunta: %.1000s", question);
+                mem_episode(e->mem, episodio);
+            }
+            free(pergunta_exp);
+            return 0;
+        }
+        }
+    }
+    /* Intenção conhece/sabe sobre/existe: entidade fora da base
+     * responde honesto ("Não conheço X, Senhor.") em vez de gerar
+     * sem sentido fingindo que viu a palavra (bug de 2026-12-13:
+     * "vc conhece o deepseek" gerava lixo). Entidade conhecida
+     * responde com o fato. */
+    {
+        char entidade[COG_TARGET_MAX];
+        char *dobrada_c = lower_dup(question);
+        int tem = dobrada_c &&
+                  extrair_entidade_conhece(dobrada_c, question,
+                                           entidade,
+                                           sizeof(entidade));
+        free(dobrada_c);
+        if (tem && !alvo_eh_voce(entidade)) {
+            const Concept *c_ent = identify_concept(e->kb, entidade);
+            snprintf(ans->target, sizeof(ans->target), "%s", entidade);
+            if (c_ent && c_ent->definition) {
+                add_thought(ans, COG_PENS_FATO, 1.0,
+                            "conheço '%s': está na base.", entidade);
+                snprintf(ans->answer, sizeof(ans->answer),
+                         "Conheço sim, Senhor. %s", c_ent->definition);
+                ans->confidence = 1.0;
+                ans->found = 1;
+                ans->concept = c_ent;
+            } else {
+                add_thought(ans, COG_PENS_FATO, 0.0,
+                            "'%s' não está na minha base.", entidade);
+                snprintf(ans->answer, sizeof(ans->answer),
+                         "Não conheço %s, Senhor.", entidade);
+                ans->confidence = 0.0;
+                ans->nao_conhece = 1;
+            }
             if (e->mem) {
                 char episodio[1024];
                 snprintf(episodio, sizeof(episodio),

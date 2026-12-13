@@ -104,15 +104,22 @@ runtime e a integração geral — isso vem nas próximas versões
   (sempre modo palavras, v1 com o registro vazio).
 - **Modo caracteres** (ver `MODO-CARACTERES.md`): `abr treinar
   <arquivo.txt> [epocas] [saida] --char` treina um modelo que gera
-  letra por letra, com vocabulário fixo de 64 tokens (alfabeto de 62
-  caracteres). Nos demais comandos (`continuar`, `retomar`, `gerar`,
+  letra por letra, com vocabulário fixo de 129 tokens (alfabeto de
+  127 caracteres: letras com acentos do pt-BR, números, pontuação,
+  símbolos matemáticos e 20 emojis, 1 token por codepoint UTF-8).
+  Checkpoint antigo do alfabeto de 62 carrega com migração
+  automática para 129 (ids antigos intactos). Nos demais comandos (`continuar`, `retomar`, `gerar`,
   `conversar`), `--char` só valida o modo do arquivo — o modo salvo
   é que manda.
-- **Geração no cérebro** (ver `CEREBRO-GERACAO.md`): `abr gerar
-  --char --cerebro "texto"` e `abr conversar ... --char --cerebro`
-  importam o modelo de caracteres para dentro do núcleo e geram a
-  partir da ativação dos neurônios, sem consultar a tabela. Modo
-  temporal por padrão (`ABR_CEREBRO_MODO=uniforme` alterna).
+- **Geração no cérebro** (ver `CEREBRO-GERACAO.md`): com modelo
+  de caracteres, `abr gerar`, `abr conversar` e `abr servir`
+  importam o modelo para dentro do núcleo e geram a partir da
+  ativação dos neurônios, sem consultar a tabela — é o padrão
+  (requisito do Sergio: resposta gerada pelos neurônios).
+  `--sem-cerebro` volta para a tabela (comparação/depuração).
+  Modo temporal por padrão (`ABR_CEREBRO_MODO=uniforme` alterna).
+  Com 129 saídas, a MLP que cabe no bloco de ativação em K=16 é
+  H≤16 (`--mlp=16`).
   Veredito medido: com a camada MLP (abaixo), a prova do "kkk"
   passa nos dois modos e o "oi" não vaza mais "risada", mas
   depois da primeira frase cérebro e tabela ainda garbleiam.
@@ -131,11 +138,11 @@ runtime e a integração geral — isso vem nas próximas versões
 - **Treino e geração** (`main.c`): `abr treinar <arquivo.txt>
   [epocas] [saida]` treina com um texto e salva o modelo (padrão:
   100 épocas, `abr.bin`); `abr gerar "texto" [n_tokens] [modelo]`
-  gera texto a partir de um prompt (padrão: 20 tokens). O arquivo
-  `data/exemplo.txt` tem 32 frases em português para demonstrar:
-  treinado com 100 épocas, "o gato" gera "o gato dorme no sofá. o
-  gato brinca com a bola." e "o café" gera "o café é forte e quente.
-  o café acorda o senhor de manhã".
+  gera texto a partir de um prompt (padrão: 20 tokens). O corpus
+  de treino é o dataset do Sergio (`data/dataset-v1.txt`,
+  convertido para `data/dataset-v1-treino.txt` por
+  `tools/converter_dataset.py`): 2.862 perguntas e respostas em
+  pt-BR.
 
 ## O que o treinamento contínuo faz
 
@@ -153,13 +160,11 @@ runtime e a integração geral — isso vem nas próximas versões
   <checkpoint> <texto.txt> [epocas] [saida]` (padrão: 50 épocas);
   `abr info <modelo>` mostra contexto, dimensão, lr, vocabulário,
   épocas, tokens e textos treinados.
-- **Exemplo**: `abr continuar abr.bin data/exemplo2.txt 50 abr2.bin
-  data/exemplo.txt` (com replay) aprende o tema novo ("o rio é fundo
-  e calmo.", "o mar é azul e fundo.") e mantém o antigo ("o gato
-  dorme no sofá.", "o café é forte e quente."). Sem replay, o modelo
-  mistura os temas — o replay é o que garante a preservação (ver
-  `MODELO.md §13.6`). O arquivo `data/exemplo2.txt` tem 24 frases
-  sobre rio, mar, praia, pássaro e vento.
+- **Exemplo**: continuar um modelo com um texto novo usando o
+  dataset como replay (`abr continuar conversa.bin novo.txt 50
+  conversa2.bin data/dataset-v1-treino.txt`) aprende o tema novo
+  e mantém o antigo. Sem replay, o modelo mistura os temas — o
+  replay é o que garante a preservação (ver `MODELO.md §13.6`).
 
 ## O que o sistema de conhecimento faz
 
@@ -270,21 +275,22 @@ runtime e a integração geral — isso vem nas próximas versões
 
 ## O que a conversa gerativa faz
 
-- **Corpus de conversa** (`data/conversa.txt`, ver `MODELO.md
-  §17`): 582 linhas, 291 trocas em pt-BR no formato "Senhor:
-  ..." / "ABR: ..." — saudações, despedidas, dia a dia, os
-  conceitos da base, os projetos do Sergio (luna, ABR, Cérebro
-  Neural, Minecraft), tempo, comida, casa, animais, lugares,
-  sentimentos e o "não sei" honesto. As respostas chamam o
-  usuário de "Senhor". Escrito para o projeto, nada copiado.
-- **Treino sem marcadores** (`data/conversa-treino.txt`): o
-  modelo de conversa é treinado do diálogo sem os marcadores
-  "Senhor:" / "ABR:" (derivado com `sed -e 's/^Senhor: //' -e
-  's/^ABR: //'`). Com K=4, os marcadores ocupavam 3 dos 4
-  slots de contexto e a rede quase não via o que foi
-  perguntado; sem eles, a resposta começa direto depois da
-  pergunta ("oi, tudo bem?" → "tudo bem, senhor, e você?",
-  "tchau." → "tchau, senhor, até logo.").
+- **Dataset do Sergio** (`data/dataset-v1.txt`): 2.862 exemplos
+  em pt-BR no formato `<|PROMPT|>` pergunta / `<|THINK|>`
+  pensamento curto / `<|MINIGPT|>` resposta — ciência, corpo,
+  natureza, tecnologia, esporte e dia a dia, respostas curtas e
+  diretas. Substituiu os datasets de treino anteriores
+  (conversa, exemplo, treino-char, treino-pack4), apagados da
+  árvore em 2026-12-13 e recuperáveis no histórico do GitHub.
+- **Treino sem marcadores** (`data/dataset-v1-treino.txt`):
+  convertido por `tools/converter_dataset.py` para linhas
+  alternadas pergunta/resposta, sem marcadores. Com K=4,
+  marcadores ocupariam os slots de contexto e a rede quase não
+  veria o que foi perguntado; sem eles, a resposta começa direto
+  depois da pergunta. O `<|THINK|>` não entra no treino: como
+  linha do meio, o modelo geraria o pensamento como primeira
+  frase e a resposta seria cortada fora (a geração corta no fim
+  da primeira frase). Ele fica guardado no arquivo original.
 - **Pensar antes de responder** (`cognition/conversa.c`):
   cada fala passa pelo motor cognitivo, que mostra os
   pensamentos — o que entendeu, qual conceito, o que lembrou
@@ -305,16 +311,26 @@ runtime e a integração geral — isso vem nas próximas versões
   0.39, "oi" 0.26, "<fim>" 0.22). A escolhida é sempre a de
   maior probabilidade (argmax). Também em `abr gerar "texto"
   [n] [modelo] -v`.
-- **Limite honesto**: K=4 e geração gulosa — o modelo prevê a
-  próxima palavra a partir das últimas 4, não entende de
-  verdade. A resposta é gramatical e no tema do corpus, mas
-  pode derivar para outro padrão no meio da frase ("o sol
-  dorme no sofá" — combinação nova, 0 ocorrências no corpus
-  — continua ", senhor, o vento sopra na praia."). Com o
-  corpus maior, 100 épocas subtreinam (perda 0.81); 500 épocas
-  é o ponto usado (perda 0.72, ver `MODELO.md` §19.5).
-- **Comandos**: `abr treinar data/conversa-treino.txt 500
-  conversa.bin` (treina o modelo de conversa, ~30 s); `abr
+- **Limite honesto (medido em 2026-12-13)**: o modelo de
+  conversa é de caracteres (K=16, MLP H=16, geração nos
+  neurônios), treinado no dataset do Sergio: 250 épocas a
+  lr 0,10 (perda 2,0644; 15m19s) + 250 a lr 0,01 (perda
+  1,8944; 13m03s), 143.020.000 tokens. Mesmo assim a geração
+  livre ainda sai como sopa de letras com atratores
+  ("atzea atzegad nagegaa...") e a avaliação mental rejeita —
+  o conversar responde "Não entendi, Senhor. Pode
+  reformular?" em vez de dizer a sopa. O gargalo é a
+  arquitetura (média de contexto, saco de caracteres): ela
+  não aprende 2.862 perguntas e respostas diversas. O modelo
+  de palavras (K=4, vocabulário 7.116, 80 épocas, perda
+  2,0313) foi medido e também gerava lixo com atratores
+  ("seguro"). Identidade, conta, fato da base e "não
+  conheço X" funcionam; geração de conhecimento do dataset,
+  ainda não. Ver MELHORIAS-ABR.md.
+- **Comandos**: `abr treinar data/dataset-v1-treino.txt 250
+  conversa.bin --char --mlp=16` e depois `abr retomar
+  conversa.bin data/dataset-v1-treino.txt 250 conversa.bin
+  --lr=0.01` (treina o modelo de conversa); `abr
   conversar [memoria.txt] [conceitos.txt] [modelo.bin]`
   (usa `conversa.bin` quando existe; sem modelo, responde só
   com fatos); `abr gerar "texto" [n] [modelo] -v` (geração
@@ -519,6 +535,29 @@ versão continua 0.9.3:
   foto de câmera (luz/ruído derrubam o acerto), e acerto
   medido aqui não é acerto garantido no telefone.
 
+## Atenção causal (geração com ordem)
+
+A média de contexto do modelo anterior apagava a ordem dos
+caracteres: 500 épocas no dataset do Sergio estacionaram a
+perda em 1,8944 e a geração saía sopa de letras. A atenção
+causal (`network/atencao.c`, transformer pequeno do zero, sem
+biblioteca externa e sem modelo externo) põe a ordem no
+cálculo: 4 cabeças, dim 96, 3 camadas, contexto 224
+caracteres, 369.729 parâmetros (1,41 MiB de pesos, cache KV
+0,49 MiB), formato de checkpoint v6 (v1–v5 continuam
+carregando). Criar: `./abr treinar data/dataset-v1-treino.txt
+60 conversa.bin --atencao`. A escala é configurável
+(`--cabecas=N --camadas=N --dim=N --contexto=N --ff=N`,
+gravada no checkpoint); a escala 20 cabeças/12 camadas/dim 160
+foi treinada e medida no mesmo conjunto de prova: melhor
+perda 1,2470 contra 1,1985 do padrão 4/3/96 — com o dataset
+atual (~300 KB) o modelo maior decorou e não generalizou
+melhor, então o `conversa.bin` continua o 4/3/96 e o 20/12
+fica guardado para quando o dataset crescer. Conversar/
+servir/gerar usam a atenção por padrão quando o modelo a tem;
+identidade, conta, fato e o gate mental continuam valendo.
+Desenho, números e limites honestos em `ATENCAO.md`.
+
 ## Compilar
 
 ```sh
@@ -535,12 +574,11 @@ Compila com `-std=c11 -Wall -Wextra`, 0 erros e 0 warnings.
 ./abr demo        # demonstra o Núcleo Neural
 ./abr demo-vivo   # demonstra o Sistema Neural Vivo
 ./abr tokens "Olá, mundo!"  # codifica e decodifica um texto
-./abr treinar data/exemplo.txt  # treina a rede e salva abr.bin
-./abr gerar "o gato" 12         # gera 12 tokens a partir do prompt
-./abr gerar "o gato" 12 abr.bin -v  # geração verbosa (3 candidatas por palavra)
-./abr continuar abr.bin data/exemplo2.txt 50 abr2.bin data/exemplo.txt  # continua com replay
-./abr gerar "o rio" 12 abr2.bin  # gera com o modelo continuado
-./abr info abr2.bin  # mostra os dados do modelo
+./abr treinar data/dataset-v1-treino.txt 60 conversa.bin --atencao  # treina o modelo de conversa (atenção causal, neurônios com ordem)
+./abr gerar "o que é um buraco negro?" 20 conversa.bin  # gera a partir do prompt
+./abr gerar "o que é DNA?" 20 conversa.bin -v  # geração verbosa (3 candidatas por palavra)
+./abr continuar conversa.bin novo.txt 50 conversa2.bin data/dataset-v1-treino.txt  # continua com replay
+./abr info conversa2.bin  # dados do modelo continuado
 ./abr aprender data/conceitos.txt  # aprende os conceitos em conceitos.txt
 ./abr conceito Terra  # mostra o conceito e suas relações
 ./abr conceitos  # lista a base de conhecimento
@@ -548,7 +586,6 @@ Compila com `-std=c11 -Wall -Wextra`, 0 erros e 0 warnings.
 ./abr ensinar conceitos.txt conc.bin 100  # treina a rede com os conceitos
 ./abr gerar "a terra" 12 conc.bin  # gera com o modelo ensinado
 ./abr demo-memoria  # demonstra o sistema de memória
-./abr treinar data/conversa-treino.txt 500 conversa.bin  # treina o modelo de conversa
 ./abr conversar memoria.txt data/conceitos.txt conversa.bin  # conversa gerativa (pensa e gera)
 ./abr servir  # chat em http://127.0.0.1:8080 + cirurgia da VM em /cirurgia (plugins em 127.0.0.1:8081)
 ./abr demo-vm3  # VM fase 3: página da cirurgia + porta ACAO com gânglios (convergência por recompensa)
@@ -641,20 +678,17 @@ registro salva/recarrega mantendo o acerto).
 
 ```sh
 pkg install clang make
-cd ~/abr
+cd ~/ABR
 make
 ./abr demo
 ./abr demo-vivo
 ./abr tokens "Olá, mundo!"
-./abr treinar data/exemplo.txt
-./abr gerar "o gato" 12
-./abr continuar abr.bin data/exemplo2.txt 50 abr2.bin data/exemplo.txt
-./abr gerar "o rio" 12 abr2.bin
+./abr treinar data/dataset-v1-treino.txt 250 conversa.bin --char --mlp=16
+./abr gerar "o que é um buraco negro?" 20 conversa.bin
 ./abr aprender data/conceitos.txt
 ./abr ensinar conceitos.txt conc.bin 100
 ./abr gerar "a terra" 12 conc.bin
 ./abr demo-memoria
-./abr treinar data/conversa-treino.txt 500 conversa.bin
 ./abr conversar memoria.txt data/conceitos.txt conversa.bin
 ./abr servir  # interface de chat web — depois abra http://127.0.0.1:8080 no navegador
 ./abr perguntar "o que é a Terra?" data/conceitos.txt
@@ -686,7 +720,8 @@ abr/
 │   ├── identity.c / identity.h      Identidade persistente em identidade.txt (portada da v1.0.0 local)
 │   └── autobiografia.c / .h         Autobiografia sobre o hipocampo real (portada da v1.0.0 local, adaptada)
 ├── network/
-│   └── autoregressive.c / autoregressive.h  Rede autorregressiva
+│   ├── autoregressive.c / autoregressive.h  Rede autorregressiva (formatos v1–v6)
+│   └── atencao.c / atencao.h      Atenção causal do zero (transformer pequeno, ver ATENCAO.md)
 ├── training/
 │   ├── continuous.c / continuous.h  Treinamento contínuo (v0.4.0) e salvamento atômico (v0.9.3)
 │   └── autonomo.c / autonomo.h      Treino autônomo: aprender das conversas e observar pasta (v0.9.3)
@@ -706,11 +741,9 @@ abr/
 │   └── simulation.c / simulation.h    Simulação: encadeamento, frase do modelo, ment_ask/ment_reply (v0.9.0)
 │   └── conversa.c / conversa.h      Conversa gerativa: fato, "não sei" ou geração (v0.8.0)
 ├── data/
-│   ├── exemplo.txt                  Texto de exemplo para treinar
-│   ├── exemplo2.txt                 Texto novo para o treino contínuo
-│   ├── conceitos.txt                Conceitos de exemplo [CONCEITO]
-│   ├── conversa.txt                 Corpus de conversa (diálogo, 582 linhas)
-│   ├── conversa-treino.txt          Corpus de conversa sem marcadores (treino)
+│   ├── dataset-v1.txt               Dataset do Sergio (2.862 exemplos <|PROMPT|>/<|THINK|>/<|MINIGPT|>)
+│   ├── dataset-v1-treino.txt        Convertido p/ treino: pergunta/resposta sem marcadores (tools/converter_dataset.py)
+│   ├── conceitos.txt                Conceitos de exemplo [CONCEITO] (base de conhecimento, não é corpus de treino)
 │   ├── novos/                       Pasta de .txt novos para o treino autônomo (v0.9.3; tem README.md)
 │   └── tags/                        Dataset de tags: manifestos *.tags.txt + imagens PPM/PGM gerados pelo demo-tags (tem README.md com o formato; edite/adicione manifestos para ensinar tags novas)
 ├── tests/
@@ -726,6 +759,8 @@ abr/
 │   ├── visao.c / visao.h       Plugin de visão clássica, código próprio (VM fases 2+4): PPM/PGM, características dos pixels e modo fluxo `--fluxo <pasta>` com limiar anti-inundação (`abr visao <porta> ...`)
 │   ├── movimento.c / .h        Movimento/mudança/direção entre quadros por diferença de pixels (VM fase 4)
 │   └── tags.c / tags.h         Acerto de tags adaptativo: dataset em arquivos (data/tags/*.tags.txt), ensino co-ocorrência, prova visão sozinha (precisão/revocação/top-1), correção focada no erro com replay, incorporação de dataset novo por dedup de hash (demos: `abr demo-tags`, `abr tags-treinar`, `abr tags-provar`)
+├── tools/
+│   └── converter_dataset.py     Converte data/dataset-v1.txt p/ o formato de treino (sem marcadores, sem o <|THINK|>)
 ├── camera-termux.sh            Captura de câmera no Termux: termux-camera-photo em laço → PPM na pasta de quadros (VM fase 4; ver CAMERA.md)
 ├── CAMERA.md                   Passo a passo da câmera no telefone (Termux:API, conversor, limites honestos)
 ├── main.c                      CLI (--version, demo, demo-vivo, tokens, treinar, gerar [-v], continuar, retomar, info, aprender, conceito, conceitos, frases, ensinar, demo-memoria, conversar, memoria, perguntar, pensar, demo-cognicao, demo-mental, demo-vm, demo-vm2, demo-vm3, demo-vm4, demo-integracao, demo-tags, tags-treinar, tags-provar, identidade, autobiografia, visao, servir, observar)
@@ -741,5 +776,6 @@ abr/
 - **v1.0.0** (etapas 12–15): desenvolvimento neural
   (neurogênese, poda, plasticidade), runtime e scheduler,
   integração geral e testes finais.
-- Depois: transformer com atenção, quando o vocabulário e o
-  corpus forem maiores.
+- Depois: contexto de conversa de verdade no prompt da
+  atenção (turnos anteriores), opiniões próprias a partir das
+  preferências aprendidas e dataset maior.

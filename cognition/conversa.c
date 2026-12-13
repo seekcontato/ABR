@@ -13,7 +13,7 @@
 
 /* Codifica o prompt no modo do modelo: palavras (gen_encode_prompt)
  * ou caracteres (tokenizer_encode_char, quando o vocabulário é o
- * fixo de 64 do modo caracteres — vocab_is_fixed). O resto do chat
+ * fixo de 129 do modo caracteres — vocab_is_fixed). O resto do chat
  * (reforço de conhecimento, reconstrução, avaliação) trabalha com
  * ids e não distingue os modos. */
 static int codificar_prompt_modo(const Vocabulary *v, const char *texto,
@@ -130,8 +130,8 @@ static int preparar_fala(const char *fala, char *out, size_t out_size)
 
 /* Monta o prompt da conversa: a fala do usuário preparada
  * (gírias expandidas, sinal final) — o formato do treino sem
- * marcadores de turno (data/conversa-treino.txt, derivado de
- * data/conversa.txt). Codifica só com palavras do vocabulário do
+ * marcadores de turno (data/dataset-v1-treino.txt, convertido
+ * de data/dataset-v1.txt por tools/converter_dataset.py). Codifica só com palavras do vocabulário do
  * modelo (palavra nova é ignorada); se nenhuma palavra da fala é
  * conhecida, retorna 0. */
 static int montar_prompt(const Vocabulary *v, const char *fala,
@@ -306,7 +306,8 @@ static const char *CHAT_STOPWORDS[] = {
     "das", "e", "é", "em", "no", "na", "nos", "nas", "por",
     "para", "com", "se", "que", "ao", "aos", "ou", "mas", "já",
     "há", "lhe", "me", "te", "este", "esta", "isto", "isso",
-    "esse", "essa", NULL
+    "esse", "essa", "seu", "sua", "seus", "suas", "meu", "minha",
+    "meus", "minhas", "teu", "tua", "nosso", "nossa", NULL
 };
 
 /* 1 se a palavra dobrada é só enchimento (stopword). */
@@ -587,6 +588,49 @@ static int alvo_eh_voce(const char *alvo)
     return strcmp(copia, "você") == 0 || strcmp(copia, "voce") == 0;
 }
 
+/* 1 se todas as palavras de conteúdo do alvo estão no vocabulário
+ * do modelo: o dataset de treino ensinou esse assunto, então a
+ * pergunta de definição segue para a geração (o ambiente mental
+ * continua testando a hipótese). Alvo com palavra desconhecida
+ * continua no "não sei" honesto — gerar seria inventar. */
+static int alvo_conhecido(const CogEngine *eng, const char *alvo)
+{
+    char copia[128];
+    size_t i = 0;
+    int conteudo = 0;
+    if (!eng || !eng->net || !eng->vocab || !alvo || !*alvo)
+        return 0;
+    snprintf(copia, sizeof(copia), "%s", alvo);
+    dobrar_local(copia);
+    while (copia[i]) {
+        char palavra[64];
+        size_t len = 0;
+        while (copia[i] && !((copia[i] >= 'a' && copia[i] <= 'z') ||
+                             (copia[i] >= '0' && copia[i] <= '9') ||
+                             (unsigned char)copia[i] >= 0x80))
+            i++;
+        while (copia[i] && ((copia[i] >= 'a' && copia[i] <= 'z') ||
+                            (copia[i] >= '0' && copia[i] <= '9') ||
+                            (unsigned char)copia[i] >= 0x80)) {
+            if (len + 1 < sizeof(palavra))
+                palavra[len++] = copia[i];
+            i++;
+        }
+        palavra[len] = '\0';
+        if (len == 0 || eh_stopword(palavra))
+            continue;
+        conteudo = 1;
+        /* Modo caracteres: o vocabulário é o alfabeto — toda
+         * palavra é "conhecida" como sequência de letras e o
+         * conhecimento está nos pesos (dataset). Quem barra
+         * geração ruim é a avaliação mental, não este portão. */
+        if (!eng->net->char_mode &&
+            vocab_id(eng->vocab, palavra) < 0)
+            return 0;
+    }
+    return conteudo;
+}
+
 /* ---------------- aprendizado por experiência ----------------
  *
  * Quando o modelo diz que não conhece algo ("Não sei o que é
@@ -609,6 +653,39 @@ int chat_ensinar(CogEngine *eng, const char *alvo,
     copiar_curto(alvo_limpo, sizeof(alvo_limpo), alvo);
     copiar_curto(expl_limpa, sizeof(expl_limpa), explicacao);
     if (alvo_limpo[0] == '\0' || expl_limpa[0] == '\0')
+        return -1;
+    /* Alvo só de enchimento ("seu", "o que") não é conceito: sem
+     * esta trava, qualquer input virava fato e vazava depois
+     * (bug de 2026-12-13). Ensino de verdade tem palavra de
+     * conteúdo no alvo. */
+    {
+        char copia[128];
+        char *p = copia;
+        int tem_conteudo = 0;
+        snprintf(copia, sizeof(copia), "%s", alvo_limpo);
+        while (*p && !tem_conteudo) {
+            char *ini;
+            while (*p == ' ' || *p == '\t' || *p == '?' ||
+                   *p == '.' || *p == ',' || *p == '!')
+                p++;
+            if (!*p)
+                break;
+            ini = p;
+            while (*p && *p != ' ' && *p != '\t' && *p != '?' &&
+                   *p != '.' && *p != ',' && *p != '!')
+                p++;
+            if (*p)
+                *p++ = '\0';
+            if (!eh_stopword(ini))
+                tem_conteudo = 1;
+        }
+        if (!tem_conteudo)
+            return -1;
+    }
+    /* Explicação de uma palavra só ("abr", "oi") não é ensino:
+     * era assim que qualquer input virava fato (bug de
+     * 2026-12-13). Ensino de verdade é uma frase. */
+    if (!strchr(expl_limpa, ' '))
         return -1;
     /* A explicação vira a definição do conceito. Os campos
      * apontam para a pilha — o kb_add copia (novo) ou duplica
@@ -779,6 +856,16 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
         goto fim;
     }
 
+    /* "Não conheço X": honesto, sem geração — e o ensino pendente
+     * pode usar o alvo (a próxima fala ensina quem é X). */
+    if (out->cog.nao_conhece) {
+        out->nao_sei = 1;
+        snprintf(out->answer, sizeof(out->answer), "%s",
+                 out->cog.answer);
+        out->n_steps = 0;
+        goto fim;
+    }
+
     /* Conta calculada pela regra: a resposta é o cálculo, não um
      * fato da base nem geração (MODELO.md §19.3). */
     if (out->cog.conta) {
@@ -860,7 +947,8 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
      * Sem rede, fica a resposta honesta do motor cognitivo. */
     out->from_fact = 0;
     if ((out->cog.type == COG_O_QUE || out->cog.type == COG_QUEM) &&
-        !alvo_eh_voce(out->cog.target)) {
+        !alvo_eh_voce(out->cog.target) &&
+        !alvo_conhecido(eng, out->cog.target)) {
         char alvo[128];
         const char *o_que = out->cog.target[0] ? out->cog.target : fala;
         copiar_curto(alvo, sizeof(alvo), o_que);
@@ -907,9 +995,41 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
             goto fim;
         }
         /* A geração usa o contexto da conversa (as últimas
-         * palavras da resposta anterior — MODELO.md §19.2). */
-        n_prompt = montar_prompt_contexto(eng->vocab, eng->mem, fala,
-                                          prompt_ids, 512);
+         * palavras da resposta anterior — MODELO.md §19.2).
+         * Com atenção, o prompt é a fala preparada + quebra de
+         * linha, exatamente o formato do dataset de treino
+         * (pergunta, \n, resposta): a palavra de contexto
+         * deslocaria o formato que os neurônios aprenderam. */
+        if (eng->net->attn) {
+            char pronta[4096];
+            size_t lp;
+            if (preparar_fala(fala, pronta, sizeof(pronta)) != 0) {
+                snprintf(out->answer, sizeof(out->answer), "%s",
+                         CHAT_FALLBACK);
+                goto fim;
+            }
+            /* O dataset treina pergunta com maiúscula inicial;
+             * prompt minúsculo é fora da distribuição para um
+             * modelo de caracteres (medido: a geração desaba).
+             * Capitaliza a primeira letra (ASCII e acentuada). */
+            if (pronta[0] >= 'a' && pronta[0] <= 'z')
+                pronta[0] = (char)(pronta[0] - 'a' + 'A');
+            else if ((unsigned char)pronta[0] == 0xC3 &&
+                     (unsigned char)pronta[1] >= 0xA0 &&
+                     (unsigned char)pronta[1] <= 0xBE &&
+                     (unsigned char)pronta[1] != 0xB7)
+                pronta[1] = (char)((unsigned char)pronta[1] - 0x20);
+            lp = strlen(pronta);
+            if (lp + 2 < sizeof(pronta)) {
+                pronta[lp] = '\n';
+                pronta[lp + 1] = '\0';
+            }
+            n_prompt = codificar_prompt_modo(eng->vocab, pronta,
+                                             prompt_ids, 512);
+        } else {
+            n_prompt = montar_prompt_contexto(eng->vocab, eng->mem, fala,
+                                              prompt_ids, 512);
+        }
         if (n_prompt <= 0) {
             snprintf(out->answer, sizeof(out->answer), "%s",
                      CHAT_FALLBACK);
@@ -925,7 +1045,55 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
          * — não um motivo para o "não sei" pronto. `offset` é o
          * primeiro token aproveitado. */
         size_t offset = 0;
-        if (eng->cerebro && eng->net && eng->net->char_mode) {
+        if (eng->net->attn) {
+            /* ATENÇÃO CAUSAL: a resposta nasce dos neurônios com
+             * ordem (cache KV, temperatura 0,7, top-k 10,
+             * penalidade de repetição). Para na quebra de linha
+             * (fim da resposta no formato do dataset). O gate
+             * mental continua avaliando a hipótese depois. */
+            AtencaoPasso passos_atn[CHAT_MAX_STEPS];
+            size_t n_passos_atn = 0, pi;
+            out->usou_atencao = 1;
+            out->usou_conhecimento = 0;
+            out->conhecimento[0] = '\0';
+            out->n_reforcadas = 0;
+            n_gerados = atn_gerar(eng->net->attn, prompt_ids,
+                                  (size_t)n_prompt, CHAT_MAX_TOKENS,
+                                  out_ids, passos_atn, CHAT_MAX_STEPS,
+                                  &n_passos_atn, 0.7, 10, 1);
+            n_steps = n_passos_atn;
+            for (pi = 0; pi < n_passos_atn && pi < CHAT_MAX_STEPS; pi++) {
+                int ci;
+                const char *w = vocab_word(eng->vocab,
+                                           passos_atn[pi].token);
+                memset(&steps[pi], 0, sizeof(GenStep));
+                snprintf(steps[pi].chosen, GEN_WORD_MAX, "%s",
+                         w ? w : "?");
+                steps[pi].prob_chosen = passos_atn[pi].prob_escolhido;
+                steps[pi].n_cand = passos_atn[pi].n_cand;
+                for (ci = 0; ci < passos_atn[pi].n_cand && ci < 3; ci++) {
+                    const char *cw = vocab_word(eng->vocab,
+                                                passos_atn[pi].cand[ci]);
+                    snprintf(steps[pi].cand_word[ci], GEN_WORD_MAX,
+                             "%s", cw ? cw : "?");
+                    steps[pi].cand_prob[ci] =
+                        passos_atn[pi].cand_prob[ci];
+                }
+            }
+            n_cortados = (n_gerados > 0)
+                             ? gen_cut_sentence_skip(eng->vocab, out_ids,
+                                                    (size_t)n_gerados,
+                                                    &offset)
+                             : 0;
+            if (n_gerados <= 0 || n_cortados == 0 ||
+                !gen_tem_conteudo(eng->vocab, out_ids + offset,
+                                  n_cortados)) {
+                snprintf(out->answer, sizeof(out->answer), "%s",
+                         CHAT_FALLBACK);
+                out->n_steps = 0;
+                goto fim;
+            }
+        } else if (eng->cerebro && eng->net && eng->net->char_mode) {
             /* GERAÇÃO NO CÉREBRO (o modelo mora no núcleo): a
              * resposta nasce da ativação dos neurônios, não da
              * tabela. O reforço de conhecimento não se aplica

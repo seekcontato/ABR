@@ -29,6 +29,8 @@
 #define MENT_MIN_CONF 0.5           /* confiança mínima (regra estrita) */
 #define MENT_MIN_CONF_LIGHT 0.4     /* confiança mínima (conversa livre) */
 #define MENT_ACCEPT_SCORE 0.7       /* nota mínima para aceitar */
+#define MENT_SEGUNDA_CHANCE_MIN 0.35 /* piso da segunda chance sem
+                                      * ancoragem na fala */
 
 /* Estado interno do ABR depois de pensar (derivado, não guardado):
  * calmo (respondeu com fatos, nada rejeitado), curioso (respondeu

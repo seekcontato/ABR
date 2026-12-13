@@ -509,6 +509,70 @@ int ment_ask(CogEngine *eng, const char *question, CogAnswer *cog,
 
 /* ---------------- ment_reply ---------------- */
 
+/* 1 se alguma palavra de conteúdo da fala (4+ bytes, fora do
+ * enchimento) aparece como palavra inteira na resposta — a
+ * ancoragem que autoriza a segunda chance com confiança baixa. */
+static int resposta_ancorada(const char *fala, const char *resposta)
+{
+    static const char *const enchimento[] = {
+        "para", "como", "qual", "quem", "onde", "quando", "porque",
+        "você", "voce", "isso", "esse", "essa", "este", "esta",
+        "sobre", "então", "entao", NULL
+    };
+    char *f = lower_dup(fala);
+    char *r = lower_dup(resposta);
+    char *tok, *p_tok;
+    int ancorada = 0;
+    if (!f || !r) {
+        free(f);
+        free(r);
+        return 0;
+    }
+    p_tok = f;
+    while (*p_tok && !ancorada) {
+        while (*p_tok == ' ' || *p_tok == '\t' || *p_tok == '?' ||
+               *p_tok == '.' || *p_tok == ',' || *p_tok == '!' ||
+               *p_tok == ';' || *p_tok == ':')
+            p_tok++;
+        if (!*p_tok)
+            break;
+        tok = p_tok;
+        while (*p_tok && *p_tok != ' ' && *p_tok != '\t' &&
+               *p_tok != '?' && *p_tok != '.' && *p_tok != ',' &&
+               *p_tok != '!' && *p_tok != ';' && *p_tok != ':')
+            p_tok++;
+        if (*p_tok)
+            *p_tok++ = '\0';
+        size_t i, tl = strlen(tok);
+        const char *p;
+        int pula = 0;
+        if (tl < 4)
+            continue;
+        for (i = 0; enchimento[i]; i++)
+            if (strcmp(tok, enchimento[i]) == 0)
+                pula = 1;
+        if (pula)
+            continue;
+        p = r;
+        while ((p = strstr(p, tok)) != NULL) {
+            unsigned char antes = p == r ? ' ' : (unsigned char)p[-1];
+            unsigned char depois = (unsigned char)p[tl];
+            int antes_palavra = (antes >= 'a' && antes <= 'z') ||
+                                antes >= 0x80;
+            int depois_palavra = (depois >= 'a' && depois <= 'z') ||
+                                 depois >= 0x80;
+            if (!antes_palavra && !depois_palavra) {
+                ancorada = 1;
+                break;
+            }
+            p++;
+        }
+    }
+    free(f);
+    free(r);
+    return ancorada;
+}
+
 int ment_reply(CogEngine *eng, const char *fala, ChatReply *chat,
                MentResult *res)
 {
@@ -673,6 +737,14 @@ int ment_reply(CogEngine *eng, const char *fala, ChatReply *chat,
             if (!h->eval.nao_vazio || !h->eval.sem_contradicao ||
                 !h->eval.usa_fatos || h->eval.confianca_ok)
                 continue;
+            /* Gate de ancoragem (bug de 2026-12-13: segunda chance
+             * aceitava confiança 0,28): sem ancoragem na fala e
+             * com confiança abaixo do piso, não aceita — melhor o
+             * honesto "não entendi" do que alucinar. Ancoragem =
+             * palavra de conteúdo da fala aparece na resposta. */
+            if (h->confidence < MENT_SEGUNDA_CHANCE_MIN &&
+                !resposta_ancorada(fala, h->text))
+                continue;
             if (h->eval.score > melhor_nota) {
                 melhor_nota = h->eval.score;
                 segundo = (int)i;
@@ -705,7 +777,9 @@ int ment_reply(CogEngine *eng, const char *fala, ChatReply *chat,
         ch_gan_atualizar(&eng->ch, fala, chat->answer, -0.8);
         ch_observar_turno(&eng->ch, 0.3, 0.8, 0, 1);
         snprintf(res->answer, sizeof(res->answer), "%s",
-                 CHAT_FALLBACK);
+                 chat->n_steps > 0
+                     ? "Não entendi, Senhor. Pode reformular?"
+                     : CHAT_FALLBACK);
         res->confidence = 0.0;
         res->rejeitou_tudo = 1;
         join_rejected_motives(res, res->motivo, sizeof(res->motivo));

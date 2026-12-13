@@ -13,7 +13,7 @@
  * pode ser melhor.
  *
  * MAPEAMENTO (determinístico, documentado — ver CEREBRO-GERACAO.md):
- * o modelo de caracteres tem 64 tokens (K=16, dim=64, ~8 mil
+ * o modelo de caracteres tem 129 tokens (K=16, dim=64, ~8 mil
  * pesos) e vive na região de Ativação, bloco 0, do Nucleo5 do
  * `conversar`, a partir do local 200 (acima dos espelhos da
  * reconstrução, que usam os locais 0..99 — sem colisão). É UM
@@ -21,13 +21,13 @@
  * ocorrência pesa de verdade — a repetição conta e o <bos> deixa
  * de inflar. Para contexto K:
  *
- *   contexto: (posição p, token c, fatia f) -> 2*64*K neurônios
- *             (2 por (posição, token): fatia 0 cobre as saídas
- *             0..31, fatia 1 as saídas 32..63)
- *   saídas:   token j (0..63) -> 64 neurônios
+ *   contexto: (posição p, token c, fatia f) -> 5*129*K neurônios
+ *             (5 por (posição, token): cada fatia cobre 32
+ *             saídas, a última cobre só a 128)
+ *   saídas:   token j (0..128) -> 129 neurônios
  *   viés:     2 neurônios
  *
- * Total: 2*64*K + 66 neurônios (K=16: 2.114, locais 200..2313).
+ * Total: 5*129*K + 134 neurônios (K=16: 10.454).
  * O import estende o bloco 0 da Ativação sozinho até o tamanho
  * necessário (ver n5_estender_bloco0) — os 1.000 semeados não
  * bastam; os neurônios novos nascem com sinapses zeradas e só
@@ -151,8 +151,9 @@
 
 /* Layout do modelo dentro da Ativação (bloco 0, locais). */
 #define CG_BASE_ATIVACAO 200   /* primeiro local do modelo */
-#define CG_OUT_NEURONIOS 64    /* 1 por token */
-#define CG_BIAS_NEURONIOS 2    /* 2 neurônios de viés */
+#define CG_OUT_NEURONIOS 129   /* 1 por token (= TOKENIZER_CHAR_VOCAB) */
+#define CG_FATIAS_SAIDA 5      /* fatias de 32 saídas: teto(129/32) */
+#define CG_BIAS_NEURONIOS CG_FATIAS_SAIDA /* 1 viés por fatia de saída */
 
 /* Escada do tanh (MLP): G níveis por unidade escondida, escala do
  * potencial escondido S_h, offset O (o potencial vale
@@ -171,12 +172,12 @@
 #define CG_MLP_R_VIES_SAIDA 4  /* réplicas do viés de saída (idem: bias + soma U*c0 estoura o int8 sozinho) */
 #define CG_MLP_ESCALA_PADRAO 3.5  /* S padrão do MLP, medido na sonda (linear: CG_ESCALA_PADRAO) */
 
-/* Quantos neurônios de contexto há para contexto K (2 por
- * (posição, token)): 2*64*K. */
+/* Quantos neurônios de contexto há para contexto K (5 por
+ * (posição, token)): 5*129*K. */
 int cg_ctx_neuronios(int k);
 
 /* Quantos neurônios o modelo inteiro ocupa para contexto K:
- * contexto + saídas + viés (2*64*K + 66). */
+ * contexto + saídas + viés (5*129*K + 134). */
 int cg_n_modelo_neuronios(int k);
 
 /* Fatias de contexto do layout MLP: quantos neurônios por
@@ -204,7 +205,7 @@ int cg_n_modelo_neuronios_mlp(int k, int h);
  * a forma da distribuição. */
 typedef struct {
     char chosen[8];             /* caractere escolhido (UTF-8) */
-    int token_escolhido;        /* id do token (0..63) */
+    int token_escolhido;        /* id do token (0..128) */
     int v_escolhido;            /* potencial da saída escolhida */
     char cand_ch[3][8];         /* 3 maiores potenciais */
     int cand_token[3];
@@ -245,7 +246,7 @@ typedef struct CerebroGen {
 } CerebroGen;
 
 /* Local (Ativação, bloco 0) do neurônio de contexto do token c
- * (0..63), fatia k (0 = saídas 0..31, 1 = saídas 32..63), na
+ * (0..128), fatia k (0..4, cada uma cobre 32 saídas), na
  * posição pos (0..31, 0 = mais antigo da janela). */
 int cg_neuronio_contexto(int token, int fatia, int pos);
 
@@ -261,7 +262,8 @@ int cg_neuronio_vies(int fatia, int k);
  * escreve as sinapses (linear: produto interno W.emb + viés;
  * MLP: grupos de neurônios por unidade escondida — ver o
  * cabeçalho), zera os traços e ajusta os limiares das saídas.
- * Exige modelo de caracteres (char_mode=1, vocab 64) e Ativação
+ * Exige modelo de caracteres (char_mode=1, vocab 129; o antigo
+ * de 64 é migrado na carga) e Ativação
  * que alcance o local CG_BASE_ATIVACAO; o bloco 0 é estendido
  * sozinho até o tamanho do modelo (ver n5_estender_bloco0).
  * Idempotente. `escala` <= 0 usa CG_ESCALA_PADRAO. Retorna 0 ou

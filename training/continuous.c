@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include "training/continuous.h"
 #include "language/tokenizer.h"
 
@@ -35,7 +36,7 @@ int *cont_encode_text(AutoregressiveNet *net, Vocabulary *v,
     if (!net || !v || !text || !*text || !out_n)
         return NULL;
     /* Reserva os tokens especiais primeiro: ids fixos 0 e 1. No
-     * modo caracteres, semeia o vocabulário fixo de 64 (que já
+     * modo caracteres, semeia o vocabulário fixo de 129 (que já
      * inclui <bos>/<fim>); no modo palavra, adiciona os dois. */
     if (net->char_mode) {
         if (tokenizer_vocab_init_char(v) != 0)
@@ -92,6 +93,51 @@ double cont_train_ids_chunked(AutoregressiveNet *net, Vocabulary *v,
             return -1.0;
     }
     return loss;
+}
+
+double cont_avaliar_texto(AutoregressiveNet *net, Vocabulary *v,
+                          const char *text)
+{
+    int *ids = NULL;
+    float *probs = NULL;
+    size_t n_ids = 0, i, vs;
+    double soma = 0.0;
+    int contados = 0;
+    if (!net || !v || !text || !*text)
+        return -1.0;
+    ids = cont_encode_text(net, v, text, &n_ids);
+    if (!ids || n_ids < 2) {
+        free(ids);
+        return -1.0;
+    }
+    if (net->attn) {
+        /* Atenção: perda em janelas, sem prever posição a posição
+         * com forward completo (seria O(n·contexto)). */
+        double perda = atn_perda(net->attn, ids, n_ids);
+        free(ids);
+        return perda;
+    }
+    vs = vocab_size(v);
+    probs = (float *)malloc((vs > 0 ? vs : 1) * sizeof(float));
+    if (!probs) {
+        free(ids);
+        return -1.0;
+    }
+    for (i = 1; i < n_ids; i++) {
+        size_t ini = i > (size_t)net->context
+                         ? i - (size_t)net->context : 0;
+        double p;
+        if (ar_predict(net, v, ids + ini, i - ini, probs) != 0)
+            continue;
+        p = (double)probs[ids[i]];
+        if (p < 1e-12)
+            p = 1e-12;
+        soma += -log(p);
+        contados++;
+    }
+    free(probs);
+    free(ids);
+    return contados > 0 ? soma / contados : -1.0;
 }
 
 int cont_save_atomic(AutoregressiveNet *net, Vocabulary *v,

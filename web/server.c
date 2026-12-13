@@ -26,6 +26,7 @@
 #include "network/autoregressive.h"
 #include "training/autonomo.h"
 #include "core/nucleo_memoria.h"
+#include "core/cerebro_geracao.h"
 #include "identity/identity.h"
 #include "identity/autobiografia.h"
 
@@ -897,8 +898,10 @@ struct SrvHost {
     Brain brain;
     Life vida;
     Nucleo5 n5;
+    CerebroGen cg;
     int tem_brain;
     int tem_n5;
+    int tem_cerebro;
     Vm vm;
     VmTransporte transporte;
     int vm_ativa;
@@ -1109,6 +1112,11 @@ static void atender_cliente(SrvHost *host, int fd)
                            "data/conversas.txt",
                            host->has_net ? host->model_path : NULL,
                            msg, sim.answer);
+                /* Treino autônomo mudou a tabela: reimporta para
+                 * o cérebro gerar com os pesos novos. */
+                if (host->tem_cerebro)
+                    cg_importar(&host->cg, &host->n5, &host->net,
+                                &host->v, 0.0, 1);
                 host_salvar_vm(host);
             }
         }
@@ -1182,14 +1190,16 @@ SrvHost *srv_host_criar(const SrvHostOpcoes *opcoes)
         if (ok) {
             host->has_net = 1;
             if (!host->silencioso)
-                printf("modelo de conversa: '%s' (vocabulário: %d palavra(s)).\n",
-                       model_path, (int)vocab_size(&host->v));
+                printf("modelo de conversa: '%s' (vocabulário: %d %s).\n",
+                       model_path, (int)vocab_size(&host->v),
+                       host->net.char_mode ? "caractere(s) (fixo)"
+                                           : "palavra(s)");
         } else if (!host->silencioso) {
             printf("aviso: nao consegui carregar o modelo '%s' — respostas só com fatos.\n",
                    model_path);
         }
     } else if (!host->silencioso) {
-        printf("sem modelo de conversa — respostas só com fatos (treine um: abr treinar data/conversa-treino.txt 500 conversa.bin).\n");
+        printf("sem modelo de conversa — respostas só com fatos (treine um: abr treinar data/dataset-v1-treino.txt 250 conversa.bin --char --mlp=16).\n");
     }
     /* Treino autônomo (v0.9.3): ao iniciar, varre data/novos/ por
      * .txt novos e treina cada um (os processados vão para
@@ -1289,6 +1299,23 @@ SrvHost *srv_host_criar(const SrvHostOpcoes *opcoes)
             if (host->nucleo_path)
                 cog_usar_nucleo5(&host->eng, &host->n5);
         }
+    }
+
+    /* Geração pelos neurônios é o padrão: modelo de caracteres
+     * é importado para o núcleo e o chat web gera por ativação,
+     * igual ao conversar (requisito do Sergio). */
+    host->tem_cerebro = 0;
+    if (host->has_net && host->net.attn) {
+        if (!host->silencioso)
+            printf("atenção causal: modelo com %d cabeça(s), %d camada(s) — a geração do chat nasce dos neurônios com ordem (sem importar para o núcleo INT8).\n",
+                   host->net.attn->cabecas, host->net.attn->camadas);
+    } else if (host->has_net && host->net.char_mode && host->tem_n5 &&
+        cg_importar(&host->cg, &host->n5, &host->net, &host->v, 0.0,
+                    1) == 0) {
+        cog_usar_cerebro(&host->eng, &host->cg);
+        host->tem_cerebro = 1;
+        if (!host->silencioso)
+            printf("cérebro: modelo de caracteres importado para o núcleo — a geração do chat nasce da ativação.\n");
     }
 
     /* VM sobre o mesmo cérebro: núcleo compacto + sistemas

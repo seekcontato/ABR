@@ -47,8 +47,8 @@
 #include "core/reconstrucao.h"
 #include "language/generation.h"
 
-#define CHAT_MAX_TOKENS 40      /* maior resposta gerada, em tokens */
-#define CHAT_MAX_STEPS 64       /* maior geração verbosa, em passos */
+#define CHAT_MAX_TOKENS 200     /* maior resposta gerada, em tokens (caracteres: a resposta média do dataset tem ~73; 40 cortava no meio) */
+#define CHAT_MAX_STEPS 224      /* maior geração verbosa, em passos */
 #define CHAT_ANSWER_MAX 2048    /* maior resposta final, em bytes */
 #define CHAT_FALLBACK "não sei responder isso, Senhor."
 
@@ -99,6 +99,8 @@ typedef struct {
      * são o diagnóstico da geração (passos de núcleo, disparos,
      * potenciais lidos) e aparecem no raciocínio. */
     int usou_cerebro;           /* 1 = gerou no cérebro */
+    int usou_atencao;           /* 1 = gerou com atenção causal
+                                 * (neurônios com ordem, v6) */
     uint64_t n_passos_cerebro;  /* passos de núcleo na geração */
     uint64_t n_disparos_cerebro; /* disparos durante a geração */
     int cerebro_maior_v;        /* maior potencial lido */

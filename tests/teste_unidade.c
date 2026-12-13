@@ -30,6 +30,7 @@
 #include "language/generation.h"
 #include "language/giria.h"
 #include "network/autoregressive.h"
+#include "network/atencao.h"
 #include "training/continuous.h"
 #include "training/autonomo.h"
 #include "knowledge/concept.h"
@@ -78,6 +79,7 @@ static const char *tmp_teste_arquivos[] = {
     "abr_lixo.bin",
     "abr_teste_ckpt.bin",
     "abr_teste_v1.bin",
+    "abr_teste_atencao.bin",
     "abr_teste_v1_resave.bin",
     "abr_teste_conceitos.txt",
     "abr_teste_hipocampo.bin",
@@ -1147,33 +1149,38 @@ static void teste_modo_caracteres(void)
     char out[512];
     int n, i;
 
-    /* O alfabeto tem 62 caracteres, nesta ordem. */
-    CHECA(conta_chars_utf8(TOKENIZER_CHAR_ALPHABET) == 62);
-    CHECA(TOKENIZER_CHAR_N == 62);
-    CHECA(TOKENIZER_CHAR_VOCAB == 64);
+    /* O alfabeto tem 127 caracteres: os 62 originais nos ids de
+     * sempre + acentos, símbolos e emojis no fim (2026-12-13). */
+    CHECA(conta_chars_utf8(TOKENIZER_CHAR_ALPHABET) == 127);
+    CHECA(TOKENIZER_CHAR_N == 127);
+    CHECA(TOKENIZER_CHAR_VOCAB == 129);
     CHECA(tokenizer_char_index(" ") == 0);
     CHECA(tokenizer_char_index("\n") == 1);
     CHECA(tokenizer_char_index(".") == 2);
     CHECA(tokenizer_char_index("k") == 33);
     CHECA(tokenizer_char_index("ç") == 61);
-    CHECA(tokenizer_char_index("%") == -1);
-    CHECA(tokenizer_char_index("@") == -1);
+    CHECA(tokenizer_char_index("%") == 72);
+    CHECA(tokenizer_char_index("@") == 82);
+    CHECA(tokenizer_char_index("😀") == 107);
+    CHECA(tokenizer_char_index("🧠") == 126);
     CHECA(tokenizer_char_index("") == -1);
     CHECA(tokenizer_char_at(0) && strcmp(tokenizer_char_at(0), " ") == 0);
     CHECA(tokenizer_char_at(61) && strcmp(tokenizer_char_at(61), "ç") == 0);
-    CHECA(tokenizer_char_at(62) == NULL);
+    CHECA(tokenizer_char_at(126) &&
+          strcmp(tokenizer_char_at(126), "🧠") == 0);
+    CHECA(tokenizer_char_at(127) == NULL);
     CHECA(tokenizer_char_at(-1) == NULL);
 
-    /* Codificar o alfabeto inteiro dá os 62 ids em ordem (2..63). */
+    /* Codificar o alfabeto inteiro dá os 127 ids em ordem (2..128). */
     n = tokenizer_encode_char(TOKENIZER_CHAR_ALPHABET, ids, 256);
-    CHECA(n == 62);
-    for (i = 0; i < 62; i++)
+    CHECA(n == 127);
+    for (i = 0; i < 127; i++)
         CHECA(ids[i] == 2 + i);
 
-    /* Vocabulário fixo: 64 tokens, travado, idempotente. */
+    /* Vocabulário fixo: 129 tokens, travado, idempotente. */
     vocab_init(&v, 0);
     CHECA(tokenizer_vocab_init_char(&v) == 0);
-    CHECA(vocab_size(&v) == 64);
+    CHECA(vocab_size(&v) == 129);
     CHECA(vocab_is_fixed(&v) == 1);
     CHECA(strcmp(vocab_word(&v, 0), "<bos>") == 0);
     CHECA(strcmp(vocab_word(&v, 1), "<fim>") == 0);
@@ -1182,9 +1189,9 @@ static void teste_modo_caracteres(void)
     CHECA(vocab_id(&v, "k") == 35);  /* 2 + 33 */
     CHECA(vocab_add(&v, "nova") == -1);  /* fixo: recusa palavra nova */
     CHECA(vocab_add(&v, "k") == 35);     /* mas devolve a que existe */
-    CHECA(vocab_size(&v) == 64);
+    CHECA(vocab_size(&v) == 129);
     CHECA(tokenizer_vocab_init_char(&v) == 0);  /* idempotente */
-    CHECA(vocab_size(&v) == 64);
+    CHECA(vocab_size(&v) == 129);
 
     /* Round-trip: codifica e decodifica volta igual. */
     n = tokenizer_encode_char("oi, senhor!", ids, 256);
@@ -1197,10 +1204,14 @@ static void teste_modo_caracteres(void)
     CHECA(tokenizer_decode_char(&v, ids, (size_t)n, out, sizeof(out)) == 0);
     CHECA(strcmp(out, "olá, senhor! ç") == 0);
 
-    /* Caractere fora do alfabeto é descartado. */
-    n = tokenizer_encode_char("100% @casa", ids, 256);
+    /* Símbolos e emoji são tokens próprios (1 codepoint = 1 id). */
+    n = tokenizer_encode_char("100% @casa 😀🧠", ids, 256);
     CHECA(tokenizer_decode_char(&v, ids, (size_t)n, out, sizeof(out)) == 0);
-    CHECA(strcmp(out, "100 casa") == 0);
+    CHECA(strcmp(out, "100% @casa 😀🧠") == 0);
+
+    /* Caractere fora do alfabeto é descartado sem quebrar o resto. */
+    n = tokenizer_encode_char("a\x01" "b", ids, 256);
+    CHECA(n == 2);
 
     /* "\n" e espaço são tokens. */
     n = tokenizer_encode_char("a\nb c", ids, 256);
@@ -1210,11 +1221,11 @@ static void teste_modo_caracteres(void)
 
     /* Texto vazio e só com lixo fora do alfabeto: 0 tokens. */
     CHECA(tokenizer_encode_char("", ids, 256) == 0);
-    CHECA(tokenizer_encode_char("%@/", ids, 256) == 0);
+    CHECA(tokenizer_encode_char("\x01\x02", ids, 256) == 0);
     CHECA(tokenizer_encode_char(NULL, ids, 256) == -1);
     CHECA(tokenizer_decode_char(&v, ids, 0, out, sizeof(out)) == 0);
     {
-        int ruins[2] = {64, 2};
+        int ruins[2] = {129, 2};
         CHECA(tokenizer_decode_char(&v, ruins, 2, out, sizeof(out)) == -1);
     }
     vocab_free(&v);
@@ -1273,7 +1284,7 @@ static void teste_modo_caracteres(void)
         Vocabulary v2;
         const char *tmp = "abr_teste_char.bin";
         double perda1, perda2;
-        float probs[64];
+        float probs[129];
         int prompt[2], gerados, g;
         ar_init(&net, AR_CHAR_CONTEXT, AR_CHAR_DIM, 0);
         net.char_mode = 1;
@@ -1288,7 +1299,7 @@ static void teste_modo_caracteres(void)
                                "abcabcabcabcabcabcabcabcabcabc", 50);
         CHECA(perda2 > 0.0);
         CHECA(perda2 < perda1);  /* treino baixa a perda */
-        CHECA(vocab_size(&v2) == 64);  /* não cresce */
+        CHECA(vocab_size(&v2) == 129);  /* não cresce */
         CHECA(vocab_is_fixed(&v2) == 1);
         CHECA(ar_save(&net, &v2, tmp) == 0);
         ar_init(&net2, 0, 0, 0);
@@ -1299,7 +1310,7 @@ static void teste_modo_caracteres(void)
             CHECA(net2.char_mode == 1);
             CHECA(net2.context == AR_CHAR_CONTEXT);
             CHECA(net2.dim == AR_CHAR_DIM);
-            CHECA(vocab_size(&v3) == 64);
+            CHECA(vocab_size(&v3) == 129);
             CHECA(vocab_is_fixed(&v3) == 1);
             CHECA(vocab_add(&v3, "nova") == -1);
             CHECA(strcmp(vocab_word(&v3, 35), "k") == 0);
@@ -1308,10 +1319,10 @@ static void teste_modo_caracteres(void)
             prompt[1] = vocab_id(&v2, "b");
             CHECA(ar_predict(&net, &v2, prompt, 2, probs) == 0);
             {
-                float probs2[64];
+                float probs2[129];
                 int iguais = 1;
                 CHECA(ar_predict(&net2, &v3, prompt, 2, probs2) == 0);
-                for (i = 0; i < 64; i++)
+                for (i = 0; i < 129; i++)
                     if (fabsf(probs[i] - probs2[i]) > 1e-5f)
                         iguais = 0;
                 CHECA(iguais);
@@ -1320,12 +1331,102 @@ static void teste_modo_caracteres(void)
             gerados = ar_generate(&net2, &v3, prompt, 2, 10, ids);
             CHECA(gerados >= 0);
             for (g = 0; g < gerados; g++)
-                CHECA(ids[g] >= 0 && ids[g] < 64);
+                CHECA(ids[g] >= 0 && ids[g] < 129);
             vocab_free(&v3);
         }
         ar_free(&net);
         ar_free(&net2);
         vocab_free(&v2);
+    }
+
+    /* Migração: checkpoint antigo do alfabeto de 62 (vocabulário
+     * 64, formato v3 escrito à mão) carrega expandido para 129,
+     * ids antigos intactos e emoji endereçável. */
+    {
+        const char *tmp = "abr_teste_char_antigo.bin";
+        FILE *f = fopen(tmp, "wb");
+        AutoregressiveNet net, net2;
+        Vocabulary v, v2;
+        uint32_t u32;
+        uint64_t u64 = 0;
+        float f32 = 0.1f, zero = 0.0f;
+        int i, d;
+        CHECA(f != NULL);
+        if (f) {
+            fwrite("ABRW", 1, 4, f);
+            u32 = 3; fwrite(&u32, 4, 1, f);              /* versão */
+            u32 = AR_CHAR_CONTEXT; fwrite(&u32, 4, 1, f);
+            u32 = AR_CHAR_DIM; fwrite(&u32, 4, 1, f);
+            u32 = 64; fwrite(&u32, 4, 1, f);             /* vocabulário */
+            fwrite(&u64, 8, 1, f);
+            fwrite(&u64, 8, 1, f);
+            fwrite(&f32, 4, 1, f);                       /* lr */
+            u32 = 1; fwrite(&u32, 4, 1, f);              /* modo char */
+            for (i = 0; i < 64; i++) {
+                const char *w = i == 0 ? "<bos>"
+                                : i == 1 ? "<fim>"
+                                         : tokenizer_char_at(i - 2);
+                u32 = (uint32_t)strlen(w);
+                fwrite(&u32, 4, 1, f);
+                fwrite(w, 1, u32, f);
+            }
+            for (i = 0; i < 64 * AR_CHAR_DIM * 2 + 64; i++)
+                fwrite(&zero, 4, 1, f);                  /* emb+w+bias */
+            u32 = 0; fwrite(&u32, 4, 1, f);              /* hashes */
+            fclose(f);
+        }
+        ar_init(&net, 0, 0, 0);
+        vocab_init(&v, 0);
+        CHECA(ar_load(&net, &v, tmp) == 0);
+        CHECA(net.char_mode == 1);
+        CHECA(vocab_size(&v) == 129);
+        CHECA(vocab_is_fixed(&v) == 1);
+        CHECA(strcmp(vocab_word(&v, 35), "k") == 0);
+        CHECA(strcmp(vocab_word(&v, 63), "ç") == 0);
+        CHECA(strcmp(vocab_word(&v, 128), "🧠") == 0);
+        /* Salvar depois da migração grava já no tamanho novo. */
+        CHECA(ar_save(&net, &v, tmp) == 0);
+        ar_init(&net2, 0, 0, 0);
+        vocab_init(&v2, 0);
+        CHECA(ar_load(&net2, &v2, tmp) == 0);
+        CHECA(vocab_size(&v2) == 129);
+        (void)d;
+        ar_free(&net);
+        ar_free(&net2);
+        vocab_free(&v);
+        vocab_free(&v2);
+    }
+
+    /* Emoji gerado pelos neurônios: ensina "oi 😀" repetido,
+     * importa para o núcleo e a geração do cérebro contém o
+     * token do emoji (1 codepoint = 1 token). */
+    {
+        AutoregressiveNet net;
+        Vocabulary v;
+        Nucleo5 n5;
+        CerebroGen cg;
+        int prompt[8], out[24], n, gerados, i, tem_emoji = 0;
+        ar_init(&net, AR_CHAR_CONTEXT, AR_CHAR_DIM, 0);
+        net.char_mode = 1;
+        vocab_init(&v, 0);
+        CHECA(ar_train_text(&net, &v,
+                            "oi 😀\noi 😀\noi 😀\noi 😀\noi 😀\noi 😀\n"
+                            "oi 😀\noi 😀\noi 😀\noi 😀\noi 😀\noi 😀\n",
+                            200) > 0.0);
+        n5_init(&n5);
+        CHECA(n5_semear(&n5, 2000) == 0);
+        CHECA(cg_importar(&cg, &n5, &net, &v, 0.0, 1) == 0);
+        n = tokenizer_encode_char("oi ", prompt, 8);
+        gerados = cg_gerar(&cg, prompt, (size_t)n, 20, out, NULL, 0,
+                           NULL);
+        CHECA(gerados > 0);
+        for (i = 0; i < gerados; i++)
+            if (out[i] == 2 + tokenizer_char_index("😀"))
+                tem_emoji = 1;
+        CHECA(tem_emoji == 1);
+        ar_free(&net);
+        vocab_free(&v);
+        n5_free(&n5);
     }
 }
 
@@ -1714,6 +1815,10 @@ static void teste_conhecimento(void)
     CHECA(n == 1);
     CHECA(hits[0] == kb_find(&kb, "Terra"));
     n = kb_search(&kb, "xyz", hits, 16);
+    CHECA(n == 0);
+    /* Fronteira de palavra: "terr" não casa dentro de "Terra"
+     * (contains vazava conceito por pedaço de palavra). */
+    n = kb_search(&kb, "terr", hits, 16);
     CHECA(n == 0);
 
     /* Persistência: salvar, carregar e salvar de novo dá o mesmo
@@ -2749,6 +2854,13 @@ static void teste_conversa(void)
     CHECA(strstr(r.answer, "abacaxi") != NULL);
     CHECA(strstr(r.answer, "Não sei") != NULL);
 
+    /* Pergunta de definição com alvo conhecido do modelo (o
+     * dataset ensinou): gera com a rede em vez do "não sei" —
+     * "tchau" está no vocabulário, mas não é conceito da base. */
+    CHECA(chat_reply(&eng, "o que é tchau?", &r) == 0);
+    CHECA(r.nao_sei == 0);
+    CHECA(r.answer[0] != '\0');
+
     /* Palavra nova sozinha: nenhuma palavra conhecida — "não sei". */
     CHECA(chat_reply(&eng, "abacaxi", &r) == 0);
     CHECA(r.nao_sei == 1);
@@ -2936,42 +3048,44 @@ static void teste_conversa(void)
         mem_free(&mem3);
     }
 
-    /* Corpus de conversa: existe, tem centenas de linhas e os dois
-     * turnos do diálogo. */
+    /* Dataset do Sergio: existe, tem milhares de linhas e os
+     * marcadores de pergunta e resposta. */
     {
-        FILE *f = fopen("data/conversa.txt", "rb");
+        FILE *f = fopen("data/dataset-v1.txt", "rb");
         if (f) {
-            int linhas = 0, tem_senhor = 0, tem_abr = 0;
+            int linhas = 0, tem_prompt = 0, tem_minigpt = 0;
             char buf[1024];
             while (fgets(buf, sizeof(buf), f)) {
                 linhas++;
-                if (strstr(buf, "Senhor:"))
-                    tem_senhor = 1;
-                if (strstr(buf, "ABR:"))
-                    tem_abr = 1;
+                if (strstr(buf, "<|PROMPT|>"))
+                    tem_prompt = 1;
+                if (strstr(buf, "MINIGPT|>"))
+                    tem_minigpt = 1;
             }
             fclose(f);
-            CHECA(linhas >= 300);
-            CHECA(tem_senhor == 1);
-            CHECA(tem_abr == 1);
+            CHECA(linhas >= 10000);
+            CHECA(tem_prompt == 1);
+            CHECA(tem_minigpt == 1);
         }
     }
 
-    /* Treino da conversa: derivado do diálogo, sem os marcadores
-     * de turno ("Senhor:" / "ABR:") — a resposta começa direto
-     * depois da pergunta. */
+    /* Treino convertido do dataset: pergunta e resposta em linhas
+     * alternadas, sem marcadores — a resposta começa direto depois
+     * da pergunta (tools/converter_dataset.py). */
     {
-        FILE *f = fopen("data/conversa-treino.txt", "rb");
+        FILE *f = fopen("data/dataset-v1-treino.txt", "rb");
         if (f) {
             int linhas = 0, tem_marcador = 0;
             char buf[1024];
             while (fgets(buf, sizeof(buf), f)) {
                 linhas++;
-                if (strstr(buf, "Senhor:") || strstr(buf, "ABR:"))
+                if (strstr(buf, "PROMPT|>") || strstr(buf, "THINK|>") ||
+                    strstr(buf, "MINIGPT|>"))
                     tem_marcador = 1;
             }
             fclose(f);
-            CHECA(linhas >= 300);
+            CHECA(linhas >= 5000);
+            CHECA(linhas % 2 == 0);
             CHECA(tem_marcador == 0);
         }
     }
@@ -3134,6 +3248,9 @@ static void teste_reconstrucao(void)
         CHECA(chat_ensinar(&eng, "abacaxi", "") == -1);
         CHECA(chat_ensinar(&eng, "", "alguma coisa") == -1);
         CHECA(chat_ensinar(NULL, "abacaxi", "fruta") == -1);
+        /* Alvo só de enchimento não vira conceito. */
+        CHECA(chat_ensinar(&eng, "seu", "abr") == -1);
+        CHECA(kb_find(&kb, "seu") == NULL);
 
         brain_free(&nucleo);
         ar_free(&net);
@@ -3708,12 +3825,12 @@ static void teste_peso_posicional(void)
         /* Previsões idênticas depois da carga. */
         {
             int ids[3];
-            float pr1[64], pr2[64];
+            float pr1[129], pr2[129];
             int n = tokenizer_encode_char("ab", ids, 3);
             CHECA(n == 2);
             CHECA(ar_predict(&net, &v, ids, (size_t)n, pr1) == 0);
             CHECA(ar_predict(&net2, &v2, ids, (size_t)n, pr2) == 0);
-            for (p = 0; p < 64; p++)
+            for (p = 0; p < 129; p++)
                 CHECA(fabsf(pr1[p] - pr2[p]) < 1e-5f);
         }
         ar_free(&net);
@@ -3838,7 +3955,7 @@ static void teste_cerebro_geracao(void)
                           &net, c, j,
                           CG_ESCALA_PADRAO * ar_pos_peso(&net, 0)));
         CHECA(cg_ler_peso(&cg, -1, 0) == -1000);
-        CHECA(cg_ler_peso(&cg, 0, 64) == -1000);
+        CHECA(cg_ler_peso(&cg, 0, 129) == -1000);
         /* Viés: o neurônio de viés 0 cobre as saídas 0..31, com o
          * bias da tabela (e traço zerado). */
         {
@@ -3928,10 +4045,10 @@ static void teste_cerebro_geracao(void)
             CHECA(passo.v_escolhido == 4);
             CHECA(passo.token_escolhido == 27);
             CHECA(cg.passos == 2);
-            /* Cada posição da janela (2 neurônios) + o viés
-             * disparou uma vez: 2*16 + 2 = 34. */
+            /* Cada posição da janela (5 fatias) + o viés disparou
+             * uma vez: 5*16 + 5 = 85. */
             CHECA(cg.disparos == cg.disparos_esperados);
-            CHECA(cg.disparos_esperados == 34);
+            CHECA(cg.disparos_esperados == 85);
             CHECA(cg.n_saturados == 0);
             /* Repetição pesa de verdade: com "aa" na janela, o
              * 'a' aparece em DUAS posições (neurônios diferentes)
@@ -3944,7 +4061,7 @@ static void teste_cerebro_geracao(void)
                 int esc2 = cg_pontuar(&cg, ctx2, 2, &passo2);
                 CHECA(esc2 == 27);
                 CHECA(passo2.v_escolhido == 8);
-                CHECA(cg.disparos == 34);
+                CHECA(cg.disparos == 85);
             }
         }
         CHECA(cg_importar(&cg, &n5, &net, &v, 0.0, 1) == 0);
@@ -3988,7 +4105,7 @@ static void teste_cerebro_geracao(void)
             CHECA(cg_importar(&cg, &n5, &net, &v, 0.0, modo) == 0);
             for (t = 0; t < 6; t++) {
                 int ids[8];
-                float probs[64];
+                float probs[129];
                 int top3[3], j, p, escolhido, dentro = 0;
                 CGPasso passo;
                 int n = tokenizer_encode_char(ctxs[t], ids, 8);
@@ -3996,7 +4113,7 @@ static void teste_cerebro_geracao(void)
                 CHECA(ar_predict(&net, &v, ids, (size_t)n, probs) == 0);
                 for (p = 0; p < 3; p++)
                     top3[p] = -1;
-                for (j = 1; j < 64; j++) {
+                for (j = 1; j < 129; j++) {
                     int q;
                     for (q = 0; q < 3; q++) {
                         if (top3[q] < 0 ||
@@ -4135,34 +4252,34 @@ static void teste_cerebro_geracao(void)
     }
     /* --- Softmax sobre os potenciais (frente 2) --- */
     {
-        int vv[63];
-        float pp[63];
+        int vv[128];
+        float pp[128];
         int j;
         double soma;
-        /* Todos iguais: uniforme 1/63. */
-        for (j = 0; j < 63; j++)
+        /* Todos iguais: uniforme 1/128. */
+        for (j = 0; j < 128; j++)
             vv[j] = 0;
         CHECA(cg_softmax_potenciais(vv, 4.0, pp) == 0);
         soma = 0.0;
-        for (j = 0; j < 63; j++) {
-            CHECA(fabsf(pp[j] - 1.0f / 63.0f) < 1e-6f);
+        for (j = 0; j < 128; j++) {
+            CHECA(fabsf(pp[j] - 1.0f / 128.0f) < 1e-6f);
             soma += (double)pp[j];
         }
         CHECA(fabs(soma - 1.0) < 1e-6);
-        /* Um claro: p0 ~ e^10/(e^10+62) a T=4. */
-        for (j = 0; j < 63; j++)
+        /* Um claro: p0 ~ e^10/(e^10+127) a T=4. */
+        for (j = 0; j < 128; j++)
             vv[j] = 0;
         vv[0] = 40;
         CHECA(cg_softmax_potenciais(vv, 4.0, pp) == 0);
         CHECA(pp[0] > 0.99f && pp[0] < 1.0f);
         CHECA(pp[1] < 0.001f);
         soma = 0.0;
-        for (j = 0; j < 63; j++)
+        for (j = 0; j < 128; j++)
             soma += (double)pp[j];
         CHECA(fabs(soma - 1.0) < 1e-6);
         /* Temperatura: maior T achata (top cai), menor T afia. */
         {
-            float p4[63], p16[63], p1[63];
+            float p4[128], p16[128], p1[128];
             CHECA(cg_softmax_potenciais(vv, 4.0, p4) == 0);
             CHECA(cg_softmax_potenciais(vv, 16.0, p16) == 0);
             CHECA(cg_softmax_potenciais(vv, 1.0, p1) == 0);
@@ -4232,7 +4349,7 @@ static void teste_mlp(void)
     {
         AutoregressiveNet net;
         Vocabulary v;
-        float p0[64], p1[64];
+        float p0[129], p1[129];
         int ids[8], n, j, a0 = 1, a1 = 1;
         ar_init(&net, AR_CHAR_CONTEXT, AR_CHAR_DIM, 0);
         net.char_mode = 1;
@@ -4330,7 +4447,7 @@ static void teste_mlp(void)
     {
         AutoregressiveNet net, net2;
         Vocabulary v, v2;
-        float p0[64], p1[64];
+        float p0[129], p1[129];
         int ids[8], n, j;
         unsigned char cab[8];
         FILE *f;
@@ -4378,14 +4495,17 @@ static void teste_mlp(void)
     }
 
     /* --- Layout do cérebro MLP --- */
-    CHECA(cg_mlp_fatias(64) == 48);
-    CHECA(cg_mlp_fatias(32) == 24);
+    CHECA(cg_mlp_fatias(64) == 120);
+    CHECA(cg_mlp_fatias(32) == 60);
+    CHECA(cg_mlp_fatias(16) == 30);
     CHECA(cg_mlp_fatias(0) == -1);
-    CHECA(cg_n_modelo_neuronios_mlp(16, 64) == 50952);
-    CHECA(cg_n_modelo_neuronios_mlp(16, 32) ==
-          24 * 64 * 16 + 32 * CG_MLP_G * 2 + 24 * CG_MLP_R_VIES +
+    CHECA(cg_n_modelo_neuronios_mlp(16, 16) ==
+          30 * TOKENIZER_CHAR_VOCAB * 16 +
+              16 * CG_MLP_G * CG_FATIAS_SAIDA + 30 * CG_MLP_R_VIES +
               CG_BIAS_NEURONIOS * CG_MLP_R_VIES_SAIDA +
               CG_OUT_NEURONIOS);
+    /* H=64 não cabe mais no bloco de 65.536 com 129 saídas. */
+    CHECA(cg_n_modelo_neuronios_mlp(16, 64) > 65536);
 
     /* --- Cérebro MLP sintético: 'a' -> 'c' nos dois modos --- */
     {
@@ -4400,15 +4520,15 @@ static void teste_mlp(void)
         vocab_init(&v, 0);
         CHECA(tokenizer_vocab_init_char(&v) == 0);
         CHECA(ar_train_text(&net, &v, "ab", 1) > 0.0);
-        memset(net.w, 0, (size_t)64 * (size_t)net.dim * sizeof(float));
-        memset(net.emb, 0, (size_t)64 * (size_t)net.dim * sizeof(float));
-        memset(net.bias, 0, (size_t)64 * sizeof(float));
+        memset(net.w, 0, (size_t)net.vocab_cap * (size_t)net.dim * sizeof(float));
+        memset(net.emb, 0, (size_t)net.vocab_cap * (size_t)net.dim * sizeof(float));
+        memset(net.bias, 0, (size_t)net.vocab_cap * sizeof(float));
         {
             int p;
             for (p = 0; p < net.context; p++)
                 net.pos_w[p] = (float)(p + 1) / 136.0f;
         }
-        CHECA(ar_mlp_ativar(&net, net.dim) == 0);  /* V=0,5I, U=0 */
+        CHECA(ar_mlp_ativar(&net, 16) == 0);  /* V=0,5I, U=0 */
         net.emb[25 * net.dim + 0] = 2.0f;          /* 'a' */
         net.mlp_v[0 * net.dim + 0] = 4.0f;         /* z0 forte */
         net.mlp_u[27 * net.mlp_h + 0] = 3.0f;      /* 'c' lê a unid. 0 */
@@ -4417,11 +4537,11 @@ static void teste_mlp(void)
         n = tokenizer_encode_char("a", prompt, 4);
         for (modo = 0; modo < 2; modo++) {
             CHECA(cg_importar(&cg, &n5, &net, &v, 0.0, modo) == 0);
-            CHECA(cg.mlp_h == net.dim);
+            CHECA(cg.mlp_h == 16);
             CHECA(cg_pontuar(&cg, prompt, (size_t)n, &passo) == 27);
             CHECA(cg.disparos_esperados ==
-                  (uint64_t)(cg_mlp_fatias(net.dim) * net.context +
-                             cg_mlp_fatias(net.dim) * CG_MLP_R_VIES +
+                  (uint64_t)(cg_mlp_fatias(16) * net.context +
+                             cg_mlp_fatias(16) * CG_MLP_R_VIES +
                              CG_BIAS_NEURONIOS * CG_MLP_R_VIES_SAIDA));
             CHECA(cg.disparos >= cg.disparos_esperados);
             /* ida e volta dos pesos MLP; o leitor linear recusa */
@@ -4429,7 +4549,7 @@ static void teste_mlp(void)
             CHECA(cg_ler_peso_mlp_ctx(&cg, 25, 0) != -1000);
             CHECA(cg_ler_peso_mlp_saida(&cg, 0, CG_MLP_G - 1, 27) !=
                   -1000);
-            CHECA(cg_ler_peso_mlp_ctx(&cg, 25, net.dim) == -1000);
+            CHECA(cg_ler_peso_mlp_ctx(&cg, 25, 16) == -1000);
         }
         ar_free(&net);
         vocab_free(&v);
@@ -4449,7 +4569,7 @@ static void teste_mlp(void)
         vocab_init(&v, 0);
         CHECA(ar_train_text(&net, &v,
                             "abcabcabcabcabcabcabcabcabcabc", 50) > 0.0);
-        CHECA(ar_mlp_ativar(&net, net.dim) == 0);
+        CHECA(ar_mlp_ativar(&net, 16) == 0);
         CHECA(ar_train_text(&net, &v,
                             "abcabcabcabcabcabcabcabcabcabc", 20) > 0.0);
         n5_init(&n5);
@@ -4519,7 +4639,7 @@ static void teste_mlp(void)
         vocab_init(&v, 0);
         CHECA(ar_train_text(&net, &v,
                             "abcabcabcabcabcabcabcabcabcabc", 50) > 0.0);
-        CHECA(ar_mlp_ativar(&net, net.dim) == 0);
+        CHECA(ar_mlp_ativar(&net, 16) == 0);
         CHECA(ar_train_text(&net, &v,
                             "abcabcabcabcabcabcabcabcabcabc", 20) > 0.0);
         brain_init(&b);
@@ -4549,8 +4669,8 @@ static void teste_mlp(void)
         cg2.modo_temporal = 1;
         cg2.escala = CG_MLP_ESCALA_PADRAO;
         cg2.contexto = AR_CHAR_CONTEXT;
-        cg2.mlp_h = net.dim;
-        cg2.mlp_fatias = cg_mlp_fatias(net.dim);
+        cg2.mlp_h = 16;
+        cg2.mlp_fatias = cg_mlp_fatias(16);
         cg2.temp_softmax = CG_MLP_ESCALA_PADRAO;
         cg2.temp_amostragem = 1.0;
         n2 = cg_gerar(&cg2, prompt, (size_t)n, 20, out2, NULL, 0, NULL);
@@ -4932,7 +5052,7 @@ static void teste_mental(void)
             CHECA(r2.nao_sei == 0);
             CHECA(sim2.rejeitou_tudo == 1);
             CHECA(sim2.state == MENT_CONFUSO);
-            CHECA(strcmp(sim2.answer, CHAT_FALLBACK) == 0);
+            CHECA(strcmp(sim2.answer, "Não entendi, Senhor. Pode reformular?") == 0);
             CHECA(strstr(sim2.motivo, "contradiz") != NULL);
             ar_free(&net2);
             vocab_free(&v2);
@@ -5156,7 +5276,7 @@ static void teste_autonomo(void)
     CHECA(!auto_eh_recusa("eu leio arquivos de texto para aprender."));
     CHECA(!auto_eh_recusa("não ser assim é difícil."));
 
-    /* Log de conversa: formato de data/conversa.txt, uma linha
+    /* Log de conversa: formato de diálogo, uma linha
      * por fala, com os marcadores. */
     remove(log);
     CHECA(auto_log_troca(log, "oi", "oi, senhor.") == 0);
@@ -5190,7 +5310,7 @@ static void teste_autonomo(void)
     }
 
     /* Texto de treino da troca: fala + resposta, sem marcadores,
-     * no formato de data/conversa-treino.txt (ponto final). */
+     * no formato de data/dataset-v1-treino.txt (ponto final). */
     {
         char texto[AUTO_TEXTO_TROCA_MAX];
         CHECA(auto_texto_troca("eai como vai", "vou bem, senhor.",
@@ -5607,6 +5727,26 @@ static void teste_cerebro_humano(void)
         CHECA(ch_carregar(&ch2, "abr_nao_existe.bin") == 1);
     }
     remove("abr_teste_hipocampo.bin");
+
+    /* Sono consolida de verdade: replay treina e a perda do
+     * episódio cai (antes > depois, medido). */
+    {
+        AutoregressiveNet net;
+        Vocabulary v;
+        ChSonoResultado sono;
+        ch_init(&ch);
+        ch_hip_registrar(&ch, NULL, "oi", "oi, senhor.", 0.9);
+        ar_init(&net, AR_CHAR_CONTEXT, AR_CHAR_DIM, 0);
+        net.char_mode = 1;
+        vocab_init(&v, 0);
+        CHECA(ch_dormir(&ch, &net, &v, NULL, NULL, 16, &sono) == 0);
+        CHECA(sono.episodios_replay == 1);
+        CHECA(sono.perda_antes > 0.0);
+        CHECA(sono.perda_media >= 0.0);
+        CHECA(sono.perda_media < sono.perda_antes);
+        ar_free(&net);
+        vocab_free(&v);
+    }
 }
 
 /* ---------------- VM do cérebro (fase 1) ---------------- */
@@ -6964,8 +7104,8 @@ static VisaoImagem vm4_quadro(int x0, int y0)
     img.largura = 64;
     img.altura = 64;
     img.rgb = (unsigned char *)calloc(64 * 64, 3);
-    for (y = y0; y < y0 + 16 && y < 64; y++)
-        for (x = x0; x < x0 + 16 && x < 64; x++) {
+    for (y = y0 < 0 ? 0 : y0; y < y0 + 16 && y < 64; y++)
+        for (x = x0 < 0 ? 0 : x0; x < x0 + 16 && x < 64; x++) {
             unsigned char *px =
                 img.rgb + ((size_t)y * 64 + (size_t)x) * 3;
             px[0] = px[1] = px[2] = 255;
@@ -7656,6 +7796,25 @@ static void teste_integracao(void)
         CHECA(chat_reply(&eng, "o que é o gato?", &r) == 0);
         CHECA(r.from_identity == 0);
         CHECA(r.from_fact == 1);
+        /* Sinônimos de identidade (bug de 2026-12-13). */
+        CHECA(chat_reply(&eng, "qual é o seu nome", &r) == 0);
+        CHECA(r.from_identity == 1);
+        CHECA(strstr(r.answer, "Eu sou o ABR") != NULL);
+        CHECA(chat_reply(&eng, "como você se chama?", &r) == 0);
+        CHECA(r.from_identity == 1);
+        CHECA(chat_reply(&eng, "seu nome", &r) == 0);
+        CHECA(r.from_identity == 1);
+        /* Conhece entidade desconhecida: honesto, sem gerar. */
+        CHECA(chat_reply(&eng, "vc conhece o deepseek", &r) == 0);
+        CHECA(r.nao_sei == 1);
+        CHECA(r.cog.nao_conhece == 1);
+        CHECA(strcmp(r.answer, "Não conheço deepseek, Senhor.") == 0);
+        CHECA(chat_reply(&eng, "você sabe sobre o deepseek?", &r) == 0);
+        CHECA(strstr(r.answer, "Não conheço deepseek") != NULL);
+        /* Conhece entidade da base: responde com o fato. */
+        CHECA(chat_reply(&eng, "você conhece o gato?", &r) == 0);
+        CHECA(r.nao_sei == 0);
+        CHECA(strstr(r.answer, "Conheço sim") != NULL);
 
         /* Autobiografia sobre o hipocampo real: os episódios
          * acima já entraram (chat_reply grava no hipocampo). */
@@ -7903,6 +8062,290 @@ static void teste_integracao(void)
 }
 
 
+/* Atenção causal (2026-12-13): matemática (pesos somam 1, futuro
+ * não vaza), gradiente conferido numericamente, treino reduzindo
+ * a perda, checkpoint v6 salvando/carregando com os mesmos pesos,
+ * importação para o núcleo recusada (sinapse estática não faz
+ * QK^T) e conversa gerando pelo caminho da atenção. */
+static void teste_atencao(void)
+{
+    AtencaoNet a;
+    int ids[8] = {2, 5, 9, 3, 7, 11, 4, 6};
+    int ids2[8] = {2, 5, 9, 3, 7, 11, 4, 15};
+    float pesos[64];
+    float logits1[8 * 17], logits2[8 * 17];
+    int i, j;
+
+    /* Configuração padrão: tamanho medido e reportado. */
+    CHECA(atn_init(&a, 0, 0, 0, 0, 0, 0) == 0);
+    CHECA(a.vocab == 129 && a.contexto == 224 && a.dim == 96 &&
+          a.cabecas == 4 && a.camadas == 3 && a.ff == 384);
+    CHECA(atn_n_params(&a) == 369729);
+    CHECA(atn_bytes_pesos(&a) == 369729 * sizeof(float));
+    CHECA(atn_bytes_cache_kv(&a) == 3 * 2 * 224 * 96 * sizeof(float));
+    atn_free(&a);
+
+    /* Escala pedida pelo Sergio (20 cabeças/12 camadas): sem dim
+     * explícita resolve 160 (8/cabeça), ff = 4*dim; matemática
+     * causal e gradiente também nessa topologia (contexto/dim
+     * reduzidos só para o teste ser rápido). */
+    CHECA(atn_init(&a, 0, 0, 0, 20, 12, 0) == 0);
+    CHECA(a.dim == 160 && a.ff == 640 && a.cabecas == 20 &&
+          a.camadas == 12);
+    CHECA(atn_n_params(&a) == 3768289);
+    CHECA(atn_bytes_cache_kv(&a) ==
+          12 * 2 * 224 * 160 * sizeof(float));
+    atn_free(&a);
+    CHECA(atn_init(&a, 129, 224, 96, 20, 12, 0) != 0);
+    CHECA(atn_init(&a, 17, 8, 40, 20, 12, 80) == 0);
+    CHECA(atn_pesos(&a, ids, 8, 11, 19, pesos) == 0);
+    for (i = 0; i < 8; i++) {
+        double soma = 0.0;
+        int futuro_zero = 1;
+        for (j = 0; j < 8; j++) {
+            soma += pesos[i * 8 + j];
+            if (j > i && pesos[i * 8 + j] != 0.0f)
+                futuro_zero = 0;
+        }
+        CHECA(fabs(soma - 1.0) < 1e-5);
+        CHECA(futuro_zero);
+    }
+    {
+        int janelas[27];
+        float *grad = (float *)malloc(a.n_params * sizeof(float));
+        double perda = 0.0, lp = 0.0, lm = 0.0, analitico;
+        int idx = (int)a.n_params / 2;
+        float orig;
+        for (i = 0; i < 27; i++)
+            janelas[i] = (i * 7 + 3) % 17;
+        CHECA(atn_gradiente_lote(&a, janelas, 3, 8, grad,
+                                 &perda) == 0);
+        analitico = (double)grad[idx];
+        orig = a.params[idx];
+        a.params[idx] = orig + 1e-3f;
+        atn_gradiente_lote(&a, janelas, 3, 8, grad, &lp);
+        a.params[idx] = orig - 1e-3f;
+        atn_gradiente_lote(&a, janelas, 3, 8, grad, &lm);
+        a.params[idx] = orig;
+        CHECA(fabs((lp - lm) / 2e-3 - analitico) < 2e-3);
+        free(grad);
+    }
+    atn_free(&a);
+
+    /* Rede pequena para a matemática. */
+    CHECA(atn_init(&a, 17, 8, 8, 2, 2, 16) == 0);
+    CHECA(atn_pesos(&a, ids, 8, 1, 0, pesos) == 0);
+    for (i = 0; i < 8; i++) {
+        double soma = 0.0;
+        int futuro_zero = 1;
+        for (j = 0; j < 8; j++) {
+            soma += pesos[i * 8 + j];
+            if (j > i && pesos[i * 8 + j] != 0.0f)
+                futuro_zero = 0;
+        }
+        CHECA(fabs(soma - 1.0) < 1e-5);
+        CHECA(futuro_zero);
+    }
+    /* Causalidade: trocar o último token não muda os logits das
+     * posições anteriores. */
+    CHECA(atn_logits_todos(&a, ids, 8, logits1) == 0);
+    CHECA(atn_logits_todos(&a, ids2, 8, logits2) == 0);
+    {
+        double dif = 0.0;
+        for (i = 0; i < 7 * 17; i++)
+            dif += fabs((double)logits1[i] - logits2[i]);
+        CHECA(dif == 0.0);
+    }
+    /* Gradiente analítico = numérico (diferenças centrais). */
+    {
+        int janelas[27];
+        float *grad = (float *)malloc(a.n_params * sizeof(float));
+        int indices[5];
+        double perda = 0.0;
+        for (i = 0; i < 27; i++)
+            janelas[i] = (i * 7 + 3) % 17;
+        indices[0] = 0;
+        indices[1] = 100;
+        indices[2] = (int)a.n_params / 2;
+        indices[3] = (int)a.n_params - 2;
+        indices[4] = (int)a.n_params - 1;
+        CHECA(atn_gradiente_lote(&a, janelas, 3, 8, grad, &perda) == 0);
+        CHECA(perda > 0.0);
+        for (i = 0; i < 5; i++) {
+            int idx = indices[i];
+            float orig = a.params[idx];
+            double analitico = (double)grad[idx];
+            double lp, lm, numerico;
+            a.params[idx] = orig + 1e-3f;
+            atn_gradiente_lote(&a, janelas, 3, 8, grad, &lp);
+            a.params[idx] = orig - 1e-3f;
+            atn_gradiente_lote(&a, janelas, 3, 8, grad, &lm);
+            a.params[idx] = orig;
+            numerico = (lp - lm) / 2e-3;
+            CHECA(fabs(numerico - analitico) < 2e-3);
+        }
+        free(grad);
+    }
+    /* Treino reduz a perda numa sequência com padrão. */
+    {
+        int fluxo[2000];
+        double antes, depois;
+        for (i = 0; i < 2000; i++)
+            fluxo[i] = (i % 5) + 2;
+        antes = atn_perda(&a, fluxo, 2000);
+        depois = atn_treinar_fluxo(&a, fluxo, 2000, 20, 0.01);
+        CHECA(antes > 0.0 && depois > 0.0 && depois < antes);
+        CHECA(atn_perda(&a, fluxo, 2000) < antes);
+    }
+    atn_free(&a);
+
+    /* Checkpoint v6: salva, carrega, pesos idênticos; o núcleo
+     * INT8 recusa importar atenção. */
+    {
+        AutoregressiveNet net, net2;
+        Vocabulary v, v2;
+        KnowledgeBase kb;
+        Memory mem;
+        CogEngine eng;
+        ChatReply r;
+        char texto[8192];
+        int *tids = NULL;
+        size_t n_tids = 0;
+        Nucleo5 n5;
+        CerebroGen cg;
+
+        texto[0] = '\0';
+        for (i = 0; i < 100; i++)
+            strcat(texto, "oi?\noi, senhor, tudo bem.\n");
+        kb_init(&kb);
+        mem_init(&mem);
+        CHECA(ar_init(&net, AR_CHAR_CONTEXT, AR_CHAR_DIM, 0) == 0);
+        net.char_mode = 1;
+        vocab_init(&v, 0);
+        /* Configuração pequena de atenção para o teste ser rápido
+         * (a padrão é conferida acima). */
+        net.attn = (AtencaoNet *)calloc(1, sizeof(AtencaoNet));
+        CHECA(net.attn != NULL);
+        CHECA(atn_init(net.attn, 129, 64, 32, 2, 2, 64) == 0);
+        net.context = 64;
+        net.dim = 32;
+        free(net.pos_w);
+        net.pos_w = (float *)malloc(64 * sizeof(float));
+        for (i = 0; i < 64; i++)
+            net.pos_w[i] = 1.0f / 64.0f;
+        net.lr = 0.01f;
+        tids = cont_encode_text(&net, &v, texto, &n_tids);
+        CHECA(tids != NULL && n_tids > 100);
+        CHECA(ar_train_ids(&net, &v, tids, n_tids, 10) > 0.0);
+        CHECA(ar_save(&net, &v, "abr_teste_atencao.bin") == 0);
+        CHECA(ar_init(&net2, 0, 0, 0) == 0);
+        vocab_init(&v2, 0);
+        CHECA(ar_load(&net2, &v2, "abr_teste_atencao.bin") == 0);
+        CHECA(net2.attn != NULL);
+        CHECA(net2.attn && net2.attn->cabecas == 2 &&
+              net2.attn->camadas == 2 && net2.context == 64);
+        CHECA(net2.attn &&
+              memcmp(net.attn->params, net2.attn->params,
+                     net.attn->n_params * sizeof(float)) == 0);
+        /* Geração com passos e candidatas. */
+        {
+            int prompt[4], saida[32];
+            AtencaoPasso passos[32];
+            size_t n_passos = 0;
+            int ng;
+            prompt[0] = 2; /* 'o' não: id do espaço é 2; usa ids crus */
+            prompt[1] = 3;
+            prompt[2] = 4;
+            prompt[3] = 3;
+            ng = atn_gerar(net2.attn, prompt, 4, 32, saida, passos,
+                           32, &n_passos, 0.8, 10, 1);
+            CHECA(ng >= 0);
+            CHECA(n_passos == (size_t)ng);
+            if (ng > 0) {
+                CHECA(passos[0].n_cand >= 1 && passos[0].n_cand <= 3);
+                CHECA(passos[0].prob_escolhido > 0.0f);
+            }
+        }
+        /* O núcleo recusa: atenção não vira sinapse estática. */
+        n5_init(&n5);
+        CHECA(n5_semear(&n5, 2000) == 0);
+        CHECA(cg_importar(&cg, &n5, &net2, &v2, 0.0, 1) != 0);
+        n5_free(&n5);
+        /* Conversa pelo caminho da atenção; conta continua regra. */
+        CHECA(cog_init(&eng, &kb, &mem, &net2, &v2) == 0);
+        CHECA(chat_reply(&eng, "oi?", &r) == 0);
+        CHECA(r.usou_atencao == 1);
+        CHECA(r.answer[0] != '\0');
+        CHECA(chat_reply(&eng, "2+2", &r) == 0);
+        CHECA(r.conta == 1);
+        CHECA(strcmp(r.answer, "2 + 2 = 4, Senhor.") == 0);
+        free(tids);
+        ar_free(&net);
+        ar_free(&net2);
+        vocab_free(&v);
+        vocab_free(&v2);
+        mem_free(&mem);
+        kb_free(&kb);
+    }
+    /* Checkpoint v6 guarda a configuração: 20/12 novo e 4/3/96
+     * antigo carregam com cabeças/camadas/dim/contexto intactos. */
+    {
+        AutoregressiveNet net, net2;
+        Vocabulary v, v2;
+        CHECA(ar_init(&net, AR_CHAR_CONTEXT, AR_CHAR_DIM, 0) == 0);
+        net.char_mode = 1;
+        vocab_init(&v, 0);
+        tokenizer_vocab_init_char(&v);
+        CHECA(ar_atencao_ativar_config(&net, 224, 160, 20, 12,
+                                       640) == 0);
+        CHECA(ar_save(&net, &v, "abr_teste_atencao.bin") == 0);
+        CHECA(ar_init(&net2, 0, 0, 0) == 0);
+        vocab_init(&v2, 0);
+        CHECA(ar_load(&net2, &v2, "abr_teste_atencao.bin") == 0);
+        CHECA(net2.attn && net2.attn->cabecas == 20 &&
+              net2.attn->camadas == 12 && net2.attn->dim == 160 &&
+              net2.attn->contexto == 224 && net2.attn->ff == 640);
+        CHECA(net2.attn &&
+              memcmp(net.attn->params, net2.attn->params,
+                     net.attn->n_params * sizeof(float)) == 0);
+        ar_free(&net);
+        ar_free(&net2);
+        vocab_free(&v);
+        vocab_free(&v2);
+
+        CHECA(ar_init(&net, AR_CHAR_CONTEXT, AR_CHAR_DIM, 0) == 0);
+        net.char_mode = 1;
+        vocab_init(&v, 0);
+        tokenizer_vocab_init_char(&v);
+        CHECA(ar_atencao_ativar(&net) == 0);
+        CHECA(ar_save(&net, &v, "abr_teste_atencao.bin") == 0);
+        CHECA(ar_init(&net2, 0, 0, 0) == 0);
+        vocab_init(&v2, 0);
+        CHECA(ar_load(&net2, &v2, "abr_teste_atencao.bin") == 0);
+        CHECA(net2.attn && net2.attn->cabecas == 4 &&
+              net2.attn->camadas == 3 && net2.attn->dim == 96 &&
+              net2.attn->contexto == 224 && net2.attn->ff == 384);
+        ar_free(&net);
+        ar_free(&net2);
+        vocab_free(&v);
+        vocab_free(&v2);
+    }
+    /* Ativar atenção em modelo já treinado é recusado. */
+    {
+        AutoregressiveNet net;
+        Vocabulary v;
+        CHECA(ar_init(&net, AR_CHAR_CONTEXT, AR_CHAR_DIM, 0) == 0);
+        net.char_mode = 1;
+        vocab_init(&v, 0);
+        CHECA(ar_train_text(&net, &v, "oi, senhor. oi, senhor.", 5) > 0.0);
+        CHECA(ar_atencao_ativar(&net) != 0);
+        CHECA(net.attn == NULL);
+        ar_free(&net);
+        vocab_free(&v);
+    }
+}
+
+
 int main(void)
 {
     printf("ABR — testes da v0.9.3\n\n");
@@ -7944,6 +8387,7 @@ int main(void)
     teste_vm4();
     teste_tags();
     teste_integracao();
+    teste_atencao();
     limpa_temporarios_teste();
     printf("\n%d ok, %d falharam\n", checks_ok, checks_fail);
     if (checks_fail == 0) {

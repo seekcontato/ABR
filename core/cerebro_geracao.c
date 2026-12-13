@@ -36,7 +36,7 @@ int cg_ctx_neuronios(int k)
 {
     if (k < 1 || k > 32)
         return -1;
-    return 2 * TOKENIZER_CHAR_VOCAB * k;
+    return CG_FATIAS_SAIDA * TOKENIZER_CHAR_VOCAB * k;
 }
 
 int cg_n_modelo_neuronios(int k)
@@ -102,7 +102,7 @@ int cg_mlp_fatias(int h)
     if (h < 1 || h > AR_MLP_MAX_H)
         return -1;
     /* Alvos escondidos H*G*2, densidade 32 por neurônio de contexto. */
-    return (h * CG_MLP_G * 2 + N5_DENS_ATIVACAO - 1) / N5_DENS_ATIVACAO;
+    return (h * CG_MLP_G * CG_FATIAS_SAIDA + N5_DENS_ATIVACAO - 1) / N5_DENS_ATIVACAO;
 }
 
 int cg_n_modelo_neuronios_mlp(int k, int h)
@@ -111,7 +111,7 @@ int cg_n_modelo_neuronios_mlp(int k, int h)
     if (k < 1 || k > 32 || fatias < 0)
         return -1;
     return fatias * TOKENIZER_CHAR_VOCAB * k   /* contexto */
-           + h * CG_MLP_G * 2                  /* escondidas */
+           + h * CG_MLP_G * CG_FATIAS_SAIDA                  /* escondidas */
            + fatias * CG_MLP_R_VIES            /* viés escondido */
            + CG_BIAS_NEURONIOS * CG_MLP_R_VIES_SAIDA  /* viés de saída */
            + CG_OUT_NEURONIOS;                 /* saídas */
@@ -124,7 +124,11 @@ int cg_n_modelo_neuronios_mlp(int k, int h)
  * no linear isso vale 2, como sempre foi. */
 static int cg_fatias(const CerebroGen *cg)
 {
-    return cg->mlp_fatias > 0 ? cg->mlp_fatias : 2;
+    if (cg->mlp_fatias > 0)
+        return cg->mlp_fatias;
+    if (cg->mlp_h > 0)
+        return cg_mlp_fatias(cg->mlp_h);
+    return CG_FATIAS_SAIDA;
 }
 
 static int cg_local_ctx(const CerebroGen *cg, int token, int fatia,
@@ -138,13 +142,13 @@ static int cg_local_ctx(const CerebroGen *cg, int token, int fatia,
 static int cg_local_oculta(const CerebroGen *cg, int m, int g, int f)
 {
     int ctx_n = cg_fatias(cg) * TOKENIZER_CHAR_VOCAB * cg->contexto;
-    return CG_BASE_ATIVACAO + ctx_n + (m * CG_MLP_G + g) * 2 + f;
+    return CG_BASE_ATIVACAO + ctx_n + (m * CG_MLP_G + g) * CG_FATIAS_SAIDA + f;
 }
 
 static int cg_local_vies_oculto(const CerebroGen *cg, int fatia, int r)
 {
     int ctx_n = cg_fatias(cg) * TOKENIZER_CHAR_VOCAB * cg->contexto;
-    return CG_BASE_ATIVACAO + ctx_n + cg->mlp_h * CG_MLP_G * 2 +
+    return CG_BASE_ATIVACAO + ctx_n + cg->mlp_h * CG_MLP_G * CG_FATIAS_SAIDA +
            fatia * CG_MLP_R_VIES + r;
 }
 
@@ -152,7 +156,7 @@ static int cg_local_vies_saida(const CerebroGen *cg, int f, int r)
 {
     int ctx_n = cg_fatias(cg) * TOKENIZER_CHAR_VOCAB * cg->contexto;
     if (cg->mlp_h > 0)
-        return CG_BASE_ATIVACAO + ctx_n + cg->mlp_h * CG_MLP_G * 2 +
+        return CG_BASE_ATIVACAO + ctx_n + cg->mlp_h * CG_MLP_G * CG_FATIAS_SAIDA +
                cg_fatias(cg) * CG_MLP_R_VIES +
                f * CG_MLP_R_VIES_SAIDA + r;
     return CG_BASE_ATIVACAO + ctx_n + CG_OUT_NEURONIOS + f;
@@ -162,7 +166,7 @@ static int cg_local_saida(const CerebroGen *cg, int token)
 {
     int ctx_n = cg_fatias(cg) * TOKENIZER_CHAR_VOCAB * cg->contexto;
     if (cg->mlp_h > 0)
-        return CG_BASE_ATIVACAO + ctx_n + cg->mlp_h * CG_MLP_G * 2 +
+        return CG_BASE_ATIVACAO + ctx_n + cg->mlp_h * CG_MLP_G * CG_FATIAS_SAIDA +
                cg_fatias(cg) * CG_MLP_R_VIES +
                CG_BIAS_NEURONIOS * CG_MLP_R_VIES_SAIDA + token;
     return CG_BASE_ATIVACAO + ctx_n + token;
@@ -171,9 +175,10 @@ static int cg_local_saida(const CerebroGen *cg, int token)
 int cg_neuronio_contexto(int token, int fatia, int pos)
 {
     if (token < 0 || token >= TOKENIZER_CHAR_VOCAB || fatia < 0 ||
-        fatia > 1 || pos < 0 || pos > 31)
+        fatia >= CG_FATIAS_SAIDA || pos < 0 || pos > 31)
         return -1;
-    return CG_BASE_ATIVACAO + (pos * TOKENIZER_CHAR_VOCAB + token) * 2 +
+    return CG_BASE_ATIVACAO +
+           (pos * TOKENIZER_CHAR_VOCAB + token) * CG_FATIAS_SAIDA +
            fatia;
 }
 
@@ -191,7 +196,7 @@ int cg_neuronio_saida(int token, int k)
 int cg_neuronio_vies(int fatia, int k)
 {
     int ctx;
-    if (fatia < 0 || fatia > 1)
+    if (fatia < 0 || fatia >= CG_FATIAS_SAIDA)
         return -1;
     ctx = cg_ctx_neuronios(k);
     if (ctx < 0)
@@ -366,7 +371,8 @@ int cg_importar(CerebroGen *cg, Nucleo5 *n,
     if (!cg || !n || !net || !v)
         return -1;
     /* Só o modelo de caracteres mora no cérebro: vocabulário
-     * fixo de 64, contexto e dimensão do arquivo. */
+     * fixo de 129 (o antigo de 64 já foi migrado na carga),
+     * contexto e dimensão do arquivo. */
     if (!net->char_mode || vocab_size(v) != TOKENIZER_CHAR_VOCAB)
         return -1;
     k = net->context;
@@ -414,8 +420,8 @@ int cg_importar(CerebroGen *cg, Nucleo5 *n,
      * temporal, pela escala por posição (cg_razao_perfil, que
      * desfaz o decaimento) e o momento do disparo; o uniforme,
      * só pela escala (a_p = S * alfa_p), numa única injeção sem
-     * decaimento. A fatia 0 cobre as saídas 0..31 e a fatia 1
-     * as saídas 32..63. */
+     * decaimento. Cada fatia cobre 32 saídas (a última, só a
+     * 128). */
     {
         int p;
         for (p = 0; p < k; p++) {
@@ -426,13 +432,21 @@ int cg_importar(CerebroGen *cg, Nucleo5 *n,
                              : a_ctx * (double)ar_pos_peso(net, p);
             for (c = 0; c < TOKENIZER_CHAR_VOCAB; c++) {
                 int f;
-                for (f = 0; f < 2; f++) {
+                for (f = 0; f < CG_FATIAS_SAIDA; f++) {
                     int neur = cg_neuronio_contexto(c, f, p);
                     int sidx;
                     for (sidx = 0; sidx < 32; sidx++) {
                         int d;
                         double dot = 0.0;
                         j = f * 32 + sidx;
+                        if (j >= TOKENIZER_CHAR_VOCAB) {
+                            /* Última fatia: só a saída 128 existe;
+                             * o resto é preenchimento zerado. */
+                            if (cg_escrever_sinapse(n, neur, sidx,
+                                                    neur, 0) != 0)
+                                return -1;
+                            continue;
+                        }
                         for (d = 0; d < net->dim; d++)
                             dot += (double)net->w[j * net->dim + d] *
                                    (double)net->emb[c * net->dim + d];
@@ -445,15 +459,21 @@ int cg_importar(CerebroGen *cg, Nucleo5 *n,
             }
         }
     }
-    /* Viés: os dois neurônios de viés cobrem as 64 saídas (32
-     * cada), com o bias_j da tabela. */
+    /* Viés: um neurônio de viés por fatia cobre as 129 saídas
+     * (32 cada), com o bias_j da tabela. */
     {
         int f;
-        for (f = 0; f < 2; f++) {
+        for (f = 0; f < CG_FATIAS_SAIDA; f++) {
             int neur = cg_neuronio_vies(f, k);
             int sidx;
             for (sidx = 0; sidx < 32; sidx++) {
                 j = f * 32 + sidx;
+                if (j >= TOKENIZER_CHAR_VOCAB) {
+                    if (cg_escrever_sinapse(n, neur, sidx, neur,
+                                            0) != 0)
+                        return -1;
+                    continue;
+                }
                 if (cg_escrever_sinapse(n, neur, sidx,
                                         cg_neuronio_saida(j, k),
                                         cg_qpeso(4.0 * b_vies *
@@ -490,7 +510,8 @@ int cg_importar(CerebroGen *cg, Nucleo5 *n,
             }
         }
     }
-    cg_importar_finalizar(cg, n, s, modo_temporal, k, 0, 2);
+    cg_importar_finalizar(cg, n, s, modo_temporal, k, 0,
+                          CG_FATIAS_SAIDA);
     return 0;
 }
 
@@ -534,7 +555,7 @@ static int cg_importar_mlp(CerebroGen *cg, Nucleo5 *n,
     tmp.mlp_fatias = fatias;
     ctx_n = fatias * TOKENIZER_CHAR_VOCAB * k;
     oculta_base = CG_BASE_ATIVACAO + ctx_n;
-    vies_oculto_base = oculta_base + h * CG_MLP_G * 2;
+    vies_oculto_base = oculta_base + h * CG_MLP_G * CG_FATIAS_SAIDA;
     vies_saida_base = vies_oculto_base + fatias * CG_MLP_R_VIES;
     saida_base = vies_saida_base +
                  CG_BIAS_NEURONIOS * CG_MLP_R_VIES_SAIDA;
@@ -574,11 +595,11 @@ static int cg_importar_mlp(CerebroGen *cg, Nucleo5 *n,
                 for (sidx = 0; sidx < N5_DENS_ATIVACAO; sidx++) {
                     int idx = fatia * N5_DENS_ATIVACAO + sidx;
                     int alvo, peso;
-                    if (idx >= h * CG_MLP_G * 2) {
+                    if (idx >= h * CG_MLP_G * CG_FATIAS_SAIDA) {
                         alvo = oculta_base;  /* preenchimento */
                         peso = 0;
                     } else {
-                        m = idx / (CG_MLP_G * 2);
+                        m = idx / (CG_MLP_G * CG_FATIAS_SAIDA);
                         alvo = oculta_base + idx;
                         peso = cg_qpeso_comp(a_p * dot[c * h + m]);
                     }
@@ -632,11 +653,11 @@ static int cg_importar_mlp(CerebroGen *cg, Nucleo5 *n,
                 for (sidx = 0; sidx < N5_DENS_ATIVACAO; sidx++) {
                     int idx = fatia * N5_DENS_ATIVACAO + sidx;
                     int alvo, peso;
-                    if (idx >= h * CG_MLP_G * 2) {
+                    if (idx >= h * CG_MLP_G * CG_FATIAS_SAIDA) {
                         alvo = oculta_base;
                         peso = 0;
                     } else {
-                        m = idx / (CG_MLP_G * 2);
+                        m = idx / (CG_MLP_G * CG_FATIAS_SAIDA);
                         alvo = oculta_base + idx;
                         peso = cg_qpeso_comp(CG_MLP_S_H *
                                              ((double)net->mlp_c[m] +
@@ -655,7 +676,7 @@ static int cg_importar_mlp(CerebroGen *cg, Nucleo5 *n,
      * disparo). A soma sobre H unidades estoura o int8 sozinha
      * (contribuição desejada até ~±56 contra o teto 31); cada
      * réplica carrega 1/R dela. */
-    for (f = 0; f < 2; f++) {
+    for (f = 0; f < CG_FATIAS_SAIDA; f++) {
         int r;
         for (r = 0; r < CG_MLP_R_VIES_SAIDA; r++) {
             int neur = cg_local_vies_saida(&tmp, f, r);
@@ -663,6 +684,12 @@ static int cg_importar_mlp(CerebroGen *cg, Nucleo5 *n,
             for (sidx = 0; sidx < N5_DENS_ATIVACAO; sidx++) {
                 double soma = 0.0;
                 j = f * N5_DENS_ATIVACAO + sidx;
+                if (j >= TOKENIZER_CHAR_VOCAB) {
+                    if (cg_escrever_sinapse(n, neur, sidx,
+                                            saida_base, 0) != 0)
+                        return -1;
+                    continue;
+                }
                 for (m = 0; m < h; m++)
                     soma += (double)net->mlp_u[j * h + m] * cg_mlp_c0();
                 if (cg_escrever_sinapse(
@@ -740,7 +767,7 @@ int cg_ler_peso_mlp_ctx(const CerebroGen *cg, int token_ctx, int m)
         token_ctx < 0 || token_ctx >= TOKENIZER_CHAR_VOCAB ||
         m < 0 || m >= cg->mlp_h)
         return -1000;
-    idx = (m * CG_MLP_G + 0) * 2 + 0;  /* nível 0, fatia 0 */
+    idx = (m * CG_MLP_G + 0) * CG_FATIAS_SAIDA + 0;  /* nível 0, fatia 0 */
     fatia = idx / N5_DENS_ATIVACAO;
     sidx = idx % N5_DENS_ATIVACAO;
     neur = cg_local_ctx(cg, token_ctx, fatia, 0);
@@ -864,7 +891,7 @@ static void cg_zerar_para_pontuar(CerebroGen *cg)
         int ctx_n = cg_fatias(cg) * TOKENIZER_CHAR_VOCAB *
                     cg->contexto;
         int oculta_base = CG_BASE_ATIVACAO + ctx_n;
-        int vies_oculto_base = oculta_base + cg->mlp_h * CG_MLP_G * 2;
+        int vies_oculto_base = oculta_base + cg->mlp_h * CG_MLP_G * CG_FATIAS_SAIDA;
         int saida_base = vies_oculto_base +
                          cg_fatias(cg) * CG_MLP_R_VIES +
                          CG_BIAS_NEURONIOS * CG_MLP_R_VIES_SAIDA;
@@ -884,7 +911,7 @@ static void cg_zerar_para_pontuar(CerebroGen *cg)
             } else if (local >= oculta_base &&
                        local < vies_oculto_base) {
                 int idx = local - oculta_base;
-                int g = (idx / 2) % CG_MLP_G;
+                int g = (idx / CG_FATIAS_SAIDA) % CG_MLP_G;
                 bl->e[li] = 255;
                 if (cg->modo_temporal) {
                     bl->th[li] = CG_LIMIAR_SAIDA;
@@ -935,7 +962,7 @@ static void cg_segurar_ocultas(CerebroGen *cg)
     int m, g, f;
     for (m = 0; m < cg->mlp_h; m++)
         for (g = 0; g < CG_MLP_G; g++)
-            for (f = 0; f < 2; f++) {
+            for (f = 0; f < CG_FATIAS_SAIDA; f++) {
                 N5Bloco *bl;
                 size_t li;
                 bl = cg_bloco_ativacao(
@@ -953,7 +980,7 @@ static void cg_liberar_ocultas(CerebroGen *cg)
     int m, g, f;
     for (m = 0; m < cg->mlp_h; m++)
         for (g = 0; g < CG_MLP_G; g++)
-            for (f = 0; f < 2; f++) {
+            for (f = 0; f < CG_FATIAS_SAIDA; f++) {
                 N5Bloco *bl;
                 size_t li;
                 bl = cg_bloco_ativacao(
@@ -1106,7 +1133,8 @@ int cg_pontuar(CerebroGen *cg, const int *ctx_ids, size_t n_ctx,
                        cg_fatias(cg) * CG_MLP_R_VIES +
                        CG_BIAS_NEURONIOS * CG_MLP_R_VIES_SAIDA);
     else
-        cg->disparos_esperados = (uint64_t)(2 * k + 2);
+        cg->disparos_esperados =
+            (uint64_t)(CG_FATIAS_SAIDA * k + CG_FATIAS_SAIDA);
 
     if (cg->mlp_h > 0 && cg->modo_temporal) {
         /* MLP temporal (K+2 passos): os caracteres entram um por
@@ -1136,7 +1164,7 @@ int cg_pontuar(CerebroGen *cg, const int *ctx_ids, size_t n_ctx,
         cg_liberar_ocultas(cg);
         {
             int f, r;
-            for (f = 0; f < 2; f++)
+            for (f = 0; f < CG_FATIAS_SAIDA; f++)
                 for (r = 0; r < CG_MLP_R_VIES_SAIDA; r++)
                     n5_injetar(n, N5_ATIVACAO,
                                (size_t)cg_local_vies_saida(cg, f, r),
@@ -1161,7 +1189,7 @@ int cg_pontuar(CerebroGen *cg, const int *ctx_ids, size_t n_ctx,
                            (size_t)cg_local_vies_oculto(cg, fatia, r),
                            CG_ESTIMULO);
         n5_passo(n);
-        for (f = 0; f < 2; f++)
+        for (f = 0; f < CG_FATIAS_SAIDA; f++)
             for (r = 0; r < CG_MLP_R_VIES_SAIDA; r++)
                 n5_injetar(n, N5_ATIVACAO,
                            (size_t)cg_local_vies_saida(cg, f, r),
@@ -1174,13 +1202,13 @@ int cg_pontuar(CerebroGen *cg, const int *ctx_ids, size_t n_ctx,
          * O viés entra com o último caractere (decai só 0,85). */
         for (i = 0; i < k; i++) {
             int f;
-            for (f = 0; f < 2; f++)
+            for (f = 0; f < CG_FATIAS_SAIDA; f++)
                 n5_injetar(n, N5_ATIVACAO,
                            (size_t)cg_neuronio_contexto(win[i], f, i),
                            CG_ESTIMULO);
             if (i == k - 1) {
                 int f2;
-                for (f2 = 0; f2 < 2; f2++)
+                for (f2 = 0; f2 < CG_FATIAS_SAIDA; f2++)
                     n5_injetar(n, N5_ATIVACAO,
                                (size_t)cg_neuronio_vies(f2, k),
                                CG_ESTIMULO);
@@ -1193,14 +1221,14 @@ int cg_pontuar(CerebroGen *cg, const int *ctx_ids, size_t n_ctx,
          * o viés; um passo para dispararem, outro para propagar. */
         for (i = 0; i < k; i++) {
             int f;
-            for (f = 0; f < 2; f++)
+            for (f = 0; f < CG_FATIAS_SAIDA; f++)
                 n5_injetar(n, N5_ATIVACAO,
                            (size_t)cg_neuronio_contexto(win[i], f, i),
                            CG_ESTIMULO);
         }
         {
             int f;
-            for (f = 0; f < 2; f++)
+            for (f = 0; f < CG_FATIAS_SAIDA; f++)
                 n5_injetar(n, N5_ATIVACAO,
                            (size_t)cg_neuronio_vies(f, k), CG_ESTIMULO);
         }
@@ -1268,6 +1296,26 @@ static int cg_amostrar_top3(CerebroGen *cg, CGPasso *passo,
     return passo->cand_token[n - 1];
 }
 
+/* 1 se acrescentar `token` continua um loop de período 1..8 já
+ * presente no fim do gerado ("de de de", "atzea atzea"): o
+ * colapso de geração relatado em 2026-12-13. A penalidade de
+ * repetição escolhe a próxima candidata que não fecha o loop. */
+static int cg_cria_loop(const int *out, int gerados, int token)
+{
+    int p, i;
+    for (p = 1; p <= 24; p++) {
+        int igual = 1;
+        if (gerados < 2 * p)
+            continue;
+        for (i = 0; i < p; i++)
+            if (out[gerados - p + i] != out[gerados - 2 * p + i])
+                igual = 0;
+        if (igual && token == out[gerados - p])
+            return 1;
+    }
+    return 0;
+}
+
 int cg_gerar(CerebroGen *cg, const int *prompt_ids, size_t n_prompt,
              int max_tokens, int *out_ids,
              GenStep *steps, size_t max_steps, size_t *out_n_steps)
@@ -1314,6 +1362,25 @@ int cg_gerar(CerebroGen *cg, const int *prompt_ids, size_t n_prompt,
             int amostrado = cg_amostrar_top3(cg, &passo, &rng);
             if (amostrado >= 0)
                 escolhido = amostrado;
+        }
+        /* Penalidade de repetição: se o escolhido fecha um loop,
+         * desce para a próxima candidata que não fecha. */
+        if (cg_cria_loop(out_ids, gerados, escolhido)) {
+            int k;
+            for (k = 0; k < passo.n_cand; k++) {
+                int cand = passo.cand_token[k];
+                if (cand == escolhido || cand == AR_FIM_ID ||
+                    cand == AR_BOS_ID)
+                    continue;
+                if (!cg_cria_loop(out_ids, gerados, cand)) {
+                    escolhido = cand;
+                    passo.token_escolhido = cand;
+                    passo.prob_chosen = passo.cand_prob[k];
+                    memcpy(passo.chosen, passo.cand_ch[k],
+                           sizeof(passo.chosen));
+                    break;
+                }
+            }
         }
         /* Totais da geração (o diagnóstico do ChatReply): passos,
          * disparos, potenciais extremos e saturações, somados

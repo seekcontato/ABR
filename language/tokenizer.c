@@ -119,14 +119,22 @@ int tokenizer_encode(Vocabulary *v, const char *text, int *out_ids, size_t max_i
 
 /* ---- Modo caracteres ---- */
 
-/* Os 62 caracteres do alfabeto, na ordem de
- * TOKENIZER_CHAR_ALPHABET. */
+/* Os 127 caracteres do alfabeto, na ordem de
+ * TOKENIZER_CHAR_ALPHABET (os 62 originais primeiro, ids
+ * estáveis; acréscimos de 2026-12-13 no fim). */
 static const char *CHAR_ALPHABET[TOKENIZER_CHAR_N] = {
     " ", "\n", ".", ",", "!", "?", ";", ":", "-", "'", "\"", "(", ")",
     "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
     "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
     "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z",
-    "á", "à", "â", "ã", "é", "ê", "í", "ó", "ô", "õ", "ú", "ü", "ç"
+    "á", "à", "â", "ã", "é", "ê", "í", "ó", "ô", "õ", "ú", "ü", "ç",
+    "è", "ì", "ò", "ù", "ä", "ë", "ï", "ö", "ÿ", "ñ",
+    "%", "+", "/", "=", "<", ">", "^", "_", "|", "~", "@", "#", "$",
+    "&", "*", "[", "]", "{", "}", "\\", "`",
+    "°", "º", "ª", "§", "×", "÷", "²", "³", "⁵", "⁺", "π", "→",
+    "√", "∛",
+    "😀", "😂", "😊", "😍", "🤔", "👍", "👎", "❤", "🔥", "🎉",
+    "🐱", "🐶", "🌍", "☀", "🌙", "⭐", "💡", "📚", "🤖", "🧠"
 };
 
 const char *tokenizer_char_at(int index)
@@ -143,7 +151,7 @@ int tokenizer_char_index(const char *ch)
     if (!ch || !ch[0])
         return -1;
     len = strlen(ch);
-    if (len > 2)
+    if (len > 4)
         return -1;
     for (i = 0; i < TOKENIZER_CHAR_N; i++) {
         if (strlen(CHAR_ALPHABET[i]) == len &&
@@ -168,10 +176,11 @@ static size_t utf8_seq_len(unsigned char c)
     return 1;
 }
 
-/* Minúscula de UM caractere UTF-8 (1-2 bytes em `s`, com `len`):
- * escreve em `dst` (2 bytes + '\0') e devolve o tamanho, ou 0 se
- * o caractere tem mais de 2 bytes (não há minúscula relevante
- * para ele no alfabeto). Mesma regra do modo palavra. */
+/* Minúscula de UM caractere UTF-8 (1-4 bytes em `s`, com `len`):
+ * escreve em `dst` (4 bytes + '\0') e devolve o tamanho.
+ * Sequências de 3-4 bytes (símbolos matemáticos, emojis) passam
+ * como estão — não têm minúscula. Mesma regra do modo palavra
+ * para letras. */
 static size_t lower_char(const unsigned char *s, size_t len, char *dst)
 {
     if (len == 1) {
@@ -194,6 +203,13 @@ static size_t lower_char(const unsigned char *s, size_t len, char *dst)
         dst[2] = '\0';
         return 2;
     }
+    if (len == 3 || len == 4) {
+        size_t i;
+        for (i = 0; i < len; i++)
+            dst[i] = (char)s[i];
+        dst[len] = '\0';
+        return len;
+    }
     return 0;
 }
 
@@ -207,7 +223,7 @@ int tokenizer_encode_char(const char *text, int *out_ids, size_t max_ids)
     while (*p) {
         size_t len = utf8_seq_len(*p);
         size_t k;
-        char ch[3];
+        char ch[5];
         size_t clen;
         int idx;
         /* Não passa do fim da string (sequência truncada). */
@@ -216,12 +232,6 @@ int tokenizer_encode_char(const char *text, int *out_ids, size_t max_ids)
                 len = k;
                 break;
             }
-        }
-        if (len > 2) {
-            /* 3-4 bytes: nenhum caractere do alfabeto tem esse
-             * tamanho — descarta a sequência inteira. */
-            p += len;
-            continue;
         }
         clen = lower_char(p, len, ch);
         if (clen > 0) {

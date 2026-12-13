@@ -67,6 +67,11 @@ double cont_resume_text(AutoregressiveNet *net, Vocabulary *v,
                         const char *text, int epochs,
                         const char *ckpt_path);
 
+/* Perda média do texto SEM treinar (só previsão): mede o antes/
+ * depois da consolidação do sono. Retorna -1.0 em erro. */
+double cont_avaliar_texto(AutoregressiveNet *net, Vocabulary *v,
+                          const char *text);
+
 /* Salva o modelo de forma atômica (v0.9.3): escreve em
  * "<path>.tmp" e renomeia por cima de `path`. Se o processo
  * morrer no meio da escrita (Ctrl+C no `servir`, por exemplo),

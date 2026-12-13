@@ -114,6 +114,9 @@ typedef struct {
     int consolidados;       /* itens promovidos ao longo prazo */
     int reciclados;         /* neurônios reciclados na poda */
     double perda_media;     /* perda média do replay (-1 sem rede) */
+    double perda_antes;     /* perda média ANTES de treinar no
+                             * replay (-1 sem rede): a consolidação
+                             * é medida, não só afirmada */
 } ChSonoResultado;
 
 /* Inicializa todos os sistemas no estado basal. */

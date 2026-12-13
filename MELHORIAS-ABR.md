@@ -1,5 +1,276 @@
 # MELHORIAS-ABR.md — Histórico do ABR
 
+## Atenção 20 cabeças / 12 camadas — 2026-12-13 (local, não publicado; versão continua 0.9.3)
+
+Pedido do Sergio: "20 e 12" / "Cabeça e camadas" — escalar a
+atenção e medir honestamente se melhora. Detalhes em
+`ATENCAO.md`.
+
+- **Configurável**: `--cabecas=N --camadas=N --dim=N
+  --contexto=N --ff=N` no treino (implicam `--atencao`/`--char`),
+  gravados no checkpoint v6; checkpoint 4/3/96 e formatos
+  antigos continuam carregando; divergência de configuração
+  num modelo existente é recusada; dim não divisível pelas
+  cabeças é erro. Sem `--dim`, pelo menos 8 por cabeça
+  (20 → 160); sem `--ff`, FFN = 4×dim. Tetos de sanidade:
+  cabeças ≤ 128, FFN ≤ 8192, parâmetros ≤ 100M, contexto
+  ≤ 512. O espaço de treino não guarda mais as probabilidades
+  de atenção de todas as camadas/cabeças (recalcula uma cabeça
+  no backward a partir de Q/K salvos) e as multiplicações de
+  matriz ganharam bloqueio de cache/registradores — sem isso
+  o 20/12 pedia centenas de MiB por thread de treino.
+- **Treino 20/12**: dim 160 (8/cabeça; 96 não divide por 20),
+  FFN 640, contexto 224: **3.768.289 parâmetros, 14,37 MiB de
+  pesos, cache KV 3,28 MiB**. Mesmo protocolo de prova
+  segurada (286 exemplos, mesma divisão/semente, lote 24×224,
+  AdamW lr 0,002): prova inicial 4,9760; época 1 2,5004; 2
+  2,2435; 3 2,1358; 4 2,0498; 5 1,9799; 6 1,8914; 7 1,7861;
+  8 1,7094; 9 1,6164; 10 1,5364; 11 1,4550; 12 1,4063; 13
+  1,3460; 14 1,3051; 15 1,2861; 16 1,2814; 17 1,2677;
+  **18 1,2470 (melhor)**; 19 1,2510; 20 1,2687; 21 1,2890;
+  22 1,3059; 23 1,3264 — cinco pioras seguidas (overfitting:
+  treino 0,8888 no melhor ponto) quando um reinício do
+  ambiente interrompeu o processo; o melhor checkpoint já
+  estava salvo. ~330 s/época na VM (CPU limitada por cota).
+- **Comparação e decisão**: melhor prova 1,2470 **não bate**
+  o 4/3/96 (1,1985 na época 40); empata com a época 60 dele
+  (1,2493) com 10,2× os parâmetros. Gate 0/20 nos dois;
+  geração dos dois é português com forma de frase, semântica
+  errada e palavras inventadas (ex. 20/12: "é uma integidade
+  de usar entre a informações de partes e compração" para
+  buraco negro). Geração gulosa na VM: ~982 tok/s contra
+  ~13,2 mil tok/s do menor. **O `conversa.bin` continua o
+  4/3/96** (100 épocas, ajuste no dataset completo); o 20/12
+  fica em `abr-treino-atencao/conversa-20-12-160-melhor.bin`
+  (fora do repo) para quando o dataset crescer. Maior com
+  300 KB decorou; não generalizou melhor.
+- **Telefone (estimativa)**: pesos+KV 17,65 MiB; com o núcleo
+  compacto materializado (~507 MiB), ~525 MiB; geração
+  estimada 100–300 caracteres/s no A32 (não medido no
+  aparelho); treino nessa escala é inviável no telefone.
+- **Verificação**: build limpo 0 erros/0 warnings; suíte
+  **3705 ok, 0 falharam** (3667 + 38: resolução 20/12 →
+  dim 160/FFN 640, parâmetros/KV exatos, dim inválida
+  recusada, causalidade e gradiente na topologia 20/12,
+  checkpoint 20/12 ida-e-volta com pesos idênticos,
+  checkpoint padrão 4/3/96 continua carregando). A suíte
+  treina por cima do `conversa.bin`; o modelo final foi
+  restaurado e conferido por hash depois dos testes.
+- Próximo passo sugerido pelos números: dataset maior antes
+  de modelo maior (ou medir um meio-termo 8/6); publicar só
+  com o "Pública" do Sergio.
+
+## Atenção causal — 2026-12-13 (local, não publicado; versão continua 0.9.3)
+
+Pedido do Sergio: "Ataca a arquitetura de geração (atenção)".
+O gargalo era medido: a média de contexto (saco de caracteres,
+MLP H=16, K=16) estacionou a perda em 1,8944 em 500 épocas no
+dataset dele e gerava sopa de letras; o gate mental rejeitava
+19/20 perguntas do dataset. Desenho completo em `ATENCAO.md`.
+
+### O que foi construído
+
+- `network/atencao.c/.h`: transformer decoder-only do zero
+  (C11, stdlib+libm, nenhum modelo externo): 4 cabeças, dim 96,
+  3 camadas, contexto 224 caracteres, FFN 384, embeddings
+  posicionais aprendidos, cabeça de saída amarrada, AdamW com
+  aquecimento+cosseno e recorte de norma, geração com cache KV,
+  temperatura/top-k e penalidade de repetição.
+  **369.729 parâmetros, 1,41 MiB de pesos, cache KV 0,49 MiB.**
+- Realização honesta: a atenção multiplica Q·Kᵀ com valores que
+  mudam a cada token; sinapse estática INT8 do núcleo não faz
+  multiplicação dinâmica, então a importação para o núcleo
+  recusa modelo com atenção em vez de fingir. Os neurônios da
+  atenção são unidades float treinadas por gradiente no código
+  do ABR; o caminho do núcleo continua para modelos antigos.
+- Formato de checkpoint **v6** (bloco de atenção); v1–v5 e
+  vocabulário antigo de 64 continuam carregando; modelo sem
+  atenção continua salvo em v4/v5. `--atencao` em
+  treinar/continuar/retomar (implica `--char`; modelo já
+  treinado sem atenção não é convertido em silêncio).
+- Conversar/servir/gerar usam a atenção por padrão quando o
+  modelo a tem: prompt = fala preparada + quebra de linha (o
+  formato do dataset), resposta até 200 caracteres (antes 40),
+  temperatura 0,7/top-k 10. Identidade, conta, fato, entidade
+  desconhecida e gate mental intactos. Treino contínuo/
+  autônomo e a perda do `/dormir` despacham para a atenção.
+
+### Medição (prova segurada: 286 exemplos, 10%, fora do treino)
+
+- Linha de base (MLP antigo): perda na prova 2,1019; gate
+  rejeitou 19/20; geração "aua ared aa atzea atzed...".
+- Atenção, 60 épocas (lr 0,002, lote 24×224): prova época 10
+  1,7203, época 20 1,3238, época 30 1,2112, **época 40 1,1985
+  (melhor)**, época 50 1,2087, época 60 1,2493; perda de treino
+  final 0,6978. Depois, ajuste fino no dataset completo
+  (incluindo a prova, +40 épocas lr 0,0008; 100 no total) para
+  o `conversa.bin` final (perda de treino 0,5729) — os números
+  de prova acima são de antes desse ajuste, sem vazamento.
+  Dois consertos medidos no conversar: prompt capitalizado
+  (o dataset treina maiúscula inicial; minúscula desabava a
+  geração) e lr 10x menor da atenção em texto curto (3 trocas
+  do treino autônomo com lr cheia apagavam o dataset).
+- Gate depois: **0/20 rejeitadas** (confiança 0,57–0,75). A
+  geração virou português com forma de frase — ex.: "ginástica
+  é uma reposição ao longo de minerais diferentes." — mas a
+  semântica ainda erra e há palavras inventadas ("metrótpole",
+  "dignastâncias"). Honesto: o gate agora aceita frase fluente
+  errada; ele mede confiança/ancoragem, não verdade. O salto
+  medido é sopa de letras → português plausível no domínio;
+  resposta certa ainda pede mais treino/dataset maior/modelo
+  maior.
+- Geração: 200 tokens em 0,015 s na VM com harness otimizado
+  (~13 mil tok/s); no binário normal (-O2) ~120 tokens em
+  60 ms incluindo carga. Telefone ainda não medido.
+
+### Verificação
+
+- Build limpo 0 erros/0 warnings; suíte **3667 ok, 0 falharam**
+  (3604 + 63 da atenção: pesos somam 1, futuro exatamente 0,
+  causalidade, gradiente analítico = numérico, treino reduz
+  perda, checkpoint v6 ida-e-volta com pesos idênticos, núcleo
+  recusa importar atenção, conversa pelo caminho da atenção,
+  conta continua regra, ativar em modelo treinado é recusado).
+- `servir` com modelo de atenção: `/cirurgia` 200, chat
+  respondendo pelo caminho novo.
+
+### Limites e próximo passo
+
+- Cérebro pequeno em ~300 KB: forma de português no domínio,
+  fato ainda não. Prova piora depois da época 40 (decora).
+- Treino no telefone é lento; geração é leve.
+- Próximo: dataset maior/mais épocas com prova, contexto de
+  conversa no prompt, opiniões próprias; publicar só com o
+  "Pública" do Sergio (a árvore local já divergia de
+  `d593eba8` pela troca de dataset).
+
+## Troca de dataset + alfabeto completo + neurônios + bugs do DeepSeek — 2026-12-13 (local, não publicado; versão continua 0.9.3)
+
+Pedido do Sergio: apagar os datasets de treino do ABR e usar o
+dataset novo dele (`dataset-v1_0_ux93.txt`), com o requisito
+"Ele tem que usar os neurônios para gerar as respostas tipo com
+treino + todas informações alfabética numéricas imojis etcs" e,
+na sequência, verificar/corrigir os 6 bugs relatados pelo
+DeepSeek. Nenhum modelo externo (o próprio ABR é o modelo).
+
+### Dataset: apagado, mantido, convertido
+
+- **Apagados** (recuperáveis no histórico do GitHub, commit
+  `d593eba8`): `data/conversa.txt`, `data/conversa-treino.txt`,
+  `data/exemplo.txt`, `data/exemplo2.txt`, `data/conversas.txt`
+  (log gerado), `treino-char/` (7 arquivos) e
+  `treino-pack4/girias.txt`.
+- **Mantidos**: `data/conceitos.txt` (base de conhecimento do
+  motor cognitivo, não é corpus de treino),
+  `data/tags/README.md` e `data/novos/README.md` (formatos).
+- **Novo**: `data/dataset-v1.txt` (original dele, 454.149 bytes,
+  11.448 linhas, 2.863 blocos) e `data/dataset-v1-treino.txt`
+  (convertido, 298.942 bytes, 5.724 linhas, 2.862 exemplos; 1
+  bloco órfão sem pergunta pulado; ~1.100 marcadores quebrados
+  `|THINK|>`/`|MINIGPT|>` tolerados). Conversão reproduzível:
+  `python3 tools/converter_dataset.py`. Formato: linhas
+  alternadas pergunta/resposta sem marcadores (é assim que o
+  conversar monta o prompt e a geração corta na 1ª frase). O
+  `<|THINK|>` ficou fora do treino de propósito: como linha do
+  meio, o modelo geraria o pensamento e a resposta seria
+  cortada fora; ele continua guardado no arquivo original.
+  Sufixo "(curta)"/"(resposta curta)" removido da pergunta (é
+  instrução de estilo, não pergunta). Símbolos preservados:
+  116 caracteres distintos no arquivo convertido.
+
+### Alfabeto completo (62 -> 127) e migração
+
+- Alfabeto de caracteres: 62 -> **127** (vocabulário fixo
+  64 -> **129**): os 62 originais primeiro, mesmos ids;
+  acréscimos no fim — acentos extras (è ì ò ù ä ë ï ö ÿ ñ),
+  pontuação/símbolos ASCII (% + / = < > ^ _ | ~ @ # $ & * [ ]
+  { } \ `), matemática (° º ª § × ÷ ² ³ ⁵ ⁺ π → √ ∛) e 20
+  emojis (😀 😂 😊 😍 🤔 👍 👎 ❤ 🔥 🎉 🐱 🐶 🌍 ☀ 🌙 ⭐ 💡
+  📚 🤖 🧠), 1 token por codepoint UTF-8. Todos os 116
+  caracteres do dataset estão cobertos (maiúsculas dobram).
+- **Checkpoint antigo continua carregando**: modelo char de
+  vocabulário 64 carrega expandido para 129, ids/pesos antigos
+  intactos; salvar depois grava no tamanho novo. Teste com
+  arquivo v3 de 64 escrito à mão + geração com emoji após
+  ensino ("oi 😀" -> cérebro gera 😀).
+- Layout do cérebro generalizado para 129 saídas (5 fatias de
+  32): linear K=16 = 10.454 neurônios; MLP H=16 = 63.149
+  (cabe no bloco de ativação de 65.536; H=32/64 não cabem
+  mais em K=16 — limite medido e documentado).
+
+### Neurônios gerando: padrão, treino e limite honesto
+
+- Geração no cérebro virou o **padrão** com modelo de
+  caracteres em `gerar`, `conversar` e `servir`
+  (`--sem-cerebro` volta para a tabela). Identidade, conta e
+  fato da base continuam caminhos de regra/fato, marcados no
+  raciocínio — não são geração disfarçada.
+- Treino do modelo atual (`conversa.bin`, caracteres, K=16,
+  dim 64, MLP H=16): calibração 3 épocas linear perda 2,2119
+  vs MLP16 2,0824; 250 épocas lr 0,10 perda **2,0644**
+  (71.510.000 tokens, 15m19s); fine-tune 250 épocas lr 0,01
+  perda **1,8944** (143.020.000 tokens no total, +13m03s).
+  Modelo de palavras medido antes: vocabulário 7.116, 80
+  épocas, perda 2,0313 (27m26s) — geração lixo com atrator
+  "seguro" (guardado como `conversa-palavras.bin`, não
+  publicado).
+- **Limite honesto**: mesmo treinado, o modelo de caracteres
+  gera sopa de letras com atratores ("gra gegra aa atzea
+  atzegad nagegaa...") para "o que é um buraco negro?" — a
+  arquitetura (média de contexto = saco de caracteres) não
+  aprende 2.862 Q&A diversos; num subconjunto de 40 linhas a
+  perda também estaciona (~2,06 a lr 0,10; 1,67 com fine-tune).
+  Penalidade de repetição nova quebra loops de período 1..24,
+  mas não cria conhecimento. No conversar, a avaliação mental
+  rejeita a sopa e responde "Não entendi, Senhor. Pode
+  reformular?" — honesto, sem fingir. Próximo passo real:
+  arquitetura com ordem de verdade (atenção/convolução) ou
+  dataset menor e repetitivo; não é falta de épocas.
+
+### Bugs do DeepSeek: reproduzidos e corrigidos
+
+1. **Identidade estreita** — reproduzido ("qual é o seu nome"
+   gerava lixo). Sinônimos ("qual é o seu nome", "como você se
+   chama", "seu nome" etc.) respondem da identidade. Teste.
+2. **Qualquer input ensinava conceito** — mecanismo
+   reproduzido (ensino pendente + contains). Correções:
+   `kb_search` por palavra inteira (fronteira), possessivos
+   (seu/sua/meu...) na lista de enchimento, `chat_ensinar`
+   recusa alvo só de stopword e explicação de uma palavra só,
+   fala de uma palavra cancela o ensino pendente. Testes.
+3. **Entidade desconhecida** — reproduzido ("vc conhece o
+   deepseek" gerava lixo). Intenções conhece/sabe sobre/existe:
+   fora da base -> "Não conheço deepseek, Senhor."; na base ->
+   "Conheço sim, Senhor. <definição>". Testes.
+4. **Colapso de geração** — reproduzido no modelo novo
+   (atratores repetidos). Penalidade de repetição no
+   `cg_gerar` (período 1..24) + gate abaixo; "oi" não colapsa
+   mais para frase pronta — a geração fraca é rejeitada e vira
+   "Não entendi, Senhor. Pode reformular?" (limite do modelo,
+   medido acima).
+5. **/dormir** — o replay já treinava (gradiente via
+   `cont_resume_text`); "0 consolidados" é outra contagem
+   (promoção curto->longo prazo). Agora mede perda antes e
+   depois (`cont_avaliar_texto`, `perda_antes`): teste prova
+   perda caindo no replay.
+6. **Segunda chance 0,28** — gate de ancoragem: confiança
+   abaixo de 0,35 sem palavra de conteúdo da fala na resposta
+   não aceita; rejeição com geração vira "Não entendi, Senhor.
+   Pode reformular?".
+
+Efeitos provados no conversar (cópia limpa): "qual é o seu
+nome" -> identidade; "vc conhece o deepseek" -> "Não conheço
+deepseek, Senhor."; "oi" -> não ensina conceito nem colapsa;
+"2+2" -> "2 + 2 = 4, Senhor."; perguntas do dataset ->
+"Não entendi..." honesto (geração rejeitada).
+
+Build do zero 0 erros/0 warnings; suíte completa verde (ver
+relatório da rodada); demo-vm, demo-integracao e demo-tags
+rodando (tags: teste P0,932/R0,804/top1 1,000/F1 0,863, igual
+ao publicado). Publicar a troca é decisão do Sergio — as
+deleções precisam de commits de deleção separados no snapshot.
+
+
 ## Acerto de tags adaptativo (dataset em arquivos) — 2026-12-13 (local, não publicado; versão continua 0.9.3)
 
 Pedido do Sergio ("O abr acertar tags", aprovado com

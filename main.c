@@ -154,7 +154,14 @@ static int extrair_flag_cerebro(int *argc, char **argv)
 {
     int a, achou = 0;
     for (a = 2; a < *argc; a++) {
-        if (strcmp(argv[a], "--cerebro") == 0) {
+        if (strcmp(argv[a], "--sem-cerebro") == 0) {
+            int b;
+            achou = -1;
+            for (b = a; b + 1 < *argc; b++)
+                argv[b] = argv[b + 1];
+            (*argc)--;
+            a--;
+        } else if (strcmp(argv[a], "--cerebro") == 0) {
             int b;
             achou = 1;
             for (b = a; b + 1 < *argc; b++)
@@ -249,6 +256,10 @@ static int aplicar_mlp(AutoregressiveNet *net, int mlp_req,
     int h;
     if (mlp_req == 0)
         return 0;
+    if (net->attn) {
+        printf("erro: modelo com atenção não usa --mlp (arquiteturas diferentes)\n");
+        return 1;
+    }
     h = mlp_req < 0 ? net->dim : mlp_req;
     if (h < 1 || h > AR_MLP_MAX_H) {
         printf("erro: --mlp=%d fora do intervalo 1..%d\n", mlp_req,
@@ -271,6 +282,126 @@ static int aplicar_mlp(AutoregressiveNet *net, int mlp_req,
            h == net->dim ? " — inicialização identidade (parte da "
                            "função atual)"
                          : "");
+    return 0;
+}
+
+/* Pedido de atenção da CLI: --atencao e/ou qualquer flag de
+ * configuração (--cabecas=N, --camadas=N, --contexto=N, --ff=N;
+ * --dim=N entra pelo dim_req de sempre). Campo 0 = não pedido:
+ * na criação resolve o padrão, num modelo que já tem atenção só
+ * valida o que foi pedido. */
+typedef struct {
+    int ativa;
+    int contexto;
+    int dim;
+    int cabecas;
+    int camadas;
+    int ff;
+} PedidoAtencao;
+
+/* Extrai uma flag --nome=N de argv: devolve N, 0 se ausente ou
+ * -1 se o valor não for um inteiro positivo limpo. */
+static int extrair_flag_config(int *argc, char **argv, const char *nome)
+{
+    int a, achou = 0;
+    size_t len = strlen(nome);
+    for (a = 2; a < *argc; a++) {
+        if (strncmp(argv[a], nome, len) == 0 && argv[a][len] == '=') {
+            int b;
+            char *fim = NULL;
+            long valor = strtol(argv[a] + len + 1, &fim, 10);
+            achou = (fim && *fim == '\0' && valor > 0 &&
+                     valor <= 100000) ? (int)valor : -1;
+            for (b = a; b + 1 < *argc; b++)
+                argv[b] = argv[b + 1];
+            (*argc)--;
+            a--;
+        }
+    }
+    return achou;
+}
+
+static PedidoAtencao extrair_pedido_atencao(int *argc, char **argv)
+{
+    PedidoAtencao pedido;
+    int a;
+    memset(&pedido, 0, sizeof(pedido));
+    for (a = 2; a < *argc; a++) {
+        if (strcmp(argv[a], "--atencao") == 0) {
+            int b;
+            pedido.ativa = 1;
+            for (b = a; b + 1 < *argc; b++)
+                argv[b] = argv[b + 1];
+            (*argc)--;
+            a--;
+        }
+    }
+    pedido.cabecas = extrair_flag_config(argc, argv, "--cabecas");
+    pedido.camadas = extrair_flag_config(argc, argv, "--camadas");
+    pedido.contexto = extrair_flag_config(argc, argv, "--contexto");
+    pedido.ff = extrair_flag_config(argc, argv, "--ff");
+    if (pedido.cabecas || pedido.camadas || pedido.contexto ||
+        pedido.ff)
+        pedido.ativa = 1; /* configurar implica --atencao */
+    return pedido;
+}
+
+/* Aplica o pedido de atenção: valida a configuração pedida,
+ * ativa numa rede nova ou confere num modelo que já a tem.
+ * Modelo já treinado sem atenção NÃO é convertido em silêncio
+ * (arquitetura nova = treino novo). */
+static int aplicar_atencao(AutoregressiveNet *net,
+                           const PedidoAtencao *pedido,
+                           const char *modelo)
+{
+    if (!pedido->ativa)
+        return 0;
+    if (pedido->contexto < 0 || pedido->contexto > 512 ||
+        pedido->dim < 0 || pedido->dim > 1024 ||
+        pedido->cabecas < 0 || pedido->cabecas > 128 ||
+        pedido->camadas < 0 || pedido->camadas > 32 ||
+        pedido->ff < 0 || pedido->ff > 8192) {
+        printf("erro: configuração de atenção fora do intervalo "
+               "(contexto 4..512, dim 4..1024, cabecas 1..128, "
+               "camadas 1..32, ff 4..8192)\n");
+        return 1;
+    }
+    if (pedido->dim > 0 && pedido->cabecas > 0 &&
+        pedido->dim % pedido->cabecas != 0) {
+        printf("erro: --dim=%d não é divisível por --cabecas=%d\n",
+               pedido->dim, pedido->cabecas);
+        return 1;
+    }
+    if (net->attn) {
+        AtencaoNet *a = net->attn;
+        if ((pedido->contexto && pedido->contexto != a->contexto) ||
+            (pedido->dim && pedido->dim != a->dim) ||
+            (pedido->cabecas && pedido->cabecas != a->cabecas) ||
+            (pedido->camadas && pedido->camadas != a->camadas) ||
+            (pedido->ff && pedido->ff != a->ff)) {
+            printf("erro: o modelo '%s' já tem atenção %d cabeças, "
+                   "dim %d, %d camadas, contexto %d, ff %d; a "
+                   "configuração pedida diverge (arquitetura nova "
+                   "= treino novo)\n",
+                   modelo, a->cabecas, a->dim, a->camadas,
+                   a->contexto, a->ff);
+            return 1;
+        }
+        return 0;
+    }
+    if (ar_atencao_ativar_config(net, pedido->contexto, pedido->dim,
+                                 pedido->cabecas, pedido->camadas,
+                                 pedido->ff) != 0) {
+        printf("erro: --atencao só cria atenção em modelo de caracteres novo; '%s' já foi treinado sem atenção — treine um modelo novo com --atencao --char\n",
+               modelo);
+        return 1;
+    }
+    printf("atenção causal ativada: %d cabeças, dim %d, %d camadas, contexto %d, ff %d, %zu parâmetros (%.2f MiB de pesos, cache KV %.2f MiB) — formato v6\n",
+           net->attn->cabecas, net->attn->dim, net->attn->camadas,
+           net->attn->contexto, net->attn->ff,
+           atn_n_params(net->attn),
+           (double)atn_bytes_pesos(net->attn) / 1048576.0,
+           (double)atn_bytes_cache_kv(net->attn) / 1048576.0);
     return 0;
 }
 
@@ -307,7 +438,7 @@ static void usage(const char *prog)
     printf("  %s nucleo           semeia 2.000 neurônios (teto: 5 milhões) e mede a ativação esparsa\n", prog);
     printf("  %s nucleo cheio     materializa o núcleo compacto de 5M (INT8, 4 B/sinapse) e mede a RAM\n", prog);
     printf("  %s tokens \"texto\"   codifica e decodifica um texto\n", prog);
-    printf("  %s treinar <arq.txt> [epocas] [saida] [--char] [--mlp[=H]] [--dim=N]  treina a rede e salva o modelo (padrão: 100 épocas, abr.bin)\n", prog);
+    printf("  %s treinar <arq.txt> [epocas] [saida] [--char] [--mlp[=H]] [--atencao] [--cabecas=N] [--camadas=N] [--dim=N] [--contexto=N] [--ff=N]  treina a rede e salva o modelo (padrão: 100 épocas, abr.bin)\n", prog);
     printf("  %s continuar <modelo> <novo.txt> [epocas] [saida] [replay.txt] [--char] [--mlp[=H]] [--lr=X]  continua o treino com texto novo (padrão: 50 épocas, atualiza o modelo)\n", prog);
     printf("  %s retomar <checkpoint> <texto.txt> [epocas] [saida] [--char] [--mlp[=H]] [--lr=X]  continua um treino interrompido (padrão: 50 épocas)\n", prog);
     printf("  %s info <modelo>  mostra os dados do modelo salvo\n", prog);
@@ -340,8 +471,10 @@ static void usage(const char *prog)
     printf("  %s observar <pasta> [modelo] [epocas]  treino autônomo: treina cada .txt novo da pasta e move para <pasta>/treinados/ (padrão: conversa.bin, 50 épocas; o `servir` varre data/novos/ ao iniciar)\n", prog);
     printf("  %s dormir [memoria.txt] [conceitos.txt] [modelo.bin]  sono: replay dos episódios salientes do hipocampo, consolidação e poda do núcleo (ver CEREBRO-HUMANO.md)\n", prog);
     printf("  %s test             roda a suíte de testes\n", prog);
-    printf("  --char  modo caracteres: gera letra por letra com alfabeto fixo de 62 caracteres (ver MODO-CARACTERES.md); em treinar, cria o modelo; nos demais, só valida o modo do arquivo\n");
+    printf("  --char  modo caracteres: gera letra por letra com alfabeto fixo de 127 caracteres (acentos, símbolos, matemática, emojis) (ver MODO-CARACTERES.md); em treinar, cria o modelo; nos demais, só valida o modo do arquivo\n");
     printf("  --mlp[=H]  camada escondida MLP (tanh) sobre a média de contexto, formato v5 (ver MODELO.md §13.5d e CEREBRO-GERACAO.md); sem número, H = dimensão do modelo e a inicialização é identidade (parte da função atual); num modelo que já tem MLP, só valida o tamanho; o cérebro realiza a camada como grupos de neurônios com limiares diferentes\n");
+    printf("  --atencao  atenção causal de verdade (transformer pequeno do zero, formato v6, implica --char): a ordem do contexto entra no cálculo, em vez da média que apaga a ordem; só cria em modelo novo — modelo já treinado sem atenção não é convertido em silêncio (ver ATENCAO.md)\n");
+    printf("  --cabecas=N --camadas=N --contexto=N --ff=N  configuração da atenção ao criar o modelo (padrão: 4 cabeças, 3 camadas, contexto 224, ff = 4*dim; sem --dim, a dim sobe para cabecas*8 quando 96 não divide — 20 cabeças -> dim 160); num modelo que já tem atenção, só valida\n");
     printf("  --dim=N  dimensão dos embeddings ao criar o modelo em treinar (padrão: 16 palavras, 64 caracteres); nos demais comandos a dimensão vem do arquivo\n");
     printf("  --cerebro  geração no cérebro (só com --char): o modelo é importado para dentro do núcleo e a geração nasce da ativação dos neurônios, sem consultar a tabela (ver CEREBRO-GERACAO.md); modo temporal por padrão, ABR_CEREBRO_MODO=uniforme alterna para o uniforme; ABR_CEREBRO_SOFTMAX_T=<T> calibra as probs (padrão 4,0, medido); ABR_CEREBRO_TEMP=<T> amostra entre as 3 maiores (padrão 1,0 = argmax)\n");
 }
@@ -780,7 +913,8 @@ static char *ler_arquivo(const char *path, long *out_len)
  * a dimensão padrão do modo (--dim=N). */
 static int treinar_texto_mem(const char *texto, long len, int epochs,
                              const char *out_path, int char_mode,
-                             int mlp_req, int dim_req)
+                             int mlp_req, int dim_req,
+                             const PedidoAtencao *atn_req)
 {
     Vocabulary v;
     AutoregressiveNet net;
@@ -802,9 +936,14 @@ static int treinar_texto_mem(const char *texto, long len, int epochs,
         return 1;
     }
     net.char_mode = char_mode ? 1 : 0;
+    if (aplicar_atencao(&net, atn_req, out_path)) {
+        ar_free(&net);
+        vocab_free(&v);
+        return 1;
+    }
     printf("ABR %s — treino da rede autorregressiva\n", ABR_VERSION);
     printf("modo: %s | epocas: %d | contexto: %d | dim: %d | lr: %.2f\n",
-           char_mode ? "caracteres (vocabulario fixo 64)"
+           char_mode ? "caracteres (vocabulario fixo 129)"
                      : "palavras",
            epochs, net.context, net.dim, (double)net.lr);
     snprintf(ckpt, sizeof(ckpt), "%s.ckpt", out_path);
@@ -850,7 +989,8 @@ static int treinar_texto_mem(const char *texto, long len, int epochs,
 /* Treina a rede autorregressiva com um arquivo de texto e salva o
  * modelo (rede + vocabulário) em arquivo. */
 static int cmd_treinar(const char *path, int epochs, const char *out_path,
-                       int char_mode, int mlp_req, int dim_req)
+                       int char_mode, int mlp_req, int dim_req,
+                       const PedidoAtencao *atn_req)
 {
     char *texto;
     long len = 0;
@@ -863,7 +1003,7 @@ static int cmd_treinar(const char *path, int epochs, const char *out_path,
     }
     printf("arquivo: %s (%ld bytes)\n", path, len);
     rc = treinar_texto_mem(texto, len, epochs, out_path, char_mode, mlp_req,
-                           dim_req);
+                           dim_req, atn_req);
     free(texto);
     return rc;
 }
@@ -877,7 +1017,8 @@ static int cmd_treinar(const char *path, int epochs, const char *out_path,
 static int continuar_texto_mem(const char *model_path, const char *texto,
                                long len, const char *replay, int epochs,
                                const char *out_path, int char_req,
-                               int mlp_req, double lr_req)
+                               int mlp_req, double lr_req,
+                               const PedidoAtencao *atn_req)
 {
     Vocabulary v;
     AutoregressiveNet net;
@@ -901,7 +1042,8 @@ static int continuar_texto_mem(const char *model_path, const char *texto,
         vocab_free(&v);
         return 1;
     }
-    if (aplicar_mlp(&net, mlp_req, model_path)) {
+    if (aplicar_atencao(&net, atn_req, model_path) ||
+        aplicar_mlp(&net, mlp_req, model_path)) {
         ar_free(&net);
         vocab_free(&v);
         return 1;
@@ -951,7 +1093,8 @@ static int continuar_texto_mem(const char *model_path, const char *texto,
 static int cmd_continuar(const char *model_path, const char *path,
                          int epochs, const char *out_path,
                          const char *replay_path, int char_req,
-                         int mlp_req, double lr_req)
+                         int mlp_req, double lr_req,
+                               const PedidoAtencao *atn_req)
 {
     char *texto, *replay = NULL;
     long len = 0, rlen = 0;
@@ -971,7 +1114,7 @@ static int cmd_continuar(const char *model_path, const char *path,
         }
     }
     printf("texto novo: %s (%ld bytes)\n", path, len);
-    rc = continuar_texto_mem(model_path, texto, len, replay, epochs, out_path, char_req, mlp_req, lr_req);
+    rc = continuar_texto_mem(model_path, texto, len, replay, epochs, out_path, char_req, mlp_req, lr_req, atn_req);
     free(texto);
     free(replay);
     return rc;
@@ -982,7 +1125,8 @@ static int cmd_continuar(const char *model_path, const char *path,
  * (-1 = sem checar); `mlp_req` é o pedido --mlp (0 = nenhum). */
 static int cmd_retomar(const char *ckpt_path, const char *path,
                        int epochs, const char *out_path, int char_req,
-                       int mlp_req, double lr_req)
+                       int mlp_req, double lr_req,
+                               const PedidoAtencao *atn_req)
 {
     char *texto;
     long len = 0;
@@ -1015,7 +1159,8 @@ static int cmd_retomar(const char *ckpt_path, const char *path,
         vocab_free(&v);
         return 1;
     }
-    if (aplicar_mlp(&net, mlp_req, ckpt_path)) {
+    if (aplicar_atencao(&net, atn_req, ckpt_path) ||
+        aplicar_mlp(&net, mlp_req, ckpt_path)) {
         free(texto);
         ar_free(&net);
         vocab_free(&v);
@@ -1120,14 +1265,21 @@ static int cmd_info(const char *model_path)
     }
     printf("ABR %s — info do modelo\n", ABR_VERSION);
     printf("arquivo: %s\n", model_path);
-    printf("modo: %s\n", net.char_mode ? "caracteres (vocabulario fixo de 64)"
+    printf("modo: %s\n", net.char_mode ? "caracteres (vocabulario fixo de 129)"
                                        : "palavras");
     printf("contexto: %d | dimensão: %d | lr: %.2f\n",
            net.context, net.dim, (double)net.lr);
     printf("arquitetura: %s\n",
-           net.mlp_h > 0 ? "MLP (camada escondida tanh)" : "log-linear");
+           net.attn ? "atenção causal (transformer pequeno, formato v6)"
+           : net.mlp_h > 0 ? "MLP (camada escondida tanh)" : "log-linear");
     if (net.mlp_h > 0)
         printf("unidades escondidas: %d\n", net.mlp_h);
+    if (net.attn)
+        printf("atenção: %d cabeças, %d camadas, ff %d, contexto %d, %zu parâmetros, %.2f MiB de pesos, cache KV %.2f MiB\n",
+               net.attn->cabecas, net.attn->camadas, net.attn->ff,
+               net.attn->contexto, atn_n_params(net.attn),
+               (double)atn_bytes_pesos(net.attn) / 1048576.0,
+               (double)atn_bytes_cache_kv(net.attn) / 1048576.0);
     printf("vocabulario: %d %s\n", (int)vocab_size(&v),
            net.char_mode ? "caractere(s) (fixo)" : "palavra(s)");
     printf("epocas treinadas: %llu | tokens treinados: %llu\n",
@@ -1290,6 +1442,15 @@ static int cmd_gerar(const char *prompt, int n_tokens,
     n_prompt = net.char_mode
                    ? tokenizer_encode_char(prompt, prompt_ids, cap)
                    : tokenizer_encode(&v, prompt, prompt_ids, cap);
+    /* Neurônios por padrão com modelo de caracteres. Modelo com
+     * atenção já gera pelos neurônios com ordem: não importa
+     * para o núcleo INT8 (sinapse estática não faz QK^T). */
+    if (net.attn)
+        usar_cerebro = -1;
+    if (usar_cerebro == 0 && net.char_mode)
+        usar_cerebro = 1;
+    if (usar_cerebro < 0)
+        usar_cerebro = 0;
     /* --cerebro: importa o modelo para dentro do núcleo e gera
      * por ele, antes de qualquer impressão (a tabela não é
      * consultada na geração). */
@@ -1325,6 +1486,28 @@ static int cmd_gerar(const char *prompt, int n_tokens,
             n_steps = n_passos_cerebro;
             memcpy(steps, passos_cerebro,
                    n_steps * sizeof(GenStep));
+        } else if (net.attn) {
+            AtencaoPasso pa[GEN_MAX_STEPS];
+            size_t pi;
+            n_gerados = atn_gerar(net.attn, prompt_ids,
+                                  (size_t)n_prompt, n_tokens, out_ids,
+                                  pa, GEN_MAX_STEPS, &n_steps,
+                                  0.8, 10, 0);
+            for (pi = 0; pi < n_steps; pi++) {
+                int ci;
+                const char *w = vocab_word(&v, pa[pi].token);
+                memset(&steps[pi], 0, sizeof(GenStep));
+                snprintf(steps[pi].chosen, GEN_WORD_MAX, "%s",
+                         w ? w : "?");
+                steps[pi].prob_chosen = pa[pi].prob_escolhido;
+                steps[pi].n_cand = pa[pi].n_cand;
+                for (ci = 0; ci < pa[pi].n_cand && ci < 3; ci++) {
+                    const char *cw = vocab_word(&v, pa[pi].cand[ci]);
+                    snprintf(steps[pi].cand_word[ci], GEN_WORD_MAX,
+                             "%s", cw ? cw : "?");
+                    steps[pi].cand_prob[ci] = pa[pi].cand_prob[ci];
+                }
+            }
         } else {
             n_gerados = gen_generate_top3(&net, &v, prompt_ids,
                                           (size_t)n_prompt, n_tokens,
@@ -1618,10 +1801,10 @@ static int cmd_ensinar(const char *base_path, const char *model_path,
         fclose(f);
         printf("modelo '%s' existe: treino contínuo (sem replay).\n", model_path);
         rc = continuar_texto_mem(model_path, texto, (long)strlen(texto),
-                                 NULL, epochs, model_path, -1, 0, 0.0);
+                                 NULL, epochs, model_path, -1, 0, 0.0, 0);
     } else {
         printf("modelo '%s' nao existe: treino inicial.\n", model_path);
-        rc = treinar_texto_mem(texto, (long)strlen(texto), epochs, model_path, 0, 0, 0);
+        rc = treinar_texto_mem(texto, (long)strlen(texto), epochs, model_path, 0, 0, 0, 0);
     }
     free(texto);
     kb_free(&kb);
@@ -1902,7 +2085,7 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
                    n_imp, kb_path);
     }
     /* Sem modelo passado, usa conversa.bin quando existe (o modelo
-     * treinado com data/conversa-treino.txt, sem marcadores). */
+     * treinado com data/dataset-v1-treino.txt, sem marcadores). */
     if (!model_path) {
         FILE *f = fopen("conversa.bin", "rb");
         if (f) {
@@ -1939,8 +2122,21 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
                    model_path);
         }
     } else {
-        printf("sem modelo de conversa — respostas só com fatos (treine um: abr treinar data/conversa-treino.txt 100 conversa.bin).\n");
+        printf("sem modelo de conversa — respostas só com fatos (treine um: abr treinar data/dataset-v1-treino.txt 250 conversa.bin --char --mlp=16).\n");
     }
+    /* Geração pelos neurônios é o padrão (requisito do Sergio):
+     * modelo de caracteres carrega direto para dentro do núcleo.
+     * --sem-cerebro volta para a tabela (comparação/depuração). */
+    if (usar_cerebro == 0 && has_net && net.char_mode && !net.attn)
+        usar_cerebro = 1;
+    if (has_net && net.attn) {
+        usar_cerebro = 0;
+        printf("atenção causal: %d cabeças, dim %d, %d camadas, contexto %d, %zu parâmetros — a geração nasce dos neurônios com ordem.\n",
+               net.attn->cabecas, net.attn->dim, net.attn->camadas,
+               net.attn->contexto, atn_n_params(net.attn));
+    }
+    if (usar_cerebro < 0)
+        usar_cerebro = 0;
     /* --cerebro precisa de um modelo de caracteres carregado: sem
      * ele não há o que importar para o núcleo. */
     if (usar_cerebro && (!has_net || !net.char_mode)) {
@@ -2066,13 +2262,13 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
         cog_usar_cerebro(&eng, &cg);
         tem_cerebro = 1;
         if (net.mlp_h > 0)
-            printf("cérebro: modelo de caracteres MLP importado para o núcleo (64 caracteres, %d unidades escondidas em grupos de neurônios, %d neurônios do modelo, modo %s) — a geração nasce da ativação.\n",
+            printf("cérebro: modelo de caracteres MLP importado para o núcleo (129 caracteres, %d unidades escondidas em grupos de neurônios, %d neurônios do modelo, modo %s) — a geração nasce da ativação.\n",
                    net.mlp_h,
                    cg_n_modelo_neuronios_mlp(net.context, net.mlp_h),
                    cerebro_modo_temporal() ? "temporal" : "uniforme");
         else
-            printf("cérebro: modelo de caracteres importado para o núcleo (64 caracteres, %d sinapses, modo %s) — a geração nasce da ativação.\n",
-                   (2 * 64 * net.context + 2) * 32,
+            printf("cérebro: modelo de caracteres importado para o núcleo (129 caracteres, %d sinapses, modo %s) — a geração nasce da ativação.\n",
+                   cg_n_modelo_neuronios(net.context) * 32,
                    cerebro_modo_temporal() ? "temporal" : "uniforme");
     }
     mem_set_context(&m, "conversa com o usuário");
@@ -2179,7 +2375,9 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
          * salva no arquivo da base), não uma resposta gerada. Uma
          * pergunta nova cancela o ensino pendente. */
         if (ensino_alvo[0] != '\0') {
-            if (eh_pergunta_simples(linha)) {
+            if (eh_pergunta_simples(linha) || !strchr(linha, ' ')) {
+                /* Pergunta nova ou fala de uma palavra ("oi",
+                 * "abr") cancela o ensino: não é explicação. */
                 ensino_alvo[0] = '\0';
             } else {
                 const char *destino = kb_path ? kb_path : "conceitos.txt";
@@ -2315,6 +2513,10 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
              * mecanismo principal (não como reforço): quantos
              * passos a fileira rodou e quais potenciais foram
              * lidos. */
+            if (r.usou_atencao) {
+                printf("  %s├ geração com atenção causal: %zu passo(s) letra por letra (ordem do contexto no cálculo)%s\n",
+                       UI_DIM, r.n_steps, UI_RESET);
+            }
             if (r.usou_cerebro) {
                 printf("  %s├ geração no cérebro: %llu passo(s), %llu disparo(s), maior potencial %d, menor %d, %zu saturada(s)%s\n",
                        UI_DIM,
@@ -2330,7 +2532,8 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
          * (a explicação vira conceito). Qualquer outra resposta
          * limpa o ensino pendente. */
         if (r.nao_sei && r.cog.target[0] != '\0' &&
-            (r.cog.type == COG_O_QUE || r.cog.type == COG_QUEM))
+            (r.cog.type == COG_O_QUE || r.cog.type == COG_QUEM ||
+             r.cog.nao_conhece))
             snprintf(ensino_alvo, sizeof(ensino_alvo), "%s",
                      r.cog.target);
         else
@@ -3197,7 +3400,7 @@ static int cmd_demo_mental(void)
     printf("ABR %s — demo do ambiente mental\n", ABR_VERSION);
     printf("base '%s': %d conceito(s)%s\n", base, (int)kb_count(&c.kb),
            model ? " | modelo de conversa: 'conversa.bin'" :
-                   " | sem modelo de conversa (treine um: abr treinar data/conversa-treino.txt 100 conversa.bin)");
+                   " | sem modelo de conversa (treine um: abr treinar data/dataset-v1-treino.txt 250 conversa.bin --char --mlp=16)");
     for (i = 0; perguntas[i]; i++) {
         CogAnswer ans;
         MentResult sim;
@@ -4364,8 +4567,7 @@ int main(int argc, char **argv)
     int cerebro_req = 0;
     if (strcmp(argv[1], "gerar") == 0 ||
         strcmp(argv[1], "conversar") == 0) {
-        if (extrair_flag_cerebro(&argc, argv))
-            cerebro_req = 1;
+        cerebro_req = extrair_flag_cerebro(&argc, argv);
     }
     /* --mlp[=H]: camada escondida. Só vale para os comandos de
      * treino; gerar/conversar leem a arquitetura do arquivo. */
@@ -4374,6 +4576,16 @@ int main(int argc, char **argv)
         strcmp(argv[1], "continuar") == 0 ||
         strcmp(argv[1], "retomar") == 0) {
         mlp_req = extrair_flag_mlp(&argc, argv);
+    }
+    /* --atencao: atenção causal (formato v6), implica --char. */
+    PedidoAtencao atn_req;
+    memset(&atn_req, 0, sizeof(atn_req));
+    if (strcmp(argv[1], "treinar") == 0 ||
+        strcmp(argv[1], "continuar") == 0 ||
+        strcmp(argv[1], "retomar") == 0) {
+        atn_req = extrair_pedido_atencao(&argc, argv);
+        if (atn_req.ativa)
+            char_req = 1;
     }
     /* --lr=X: taxa do ajuste fino. Só continuar/retomar. */
     double lr_req = 0.0;
@@ -4385,10 +4597,17 @@ int main(int argc, char **argv)
             return 1;
         }
     }
-    /* --dim=N: dimensão ao criar o modelo. Só treinar. */
+    /* --dim=N: dimensão ao criar o modelo; com atenção, é a dim
+     * do transformer (validada contra o arquivo em
+     * continuar/retomar). */
     int dim_req = 0;
-    if (strcmp(argv[1], "treinar") == 0)
+    if (strcmp(argv[1], "treinar") == 0 ||
+        strcmp(argv[1], "continuar") == 0 ||
+        strcmp(argv[1], "retomar") == 0) {
         dim_req = extrair_flag_dim(&argc, argv);
+        if (atn_req.ativa)
+            atn_req.dim = dim_req;
+    }
     if (strcmp(argv[1], "demo") == 0)
         return demo();
     if (strcmp(argv[1], "demo-vivo") == 0)
@@ -4421,7 +4640,7 @@ int main(int argc, char **argv)
         if (epochs > 10000)
             epochs = 10000;
         return cmd_treinar(argv[2], epochs, out, char_req == 1 ? 1 : 0,
-                           mlp_req, dim_req);
+                           mlp_req, dim_req, &atn_req);
     }
     if (strcmp(argv[1], "continuar") == 0) {
         int epochs = 50;
@@ -4444,7 +4663,7 @@ int main(int argc, char **argv)
         if (epochs > 10000)
             epochs = 10000;
         return cmd_continuar(argv[2], argv[3], epochs, out, replay, char_req,
-                             mlp_req, lr_req);
+                             mlp_req, lr_req, &atn_req);
     }
     if (strcmp(argv[1], "retomar") == 0) {
         int epochs = 50;
@@ -4464,7 +4683,7 @@ int main(int argc, char **argv)
         if (epochs > 10000)
             epochs = 10000;
         return cmd_retomar(argv[2], argv[3], epochs, out, char_req,
-                           mlp_req, lr_req);
+                           mlp_req, lr_req, &atn_req);
     }
     if (strcmp(argv[1], "info") == 0) {
         if (argc < 3) {

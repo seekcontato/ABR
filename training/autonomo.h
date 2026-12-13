@@ -6,7 +6,7 @@
  *
  *   (a) Aprender das conversas com ele: a cada troca no `conversar`
  *       e no `servir`, a troca vai para o log `data/conversas.txt`
- *       (mesmo formato de data/conversa.txt, para um dia virar
+ *       (formato de diálogo, para um dia virar
  *       corpus) e a rede treina com ela — poucas épocas por troca
  *       (AUTO_TREINO_EPOCAS), com o treino contínuo que já existe
  *       (`cont_train_new_text`: dedup por hash, lr reduzida,
@@ -88,7 +88,7 @@ int auto_eh_correcao(const char *fala);
  * também é recusa. Retorna 0 ou 1. */
 int auto_eh_recusa(const char *resposta);
 
-/* Registra uma troca no log (formato data/conversa.txt: "Senhor:
+/* Registra uma troca no log (formato de diálogo: "Senhor:
  * ...\nABR: ...\n"). `resposta` NULL registra só a fala. Retorna
  * 0 ou -1 (não conseguiu abrir o log — o treino continua mesmo
  * assim, o log é só registro). */
@@ -96,7 +96,7 @@ int auto_log_troca(const char *log_path, const char *fala,
                    const char *resposta);
 
 /* Monta o texto de treino de uma troca (fala + resposta, sem
- * marcadores, no formato de data/conversa-treino.txt: uma linha
+ * marcadores, no formato de data/dataset-v1-treino.txt: uma linha
  * por fala, com ponto final). `resposta` NULL monta só a fala.
  * Escreve em `out` (até out_size-1 bytes) e retorna 0, ou -1
  * (fala vazia ou não cabe). */

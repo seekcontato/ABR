@@ -41,6 +41,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "language/vocabulary.h"
+#include "network/atencao.h"
 
 #define AR_CONTEXT 4          /* quantos tokens de contexto (K) */
 #define AR_DIM 16             /* dimensão dos embeddings (D) */
@@ -53,6 +54,7 @@
 #define AR_FIM_ID 1
 #define AR_FORMAT_VERSION 4   /* versão do arquivo de pesos sem MLP (v4: + pesos posicionais aprendidos; v3: + modo palavra/caracteres; v2: + registro de textos treinados) */
 #define AR_FORMAT_VERSION_MLP 5  /* versão com camada escondida MLP (v5: v4 + bloco MLP antes do registro de hashes; ar_save só escreve v5 quando mlp_h > 0, para o binário publicado continuar lendo modelos lineares) */
+#define AR_FORMAT_VERSION_ATN 6  /* versão com atenção causal (v6: v4 + bloco de atenção antes do registro de hashes; ar_save só escreve v6 quando há atenção, para o binário publicado continuar lendo os modelos antigos) */
 #define AR_FORMAT_VERSION_MIN 1  /* versão mais antiga legível (v1: sem o registro) */
 #define AR_MLP_MAX_H 1024     /* teto de unidades escondidas aceito no arquivo/CLI */
 #define AR_MLP_LR_FACTOR 0.1f /* lr dos parâmetros MLP (V, c, U) = lr * fator: medido em 2026-12-11 — com lr cheio (0,10) o treino diverge (viés escondido explode, tanh satura, perda 5,28 > uniforme); com o fator, lr efetivo 0,01 e a perda de diálogos cai a 1,76 em 3 épocas (linear: 3,55) */
@@ -61,7 +63,7 @@ typedef struct {
     int context;      /* K: tokens de contexto */
     int dim;          /* D: dimensão dos embeddings */
     float lr;         /* taxa de aprendizagem (SGD) */
-    int char_mode;    /* 0 = modo palavras (padrão), 1 = modo caracteres (vocabulário fixo de 64, ver tokenizer.h) */
+    int char_mode;    /* 0 = modo palavras (padrão), 1 = modo caracteres (vocabulário fixo de 129, ver tokenizer.h) */
     int vocab_cap;    /* capacidade alocada das matrizes (nº de tokens) */
     float *emb;       /* [vocab_cap][dim]: embeddings de entrada */
     float *w;         /* [vocab_cap][dim]: pesos de saída */
@@ -83,6 +85,11 @@ typedef struct {
     float *mlp_v;     /* [mlp_h][dim]: contexto -> escondida */
     float *mlp_c;     /* [mlp_h]: viés da escondida */
     float *mlp_u;     /* [vocab_cap][mlp_h]: escondida -> saída */
+    /* Atenção causal (v6, 2026-12-13): quando attn != NULL, a
+     * geração/treino/previsão são do transformer pequeno
+     * (network/atencao.h) e emb/w/mlp ficam de enfeite para o
+     * formato. Só modo caracteres (vocabulário fixo de 129). */
+    AtencaoNet *attn;
     uint64_t trained_tokens;  /* tokens de treino processados */
     uint64_t epochs;          /* épocas completas de treino */
     uint64_t *text_hashes;    /* hashes (FNV-1a) dos textos já treinados (v0.4.0) */
@@ -152,6 +159,21 @@ int ar_hash_has(const AutoregressiveNet *net, uint64_t hash);
  * em silêncio). Retorna 0 ou -1. */
 int ar_mlp_ativar(AutoregressiveNet *net, int h);
 
+/* Ativa a atenção causal (configuração padrão de atencao.h) numa
+ * rede de caracteres ainda não treinada: troca contexto/dim para
+ * os da atenção e zera o MLP. Recusa converter modelo já treinado
+ * em silêncio (arquitetura nova = treino novo). Se já há atenção,
+ * não faz nada. Retorna 0 ou -1. */
+int ar_atencao_ativar(AutoregressiveNet *net);
+
+/* Igual, com configuração explícita (0 num campo = padrão
+ * resolvido por atn_init; contexto fica limitado a 512, o teto do
+ * cabeçalho do checkpoint). A configuração vai gravada no bloco
+ * v6 e volta igual na carga. */
+int ar_atencao_ativar_config(AutoregressiveNet *net, int contexto,
+                             int dim, int cabecas, int camadas,
+                             int ff);
+
 /* Peso posicional da posição p (0 = mais antiga, context-1 = mais
  * recente): pos_w[p] quando alocado, senão o linear (p+1)/soma(1..K).
  * É o que a importação do cérebro usa para realizar o perfil. */
@@ -167,7 +189,7 @@ int ar_save(const AutoregressiveNet *net, const Vocabulary *v,
 
 /* Carrega rede + vocabulário de um arquivo (o vocabulário é
  * reconstruído do arquivo; a rede é reinicializada com os pesos
- * salvos). Aceita v1 a v5. v1/v2 são sempre modo palavras; v3 traz
+ * salvos). Aceita v1 a v6. v1/v2 são sempre modo palavras; v3 traz
  * o modo no cabeçalho; v4 traz também os pesos posicionais (v<=3
  * carregam com o linear); v5 traz também a camada MLP. Retorna 0
  * ou -1. */

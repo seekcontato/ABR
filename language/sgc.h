@@ -29,7 +29,7 @@
  * hoje, conforme o modelo carregado:
  *   - tabela em modo palavras (`sgc_init`, como na v1.0.0);
  *   - tabela em modo caracteres (mesmo `sgc_init`: o vocabulário
- *     fixo de 64 decide a codificação/decodificação);
+ *     fixo de 129 decide a codificação/decodificação);
  *   - geração no cérebro (`sgc_init_cerebro`: o modelo de
  *     caracteres importado no núcleo, `cg_gerar` — a tabela não
  *     é consultada).
@@ -94,7 +94,7 @@ void sgc_init(Sgc *s, const AutoregressiveNet *net, Vocabulary *vocab,
               const char *target_name);
 
 /* Inicializa o SGC sobre a geração no cérebro: `cg` já importado
- * (cg_importar) e `vocab` o fixo de 64 caracteres. Sem importação
+ * (cg_importar) e `vocab` o fixo de 129 caracteres. Sem importação
  * ou com vocabulário de palavras, `sgc_generate` recusa (-1). */
 void sgc_init_cerebro(Sgc *s, CerebroGen *cg, Vocabulary *vocab,
                       const KnowledgeBase *kb, const Concept *target,

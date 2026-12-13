@@ -440,7 +440,9 @@ int ch_dormir(CerebroHumano *ch, AutoregressiveNet *net,
     size_t idx[CH_MAX_EPISODIOS];
     size_t i, n = 0;
     double soma_perda = 0.0;
+    double soma_antes = 0.0;
     int n_perda = 0;
+    int n_antes = 0;
     if (!ch)
         return -1;
     if (res)
@@ -486,6 +488,16 @@ int ch_dormir(CerebroHumano *ch, AutoregressiveNet *net,
                      strchr(".?!", ep->resposta[strlen(ep->resposta) - 1])
                          ? "" : ".");
             epocas = ep->saliencia > 0.75 ? 2 : 1;
+            /* Consolidação de verdade: o replay TREINA (gradiente
+             * via cont_resume_text). Mede a perda antes (0 épocas
+             * de avaliação) e depois para provar. */
+            {
+                double antes = cont_avaliar_texto(net, vocab, texto);
+                if (antes >= 0.0) {
+                    soma_antes += antes;
+                    n_antes++;
+                }
+            }
             perda = cont_resume_text(net, vocab, texto, epocas,
                                      NULL);
             if (perda >= 0.0) {
@@ -497,6 +509,7 @@ int ch_dormir(CerebroHumano *ch, AutoregressiveNet *net,
         if (res) {
             res->episodios_replay = feitos;
             res->perda_media = n_perda ? soma_perda / n_perda : -1.0;
+            res->perda_antes = n_antes ? soma_antes / n_antes : -1.0;
         }
     }
     if (mem && res)

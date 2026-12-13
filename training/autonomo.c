@@ -157,7 +157,7 @@ int auto_log_troca(const char *log_path, const char *fala,
     if (!log_path || !fala || !*fala)
         return -1;
     /* O log é o corpus futuro: as falas vão pontuadas, no formato
-     * de data/conversa.txt ("Senhor: oi."). */
+     * de diálogo ("Senhor: oi."). */
     copiar_sem_quebra(fala, fala_limpa, sizeof(fala_limpa));
     if (pontuar(fala_limpa, fala_p, sizeof(fala_p)) != 0)
         return -1;

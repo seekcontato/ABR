@@ -88,6 +88,10 @@ typedef struct {
                                      * local): "quem é você?" responde
                                      * com a identidade, não com o
                                      * corpus nem com a base */
+    int nao_conhece;                /* 1 = "não conheço X" honesto
+                                     * (intenção conhece/sabe sobre/
+                                     * existe com entidade fora da
+                                     * base) */
     int bio;                        /* 1 = a resposta é a memória
                                      * autobiográfica sobre o
                                      * hipocampo real: contagem e

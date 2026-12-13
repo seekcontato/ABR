@@ -88,13 +88,26 @@ static int name_equal(const char *a, const char *b)
     return eq;
 }
 
-/* 1 se `needle` aparece em `hay` (substring, sem diferenciar
- * maiúsculas/minúsculas e acentos). */
+/* 1 se o byte pode fazer parte de uma palavra (letra ASCII,
+ * dígito ou byte de sequência UTF-8). */
+static int byte_de_palavra(unsigned char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+           (c >= '0' && c <= '9') || c >= 0x80;
+}
+
+/* 1 se `needle` aparece em `hay` como PALAVRA INTEIRA (fronteira
+ * dos dois lados), sem diferenciar maiúsculas/minúsculas. Sem a
+ * fronteira, "seu" casava dentro de qualquer texto com "seu" e um
+ * conceito ensinado vazava para frases que só tinham a stopword
+ * (bug relatado em 2026-12-13). */
 static int lower_contains(const char *hay, const char *needle)
 {
     char *lh, *ln;
-    int found;
-    if (!hay || !needle)
+    const char *p;
+    size_t nl;
+    int found = 0;
+    if (!hay || !needle || !*needle)
         return 0;
     lh = lower_dup(hay);
     ln = lower_dup(needle);
@@ -103,7 +116,18 @@ static int lower_contains(const char *hay, const char *needle)
         free(ln);
         return 0;
     }
-    found = strstr(lh, ln) != NULL;
+    nl = strlen(ln);
+    p = lh;
+    while ((p = strstr(p, ln)) != NULL) {
+        int antes_ok = (p == lh) ||
+                       !byte_de_palavra((unsigned char)p[-1]);
+        int depois_ok = !byte_de_palavra((unsigned char)p[nl]);
+        if (antes_ok && depois_ok) {
+            found = 1;
+            break;
+        }
+        p++;
+    }
     free(lh);
     free(ln);
     return found;
