@@ -12,6 +12,7 @@
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,6 +25,9 @@
 #include "memory/memory.h"
 #include "network/autoregressive.h"
 #include "training/autonomo.h"
+#include "core/nucleo_memoria.h"
+#include "identity/identity.h"
+#include "identity/autobiografia.h"
 
 /* ---------------- parse da requisição ---------------- */
 
@@ -415,7 +419,7 @@ const char *srv_chat_page(void)
         "</head>\n"
         "<body>\n"
         "<h1>ABR — conversar com o Senhor</h1>\n"
-        "<p>Rodando localmente neste aparelho. Toque em 'pensamentos' para ver o que o ABR pensou antes de responder.</p>\n"
+        "<p>Rodando localmente neste aparelho. Toque em 'pensamentos' para ver o que o ABR pensou antes de responder. <a href='/cirurgia'>Ver a cirurgia da VM</a></p>\n"
         "<div id='log'></div>\n"
         "<form id='f'><input id='m' autocomplete='off' placeholder='Digite aqui, Senhor...' autofocus><button>Enviar</button></form>\n"
         "<script>\n"
@@ -443,7 +447,360 @@ const char *srv_chat_page(void)
         "</html>\n";
 }
 
-/* ---------------- socket ---------------- */
+/* ---------------- JSON da cirurgia (GET /api/vm) ---------------- */
+
+static int buf_add_num(char *out, size_t out_size, size_t *o,
+                       const char *fmt, double v)
+{
+    char num[96];
+    snprintf(num, sizeof(num), fmt, v);
+    return buf_add(out, out_size, o, num);
+}
+
+int srv_build_vm_json(const Vm *vm, const VmTransporte *transporte,
+                      int porta_plugins, char *out,
+                      size_t out_size)
+{
+    size_t o = 0;
+    char num[256];
+    VmEstado e;
+    int i, primeiro;
+
+    if (!vm || !out || out_size == 0)
+        return -1;
+    out[0] = '\0';
+    vm_estado_geral(vm, &e);
+    snprintf(num, sizeof(num),
+             "{\"tick\":%llu,\"plugins_ativos\":%d,"
+             "\"estado\":{\"dopamina\":%.3f,\"acetilcolina\":%.3f,"
+             "\"noradrenalina\":%.3f,\"serotonina\":%.3f,"
+             "\"saliencia\":%.3f,\"energia\":%.3f,\"sono\":%.3f,"
+             "\"talamo_limite\":%d,\"ram_bytes\":%zu,"
+             "\"ram_max_bytes\":%zu},",
+             (unsigned long long)e.tick, e.plugins_ativos,
+             e.dopamina, e.acetilcolina, e.noradrenalina,
+             e.serotonina, e.saliencia, e.energia,
+             e.necessidade_sono, e.talamo_limite,
+             e.ram_bytes, e.ram_max_bytes);
+    if (buf_add(out, out_size, &o, num) != 0)
+        return -1;
+
+    /* Transporte de plugins. */
+    if (transporte && transporte->listen_fd >= 0)
+        snprintf(num, sizeof(num),
+                 "\"transporte\":{\"ativo\":true,"
+                 "\"porta_plugins\":%d,\"conexoes\":%d,"
+                 "\"conexoes_total\":%llu,\"plugins_plugados\":%llu,"
+                 "\"sinais_aceitos\":%llu,\"sinais_recusados\":%llu,"
+                 "\"candidatos_aceitos\":%llu,"
+                 "\"candidatos_recusados\":%llu,\"recompensas\":%llu,"
+                 "\"linhas_malformadas\":%llu,"
+                 "\"desplugues_automaticos\":%llu},",
+                 porta_plugins,
+                 vmt_conexoes_ativas(transporte),
+                 (unsigned long long)transporte->conexoes_total,
+                 (unsigned long long)transporte->plugins_plugados,
+                 (unsigned long long)transporte->sinais_aceitos,
+                 (unsigned long long)transporte->sinais_recusados,
+                 (unsigned long long)transporte->candidatos_aceitos,
+                 (unsigned long long)
+                     transporte->candidatos_recusados,
+                 (unsigned long long)transporte->recompensas,
+                 (unsigned long long)transporte->linhas_malformadas,
+                 (unsigned long long)
+                     transporte->desplugues_automaticos);
+    else
+        snprintf(num, sizeof(num),
+                 "\"transporte\":{\"ativo\":false,"
+                 "\"porta_plugins\":%d},", porta_plugins);
+    if (buf_add(out, out_size, &o, num) != 0)
+        return -1;
+
+    /* Plugins registrados (inclusive desplugados/quarentena). */
+    if (buf_add(out, out_size, &o, "\"plugins\":[") != 0)
+        return -1;
+    primeiro = 1;
+    for (i = 0; i < VM_MAX_PLUGINS; i++) {
+        const VmPlugin *pl = &vm->plugins[i];
+        if (!pl->usado)
+            continue;
+        if (!primeiro && buf_add(out, out_size, &o, ",") != 0)
+            return -1;
+        primeiro = 0;
+        snprintf(num, sizeof(num), "{\"id\":%d,\"nome\":\"", pl->id);
+        if (buf_add(out, out_size, &o, num) != 0 ||
+            buf_add_esc(out, out_size, &o, pl->nome) != 0 ||
+            buf_add(out, out_size, &o, "\",\"versao\":\"") != 0 ||
+            buf_add_esc(out, out_size, &o, pl->versao) != 0)
+            return -1;
+        snprintf(num, sizeof(num),
+                 "\",\"porta\":\"%s\",\"estado\":\"%s\","
+                 "\"quarentena\":%s,"
+                 "\"orcamento\":{\"sinais_usados_ultimo_tick\":%d,"
+                 "\"sinais_limite\":%d,\"features_limite\":%d,"
+                 "\"ms_limite\":%d},\"sinais_aceitos\":%llu,"
+                 "\"sinais_descartados\":%llu,"
+                 "\"candidatos_aceitos\":%llu,\"violacoes\":%llu}",
+                 vm_porta_nome(pl->porta),
+                 vm_plugin_estado_nome(pl->estado),
+                 pl->estado == VM_PLUGIN_QUARENTENA
+                     ? "true" : "false",
+                 pl->sinais_ultimo_tick,
+                 pl->orcamento.sinais_por_tick,
+                 pl->orcamento.features_por_sinal,
+                 pl->orcamento.ms_por_tick,
+                 (unsigned long long)pl->sinais_aceitos,
+                 (unsigned long long)pl->sinais_descartados,
+                 (unsigned long long)pl->candidatos_aceitos,
+                 (unsigned long long)pl->violacoes);
+        if (buf_add(out, out_size, &o, num) != 0)
+            return -1;
+    }
+    if (buf_add(out, out_size, &o, "],\"sinais_recentes\":[") != 0)
+        return -1;
+
+    /* Sinais recentes, do mais novo para o mais velho. */
+    {
+        size_t k;
+        int mostrados = 0;
+        for (k = 0; k < vm->n_recentes && mostrados < 16; k++) {
+            size_t idx = (vm->proximo_recente +
+                          VM_MAX_SINAIS_RECENTES - 1 - k) %
+                         VM_MAX_SINAIS_RECENTES;
+            const VmSinalRecente *rec = &vm->recentes[idx];
+            int f;
+            if (mostrados > 0 &&
+                buf_add(out, out_size, &o, ",") != 0)
+                return -1;
+            mostrados++;
+            if (buf_add(out, out_size, &o,
+                        "{\"plugin\":\"") != 0 ||
+                buf_add_esc(out, out_size, &o, rec->plugin) != 0)
+                return -1;
+            snprintf(num, sizeof(num),
+                     "\",\"porta\":\"%s\",\"tick\":%llu,"
+                     "\"saliencia\":%.3f,\"caracteristicas\":[",
+                     vm_porta_nome(rec->porta),
+                     (unsigned long long)rec->tick,
+                     rec->saliencia);
+            if (buf_add(out, out_size, &o, num) != 0)
+                return -1;
+            for (f = 0; f < rec->n_features; f++) {
+                if (f > 0 && buf_add(out, out_size, &o, ",") != 0)
+                    return -1;
+                if (buf_add(out, out_size, &o,
+                            "{\"nome\":\"") != 0 ||
+                    buf_add_esc(out, out_size, &o,
+                                rec->features[f].nome) != 0 ||
+                    buf_add_num(out, out_size, &o,
+                                "\",\"intensidade\":%.3f}",
+                                rec->features[f].intensidade) != 0)
+                    return -1;
+            }
+            if (buf_add(out, out_size, &o, "]}") != 0)
+                return -1;
+        }
+    }
+    if (buf_add(out, out_size, &o, "],\"associacoes\":[") != 0)
+        return -1;
+
+    /* Associações mais fortes (top 64; total vai ao lado). */
+    {
+        int idx[VM_MAX_ASSOC];
+        int n = 0, j, mostradas;
+        for (i = 0; i < VM_MAX_ASSOC; i++)
+            if (vm->assoc[i].usado)
+                idx[n++] = i;
+        for (i = 0; i < n; i++) {
+            int melhor = i;
+            for (j = i + 1; j < n; j++)
+                if (vm->assoc[idx[j]].peso >
+                    vm->assoc[idx[melhor]].peso)
+                    melhor = j;
+            if (melhor != i) {
+                int t = idx[i];
+                idx[i] = idx[melhor];
+                idx[melhor] = t;
+            }
+        }
+        mostradas = n > 64 ? 64 : n;
+        for (i = 0; i < mostradas; i++) {
+            const VmAssociacao *a = &vm->assoc[idx[i]];
+            if (i > 0 && buf_add(out, out_size, &o, ",") != 0)
+                return -1;
+            if (buf_add(out, out_size, &o, "{\"de\":\"") != 0 ||
+                buf_add_esc(out, out_size, &o,
+                            vm->mapa[a->de].nome) != 0 ||
+                buf_add(out, out_size, &o, "\",\"para\":\"") != 0 ||
+                buf_add_esc(out, out_size, &o,
+                            vm->mapa[a->para].nome) != 0)
+                return -1;
+            snprintf(num, sizeof(num),
+                     "\",\"peso\":%.3f,\"usos\":%llu}",
+                     a->peso, (unsigned long long)a->usos);
+            if (buf_add(out, out_size, &o, num) != 0)
+                return -1;
+        }
+        snprintf(num, sizeof(num),
+                 "],\"associacoes_total\":%d,\"acoes\":{"
+                 "\"candidatos_total\":%llu,\"selecoes_total\":%llu,"
+                 "\"recompensas_total\":%llu,\"fila\":%zu,"
+                 "\"candidatos\":[",
+                 n,
+                 (unsigned long long)vm->candidatos_total,
+                 (unsigned long long)vm->selecoes_total,
+                 (unsigned long long)vm->recompensas_total,
+                 vm->n_acoes);
+        if (buf_add(out, out_size, &o, num) != 0)
+            return -1;
+    }
+    primeiro = 1;
+    for (i = 0; i < VM_MAX_CANDIDATOS_ACAO; i++) {
+        const VmAcaoCandidata *c = &vm->candidatos[i];
+        if (!c->usado)
+            continue;
+        if (!primeiro && buf_add(out, out_size, &o, ",") != 0)
+            return -1;
+        primeiro = 0;
+        if (buf_add(out, out_size, &o, "{\"contexto\":\"") != 0 ||
+            buf_add_esc(out, out_size, &o, c->contexto) != 0 ||
+            buf_add(out, out_size, &o, "\",\"acao\":\"") != 0 ||
+            buf_add_esc(out, out_size, &o, c->acao) != 0)
+            return -1;
+        snprintf(num, sizeof(num),
+                 "\",\"impulso\":%.3f,\"valor_ganglios\":%.3f,"
+                 "\"origem\":%d}",
+                 c->impulso,
+                 vm_valor_acao(vm, c->contexto, c->acao),
+                 c->origem);
+        if (buf_add(out, out_size, &o, num) != 0)
+            return -1;
+    }
+    if (buf_add(out, out_size, &o, "],\"ultima\":") != 0)
+        return -1;
+    if (vm->tem_ultima_acao) {
+        const VmAcaoSelecionada *u = &vm->ultima_acao;
+        if (buf_add(out, out_size, &o, "{\"contexto\":\"") != 0 ||
+            buf_add_esc(out, out_size, &o, u->contexto) != 0 ||
+            buf_add(out, out_size, &o, "\",\"acao\":\"") != 0 ||
+            buf_add_esc(out, out_size, &o, u->acao) != 0)
+            return -1;
+        snprintf(num, sizeof(num),
+                 "\",\"impulso\":%.3f,\"valor_ganglios\":%.3f,"
+                 "\"bonus_associacao\":%.3f,\"nota\":%.3f,"
+                 "\"tick\":%llu,\"recompensada\":%s,"
+                 "\"recompensa\":%.3f}",
+                 u->impulso, u->valor_ganglios,
+                 u->bonus_associacao, u->nota,
+                 (unsigned long long)u->tick,
+                 u->recompensada ? "true" : "false",
+                 u->recompensa);
+        if (buf_add(out, out_size, &o, num) != 0)
+            return -1;
+    } else if (buf_add(out, out_size, &o, "null") != 0) {
+        return -1;
+    }
+    if (buf_add(out, out_size, &o, ",\"historico\":[") != 0)
+        return -1;
+    {
+        size_t k;
+        int mostrados = 0;
+        for (k = 0; k < vm->n_historico_acoes &&
+                    mostrados < 16; k++) {
+            size_t idx = (vm->proximo_historico_acao +
+                          VM_MAX_HISTORICO_ACOES - 1 - k) %
+                         VM_MAX_HISTORICO_ACOES;
+            const VmAcaoSelecionada *h =
+                &vm->historico_acoes[idx];
+            if (mostrados > 0 &&
+                buf_add(out, out_size, &o, ",") != 0)
+                return -1;
+            mostrados++;
+            if (buf_add(out, out_size, &o,
+                        "{\"contexto\":\"") != 0 ||
+                buf_add_esc(out, out_size, &o, h->contexto) != 0 ||
+                buf_add(out, out_size, &o, "\",\"acao\":\"") != 0 ||
+                buf_add_esc(out, out_size, &o, h->acao) != 0)
+                return -1;
+            snprintf(num, sizeof(num),
+                     "\",\"nota\":%.3f,\"valor_ganglios\":%.3f,"
+                     "\"tick\":%llu,\"recompensada\":%s,"
+                     "\"recompensa\":%.3f}",
+                     h->nota, h->valor_ganglios,
+                     (unsigned long long)h->tick,
+                     h->recompensada ? "true" : "false",
+                     h->recompensa);
+            if (buf_add(out, out_size, &o, num) != 0)
+                return -1;
+        }
+    }
+    if (buf_add(out, out_size, &o, "]}}") != 0)
+        return -1;
+    return 0;
+}
+
+/* ---------------- página da cirurgia ---------------- */
+
+const char *srv_cirurgia_page(void)
+{
+    /* Polling simples (1 s): o servidor é sequencial, sem
+     * streaming. Tudo via textContent — nome de plugin e
+     * característica são texto, nunca HTML. */
+    return "<!DOCTYPE html>\n"
+        "<html lang='pt-BR'>\n"
+        "<head>\n"
+        "<meta charset='utf-8'>\n"
+        "<meta name='viewport' content='width=device-width, initial-scale=1'>\n"
+        "<title>ABR — cirurgia da VM</title>\n"
+        "<style>\n"
+        "body{font-family:sans-serif;margin:0 auto;max-width:760px;padding:12px;background:#f7f5ef;color:#222}\n"
+        "h1{font-size:20px;margin-bottom:4px}h2{font-size:16px;margin:16px 0 6px}\n"
+        "p{color:#555;font-size:14px}.cartao{border:1px solid #ccc;background:#fff;border-radius:8px;padding:10px;margin-bottom:10px}\n"
+        ".linha{margin:4px 0;font-size:14px}.fraco{color:#555}.alerta{color:#a00;font-weight:bold}\n"
+        "code{background:#eee;padding:1px 4px;border-radius:4px}\n"
+        "</style>\n"
+        "</head>\n"
+        "<body>\n"
+        "<h1>ABR — cirurgia da VM</h1>\n"
+        "<p>Plugins plugados no cérebro, sinais recentes, associações, ações dos gânglios da base e estado interno. Atualiza sozinho a cada segundo (polling; servidor sequencial, sem streaming). <a href='/'>Voltar ao chat</a></p>\n"
+        "<div class='cartao'><h2>Estado interno</h2><div id='estado'>carregando...</div></div>\n"
+        "<div class='cartao'><h2>Plugins</h2><div id='plugins'></div></div>\n"
+        "<div class='cartao'><h2>Sinais recentes</h2><div id='sinais'></div></div>\n"
+        "<div class='cartao'><h2>Associações aprendidas</h2><div id='assoc'></div></div>\n"
+        "<div class='cartao'><h2>Ações (gânglios da base)</h2><div id='acoes'></div></div>\n"
+        "<script>\n"
+        "function linha(pai,txt,cls){var d=document.createElement('div');d.className='linha '+(cls||'');d.textContent=txt;pai.appendChild(d);}\n"
+        "function limpar(id){var e=document.getElementById(id);e.textContent='';return e;}\n"
+        "function fmt(x){return Number(x).toFixed(2).replace('.',',');}\n"
+        "function atualizar(){\n"
+        " fetch('/api/vm').then(function(r){return r.json();}).then(function(j){\n"
+        "  var e=limpar('estado');\n"
+        "  linha(e,'tick '+j.tick+' · plugins ativos '+j.plugins_ativos+' · transporte '+(j.transporte.ativo?('ouvindo plugins em 127.0.0.1:'+j.transporte.porta_plugins):'inativo'));\n"
+        "  linha(e,'dopamina '+fmt(j.estado.dopamina)+' · acetilcolina '+fmt(j.estado.acetilcolina)+' · noradrenalina '+fmt(j.estado.noradrenalina)+' · serotonina '+fmt(j.estado.serotonina));\n"
+        "  linha(e,'saliência '+fmt(j.estado.saliencia)+' · energia '+fmt(j.estado.energia)+' · necessidade de sono '+fmt(j.estado.sono)+' · portão do tálamo '+j.estado.talamo_limite);\n"
+        "  var pl=limpar('plugins');\n"
+        "  if(!j.plugins.length)linha(pl,'nenhum plugin registrado ainda, Senhor.','fraco');\n"
+        "  j.plugins.forEach(function(p){linha(pl,p.nome+' ('+p.versao+') · porta '+p.porta+' · '+p.estado+' · orçamento '+p.orcamento.sinais_usados_ultimo_tick+'/'+p.orcamento.sinais_limite+' sinais · aceitos '+p.sinais_aceitos+' · descartados '+p.sinais_descartados+' · violações '+p.violacoes,p.quarentena?'alerta':'');});\n"
+        "  var si=limpar('sinais');\n"
+        "  if(!j.sinais_recentes.length)linha(si,'nenhum sinal ainda.','fraco');\n"
+        "  j.sinais_recentes.forEach(function(s){var f=s.caracteristicas.map(function(c){return c.nome+':'+fmt(c.intensidade);}).join(', ');linha(si,'tick '+s.tick+' · '+s.plugin+' ('+s.porta+', saliência '+fmt(s.saliencia)+') {'+f+'}');});\n"
+        "  var as=limpar('assoc');\n"
+        "  if(!j.associacoes.length)linha(as,'nenhuma associação ainda.','fraco');\n"
+        "  j.associacoes.forEach(function(a){linha(as,a.de+' -> '+a.para+' · peso '+fmt(a.peso)+' · usos '+a.usos);});\n"
+        "  var ac=limpar('acoes');\n"
+        "  linha(ac,'candidatos propostos '+j.acoes.candidatos_total+' · seleções '+j.acoes.selecoes_total+' · recompensas '+j.acoes.recompensas_total+' · fila '+j.acoes.fila);\n"
+        "  j.acoes.candidatos.forEach(function(c){linha(ac,'candidato: '+c.contexto+' -> '+c.acao+' · impulso '+fmt(c.impulso)+' · valor '+fmt(c.valor_ganglios));});\n"
+        "  if(j.acoes.ultima)linha(ac,'última ação: '+j.acoes.ultima.contexto+' -> '+j.acoes.ultima.acao+' · nota '+fmt(j.acoes.ultima.nota)+(j.acoes.ultima.recompensada?(' · recompensa '+fmt(j.acoes.ultima.recompensa)):' · aguardando recompensa'));\n"
+        "  j.acoes.historico.forEach(function(h){linha(ac,'tick '+h.tick+' · '+h.contexto+' -> '+h.acao+' · nota '+fmt(h.nota)+(h.recompensada?(' · recompensa '+fmt(h.recompensa)):''),'fraco');});\n"
+        " }).catch(function(){var e=document.getElementById('estado');e.textContent='não consegui ler /api/vm, Senhor.';});\n"
+        "}\n"
+        "atualizar();setInterval(atualizar,1000);\n"
+        "</script>\n"
+        "</body>\n"
+        "</html>\n";
+}
+
+/* ---------------- socket + hospedeiro (chat + VM) ---------------- */
 
 static int send_all(int fd, const char *buf, size_t len)
 {
@@ -528,10 +885,82 @@ static void aparar(char *s)
     s[fim - ini] = '\0';
 }
 
-static void atender_cliente(int fd, CogEngine *eng, Memory *mem,
-                            const char *mem_path, AutoAprendiz *ap,
-                            AutoregressiveNet *net, Vocabulary *v,
-                            const char *model_path)
+struct SrvHost {
+    Memory m;
+    KnowledgeBase kb;
+    CogEngine eng;
+    Identity identidade;
+    Vocabulary v;
+    AutoregressiveNet net;
+    AutoAprendiz ap;
+    int has_net;
+    Brain brain;
+    Life vida;
+    Nucleo5 n5;
+    int tem_brain;
+    int tem_n5;
+    Vm vm;
+    VmTransporte transporte;
+    int vm_ativa;
+    int lingua_id;            /* plugin interno de linguagem */
+    int http_fd;
+    int porta_http;
+    int silencioso;
+    char *mem_path;
+    char *model_path;         /* resolvido (pode ser conversa.bin) */
+    char *registro_path;
+    char *hipocampo_path;
+    char *nucleo_path;
+};
+
+static char *copiar_path(const char *path)
+{
+    size_t n;
+    char *copia;
+    if (!path)
+        return NULL;
+    n = strlen(path) + 1;
+    copia = malloc(n);
+    if (copia)
+        memcpy(copia, path, n);
+    return copia;
+}
+
+/* Persiste o que a VM aprendeu (registro + hipocampo/gânglios).
+ * O núcleo compacto só salva ao destruir: salvar a cada tick
+ * seria pesado num cérebro grande (limite honesto). */
+static void host_salvar_vm(SrvHost *host)
+{
+    if (host->registro_path)
+        vm_salvar_registro(&host->vm, host->registro_path);
+    if (host->hipocampo_path)
+        ch_salvar(&host->eng.ch, host->hipocampo_path);
+}
+
+/* Atualiza no motor as associações da VM para o resumo
+ * autobiográfico ("o que você lembra de mim?" no chat web conta
+ * também o que a VM aprendeu). */
+static void host_atualizar_bio_vm(SrvHost *host)
+{
+    size_t n = 0;
+    const char *de = NULL, *para = NULL;
+    double peso = 0.0;
+    int i;
+    for (i = 0; i < VM_MAX_ASSOC; i++) {
+        const VmAssociacao *a = &host->vm.assoc[i];
+        if (!a->usado)
+            continue;
+        n++;
+        if (a->peso > peso) {
+            peso = a->peso;
+            de = host->vm.mapa[a->de].nome;
+            para = host->vm.mapa[a->para].nome;
+        }
+    }
+    cog_definir_bio_vm(&host->eng, n, de, para, peso);
+}
+
+static void atender_cliente(SrvHost *host, int fd)
 {
     char *buf = malloc(SRV_MAX_REQUEST);
     char *json = malloc(SRV_MAX_JSON);
@@ -561,6 +990,26 @@ static void atender_cliente(int fd, CogEngine *eng, Memory *mem,
         const char *pagina = srv_chat_page();
         send_resposta(fd, 200, "OK", "text/html; charset=utf-8",
                       pagina, strlen(pagina));
+    } else if (strcmp(req.method, "GET") == 0 &&
+               strcmp(req.path, "/cirurgia") == 0) {
+        const char *pagina = srv_cirurgia_page();
+        send_resposta(fd, 200, "OK", "text/html; charset=utf-8",
+                      pagina, strlen(pagina));
+    } else if (strcmp(req.method, "GET") == 0 &&
+               strcmp(req.path, "/api/vm") == 0) {
+        if (srv_build_vm_json(&host->vm,
+                              host->vm_ativa
+                                  ? &host->transporte : NULL,
+                              host->vm_ativa
+                                  ? vmt_porta(&host->transporte)
+                                  : -1,
+                              json, SRV_MAX_JSON) != 0)
+            send_json_erro(fd, 500, "Internal Server Error",
+                           "estado da VM grande demais");
+        else
+            send_resposta(fd, 200, "OK",
+                          "application/json; charset=utf-8",
+                          json, strlen(json));
     } else if (strcmp(req.method, "POST") == 0 &&
                strcmp(req.path, "/api/chat") == 0) {
         char msg[SRV_MAX_MENSAGEM];
@@ -572,10 +1021,65 @@ static void atender_cliente(int fd, CogEngine *eng, Memory *mem,
             send_json_erro(fd, 400, "Bad Request", "mensagem inválida");
         } else {
             aparar(msg);
+            host_atualizar_bio_vm(host);
             if (msg[0] == '\0') {
                 send_json_erro(fd, 400, "Bad Request",
                                "mensagem vazia");
-            } else if (ment_reply(eng, msg, &chat, &sim) != 0) {
+            } else if (strcmp(msg, "/identidade") == 0 ||
+                       strcmp(msg, "/autobiografia") == 0) {
+                /* Comandos do conversar, também no chat web. */
+                memset(&chat, 0, sizeof(chat));
+                memset(&sim, 0, sizeof(sim));
+                if (msg[1] == 'i') {
+                    char desc[ID_DESCRIBE_MAX];
+                    chat.from_identity = 1;
+                    if (id_describe(&host->identidade, desc,
+                                    sizeof(desc)) == 0) {
+                        size_t dl = strlen(desc);
+                        if (dl >= sizeof(sim.answer))
+                            dl = sizeof(sim.answer) - 1;
+                        memcpy(sim.answer, desc, dl);
+                        sim.answer[dl] = '\0';
+                    }
+                } else {
+                    BioResumo bio_r;
+                    char texto[BIO_TEXTO_MAX];
+                    chat.bio = 1;
+                    bio_resumo(&host->eng.ch, "data/conversas.txt",
+                               &bio_r);
+                    if (host->eng.bio_vm_associacoes > 0) {
+                        char de[64] = "", para[64] = "";
+                        if (sscanf(host->eng.bio_vm_forte,
+                                   "%63s -> %63s", de, para) == 2)
+                            bio_definir_vm(&bio_r,
+                                           host->eng.bio_vm_associacoes,
+                                           de, para,
+                                           host->eng.bio_vm_peso);
+                    }
+                    if (bio_texto(&bio_r, texto, sizeof(texto)) == 0) {
+                        size_t tl = strlen(texto);
+                        if (tl >= sizeof(sim.answer))
+                            tl = sizeof(sim.answer) - 1;
+                        memcpy(sim.answer, texto, tl);
+                        sim.answer[tl] = '\0';
+                    }
+                }
+                sim.confidence = 1.0;
+                sim.state = MENT_CALMO;
+                snprintf(sim.motivo, sizeof(sim.motivo), "%s",
+                         chat.from_identity
+                             ? "identidade formalizada"
+                             : "memória autobiográfica (hipocampo)");
+                if (srv_build_chat_json(&chat, &sim, json,
+                                        SRV_MAX_JSON) != 0)
+                    send_json_erro(fd, 500, "Internal Server Error",
+                                   "resposta grande demais");
+                else
+                    send_resposta(fd, 200, "OK",
+                                  "application/json; charset=utf-8",
+                                  json, strlen(json));
+            } else if (ment_reply(&host->eng, msg, &chat,
+                                  &sim) != 0) {
                 send_json_erro(fd, 500, "Internal Server Error",
                                "não consegui responder");
             } else if (srv_build_chat_json(&chat, &sim, json,
@@ -590,16 +1094,22 @@ static void atender_cliente(int fd, CogEngine *eng, Memory *mem,
                  * mesma memória do `conversar`: salva a cada
                  * resposta, para não perder nada se o servidor
                  * parar. */
-                if (mem_path && mem_save(mem, mem_path) != 0)
+                if (host->mem_path &&
+                    mem_save(&host->m, host->mem_path) != 0 &&
+                    !host->silencioso)
                     printf("aviso: nao consegui salvar a memória em '%s'\n",
-                           mem_path);
+                           host->mem_path);
                 /* Treino autônomo (v0.9.3): depois de responder —
                  * a resposta já foi enviada, o treino não a atrasa.
                  * A troca pendente só é treinada se esta mensagem
                  * não a corrige. */
-                if (ap)
-                    auto_troca(ap, net, v, "data/conversas.txt",
-                               model_path, msg, sim.answer);
+                auto_troca(&host->ap,
+                           host->has_net ? &host->net : NULL,
+                           host->has_net ? &host->v : NULL,
+                           "data/conversas.txt",
+                           host->has_net ? host->model_path : NULL,
+                           msg, sim.answer);
+                host_salvar_vm(host);
             }
         }
     } else {
@@ -610,33 +1120,45 @@ static void atender_cliente(int fd, CogEngine *eng, Memory *mem,
     close(fd);
 }
 
-int srv_servir(int porta, const char *mem_path, const char *kb_path,
-               const char *model_path)
+SrvHost *srv_host_criar(const SrvHostOpcoes *opcoes)
 {
-    Memory m;
-    KnowledgeBase kb;
-    CogEngine eng;
-    Vocabulary v;
-    AutoregressiveNet net;
-    AutoAprendiz ap;
-    int has_net = 0;
-    int srv, opt = 1;
+    SrvHost *host;
+    const char *model_path;
     struct sockaddr_in addr;
+    int opt = 1, i;
 
-    mem_init(&m);
-    if (mem_path && mem_load(&m, mem_path) == 0)
+    if (!opcoes || opcoes->porta_http < 0 ||
+        opcoes->porta_http > 65535 || opcoes->porta_vm < -1 ||
+        opcoes->porta_vm > 65535)
+        return NULL;
+    host = calloc(1, sizeof(*host));
+    if (!host)
+        return NULL;
+    host->http_fd = -1;
+    host->transporte.listen_fd = -1;
+    host->silencioso = opcoes->silencioso;
+    host->mem_path = copiar_path(opcoes->mem_path);
+    host->registro_path = copiar_path(opcoes->registro_path);
+    host->hipocampo_path = copiar_path(opcoes->hipocampo_path);
+    host->nucleo_path = copiar_path(opcoes->nucleo_path);
+
+    mem_init(&host->m);
+    if (opcoes->mem_path && mem_load(&host->m, opcoes->mem_path) == 0 &&
+        !host->silencioso)
         printf("memória carregada de '%s' (longo prazo: %d, episódios: %d).\n",
-               mem_path, (int)mem_count(&m, MEM_LONGO_PRAZO),
-               (int)mem_count(&m, MEM_EPISODICA));
-    kb_init(&kb);
-    if (kb_path && kb_load(&kb, kb_path) >= 0) {
-        int n_imp = mem_import_kb(&m, &kb);
-        if (n_imp > 0)
+               opcoes->mem_path,
+               (int)mem_count(&host->m, MEM_LONGO_PRAZO),
+               (int)mem_count(&host->m, MEM_EPISODICA));
+    kb_init(&host->kb);
+    if (opcoes->kb_path && kb_load(&host->kb, opcoes->kb_path) >= 0) {
+        int n_imp = mem_import_kb(&host->m, &host->kb);
+        if (n_imp > 0 && !host->silencioso)
             printf("%d conceito(s) de '%s' no longo prazo.\n",
-                   n_imp, kb_path);
+                   n_imp, opcoes->kb_path);
     }
     /* Sem modelo passado, usa conversa.bin quando existe — igual
      * ao `conversar`. */
+    model_path = opcoes->model_path;
     if (!model_path) {
         FILE *f = fopen("conversa.bin", "rb");
         if (f) {
@@ -644,100 +1166,365 @@ int srv_servir(int porta, const char *mem_path, const char *kb_path,
             model_path = "conversa.bin";
         }
     }
+    host->model_path = copiar_path(model_path);
     if (model_path) {
         int ok = 0;
-        if (vocab_init(&v, 0) == 0) {
-            if (ar_init(&net, 0, 0, 0) == 0) {
-                if (ar_load(&net, &v, model_path) == 0)
+        if (vocab_init(&host->v, 0) == 0) {
+            if (ar_init(&host->net, 0, 0, 0) == 0) {
+                if (ar_load(&host->net, &host->v, model_path) == 0)
                     ok = 1;
                 else
-                    ar_free(&net);
+                    ar_free(&host->net);
             }
             if (!ok)
-                vocab_free(&v);
+                vocab_free(&host->v);
         }
         if (ok) {
-            has_net = 1;
-            printf("modelo de conversa: '%s' (vocabulário: %d palavra(s)).\n",
-                   model_path, (int)vocab_size(&v));
-        } else {
+            host->has_net = 1;
+            if (!host->silencioso)
+                printf("modelo de conversa: '%s' (vocabulário: %d palavra(s)).\n",
+                       model_path, (int)vocab_size(&host->v));
+        } else if (!host->silencioso) {
             printf("aviso: nao consegui carregar o modelo '%s' — respostas só com fatos.\n",
                    model_path);
         }
-    } else {
+    } else if (!host->silencioso) {
         printf("sem modelo de conversa — respostas só com fatos (treine um: abr treinar data/conversa-treino.txt 500 conversa.bin).\n");
     }
     /* Treino autônomo (v0.9.3): ao iniciar, varre data/novos/ por
      * .txt novos e treina cada um (os processados vão para
      * data/novos/treinados/). Sem pasta ou sem arquivo, nada
      * acontece. */
-    auto_init(&ap);
-    if (has_net) {
+    auto_init(&host->ap);
+    if (opcoes->varrer_novos && host->has_net) {
         AutoObsResultado obs;
-        int n_obs = auto_observar_pasta("data/novos", &net, &v,
-                                        model_path,
+        int n_obs = auto_observar_pasta("data/novos", &host->net,
+                                        &host->v, model_path,
                                         AUTO_OBSERVAR_EPOCAS, &obs);
-        if (n_obs > 0)
+        if (n_obs > 0 && !host->silencioso)
             printf("observar: 'data/novos': %d arquivo(s) — %d treinado(s), %d já treinado(s), %d erro(s), %d ignorado(s).\n",
                    obs.total, obs.treinados, obs.duplicados,
                    obs.erros, obs.ignorados);
     }
-    if (cog_init(&eng, &kb, &m,
-                 has_net ? &net : NULL,
-                 has_net ? &v : NULL) != 0) {
-        printf("erro: nao consegui criar o motor cognitivo\n");
-        if (has_net) {
-            ar_free(&net);
-            vocab_free(&v);
-        }
-        mem_free(&m);
-        kb_free(&kb);
-        return 1;
+    if (cog_init(&host->eng, &host->kb, &host->m,
+                 host->has_net ? &host->net : NULL,
+                 host->has_net ? &host->v : NULL) != 0) {
+        if (!host->silencioso)
+            printf("erro: nao consegui criar o motor cognitivo\n");
+        srv_host_destruir(host);
+        return NULL;
     }
-    mem_set_context(&m, "conversa com o usuário");
+    mem_set_context(&host->m, "conversa com o usuário");
 
-    srv = socket(AF_INET, SOCK_STREAM, 0);
-    if (srv < 0) {
-        printf("erro: nao consegui criar o socket\n");
-        goto falha;
+    /* Identidade formalizada (portada da v1.0.0 local): do
+     * arquivo quando configurado, senão a padrão em RAM — "quem
+     * é você?" no chat web responde com a identidade, igual ao
+     * conversar. O log alimenta a autobiografia. */
+    if (opcoes->identidade_path) {
+        if (id_load_or_default(&host->identidade,
+                               opcoes->identidade_path) &&
+            !host->silencioso)
+            printf("identidade carregada de '%s'.\n",
+                   opcoes->identidade_path);
+        else if (!host->silencioso)
+            printf("identidade padrão (sem '%s').\n",
+                   opcoes->identidade_path);
+    } else {
+        id_init_default(&host->identidade);
     }
-    setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+    cog_attach_identity(&host->eng, &host->identidade);
+    cog_set_log_path(&host->eng, "data/conversas.txt");
+
+    /* Hipocampo + gânglios + homeostase: o cérebro do servir é o
+     * mesmo do conversar (mesmo arquivo, quando configurado). */
+    if (host->hipocampo_path) {
+        int rc = ch_carregar(&host->eng.ch, host->hipocampo_path);
+        if (rc == 0 && !host->silencioso)
+            printf("hipocampo restaurado de '%s' (%zu episódio(s), %zu valor(es) nos gânglios).\n",
+                   host->hipocampo_path, host->eng.ch.hip.n,
+                   host->eng.ch.gan.n);
+        else if (rc < 0 && !host->silencioso)
+            printf("aviso: '%s' corrompido ou incompatível — hipocampo novo.\n",
+                   host->hipocampo_path);
+    }
+
+    /* Núcleo da VM: restaura nucleo.bin quando configurado e
+     * íntegro (mesmo cérebro do conversar); senão semeia 2.000
+     * no compacto. Sem nucleo_path (demo/testes), só o compacto
+     * semeado, sem tocar em arquivo nenhum. */
+    brain_init(&host->brain);
+    life_init(&host->vida);
+    n5_init(&host->n5);
+    if (host->nucleo_path) {
+        int tem_n5 = 0;
+        int rc = nucleo_carregar(host->nucleo_path, &host->brain,
+                                 &host->vida, &host->n5, &tem_n5);
+        if (rc == 0) {
+            host->tem_brain = 1;
+            host->tem_n5 = tem_n5;
+            cog_usar_nucleo(&host->eng, &host->brain);
+            if (tem_n5)
+                cog_usar_nucleo5(&host->eng, &host->n5);
+            if (!host->silencioso)
+                printf("núcleo restaurado de '%s' (compacto %zu neurônios).\n",
+                       host->nucleo_path,
+                       n5_n_neuronios(&host->n5));
+        } else {
+            if (rc < 0 && !host->silencioso)
+                printf("aviso: '%s' corrompido ou incompatível — semeando um núcleo novo.\n",
+                       host->nucleo_path);
+            brain_add_region(&host->brain, "entrada");
+            brain_add_region(&host->brain, "processamento");
+            brain_add_region(&host->brain, "saida");
+            brain_add_region(&host->brain, "memoria");
+            life_seed(&host->vida, &host->brain,
+                      LIFE_DEFAULT_NEURONS);
+            cog_usar_nucleo(&host->eng, &host->brain);
+            host->tem_brain = 1;
+        }
+    }
+    if (!host->tem_n5) {
+        if (n5_semear(&host->n5, LIFE_DEFAULT_NEURONS) == 0) {
+            host->tem_n5 = 1;
+            if (host->nucleo_path)
+                cog_usar_nucleo5(&host->eng, &host->n5);
+        }
+    }
+
+    /* VM sobre o mesmo cérebro: núcleo compacto + sistemas
+     * humanos do motor cognitivo. */
+    vm_init(&host->vm, host->tem_n5 ? &host->n5 : NULL,
+            &host->eng.ch);
+    if (host->registro_path)
+        vm_carregar_registro(&host->vm, host->registro_path);
+    /* Plugin interno de linguagem: ensina as palavras das
+     * características sensoriais no mesmo tick (co-ocorrência),
+     * como no demo-vm2. Repluga o do registro se já existir. */
+    host->lingua_id = 0;
+    for (i = 0; i < VM_MAX_PLUGINS; i++) {
+        VmPlugin *pl = &host->vm.plugins[i];
+        if (pl->usado && pl->porta == VM_LINGUAGEM &&
+            strcmp(pl->nome, "linguagem-servir") == 0 &&
+            pl->estado == VM_PLUGIN_DESPLUGADO) {
+            if (vm_replugar(&host->vm, pl->id) == 0)
+                host->lingua_id = pl->id;
+            break;
+        }
+    }
+    if (host->lingua_id == 0) {
+        VmManifesto m;
+        memset(&m, 0, sizeof(m));
+        m.nome = "linguagem-servir";
+        m.versao = "0.1";
+        m.porta = VM_LINGUAGEM;
+        m.esquema = VM_ESQUEMA;
+        m.orcamento.sinais_por_tick = 8;
+        m.orcamento.features_por_sinal = 16;
+        host->lingua_id = vm_plugar(&host->vm, &m);
+        if (host->lingua_id < 0)
+            host->lingua_id = 0;
+    }
+    vm_tick(&host->vm, NULL); /* cirurgia do plugin interno vale */
+
+    /* Transporte de plugins (falha aqui não derruba o chat). */
+    host->vm_ativa = 0;
+    if (opcoes->porta_vm >= 0) {
+        if (vmt_abrir(&host->transporte, opcoes->porta_vm) == 0)
+            host->vm_ativa = 1;
+        else if (!host->silencioso)
+            printf("aviso: nao consegui abrir o socket da VM na porta %d — chat sem plugins.\n",
+                   opcoes->porta_vm);
+    }
+
+    /* HTTP só em 127.0.0.1, escuta não-bloqueante para intercalar
+     * com o transporte da VM sem threads. */
+    host->http_fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (host->http_fd < 0) {
+        srv_host_destruir(host);
+        return NULL;
+    }
+    setsockopt(host->http_fd, SOL_SOCKET, SO_REUSEADDR, &opt,
+               sizeof(opt));
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
-    addr.sin_port = htons((unsigned short)porta);
+    addr.sin_port = htons((unsigned short)opcoes->porta_http);
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK); /* só local */
-    if (bind(srv, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
-        printf("erro: nao consegui ouvir na porta %d (já em uso?)\n",
-               porta);
-        close(srv);
-        goto falha;
+    if (bind(host->http_fd, (struct sockaddr *)&addr,
+             sizeof(addr)) != 0 ||
+        listen(host->http_fd, 8) != 0) {
+        if (!host->silencioso)
+            printf("erro: nao consegui ouvir na porta %d (já em uso?)\n",
+                   opcoes->porta_http);
+        srv_host_destruir(host);
+        return NULL;
     }
-    if (listen(srv, 8) != 0) {
-        printf("erro: nao consegui escutar na porta %d\n", porta);
-        close(srv);
-        goto falha;
+    {
+        socklen_t addr_len = sizeof(addr);
+        if (getsockname(host->http_fd, (struct sockaddr *)&addr,
+                        &addr_len) == 0)
+            host->porta_http = ntohs(addr.sin_port);
+        else
+            host->porta_http = opcoes->porta_http;
     }
-    printf("ABR — servir em http://127.0.0.1:%d (só local; Ctrl+C para parar)\n",
-           porta);
-    fflush(stdout);
-    for (;;) {
-        int fd = accept(srv, NULL, NULL);
-        if (fd < 0)
-            continue;
-        atender_cliente(fd, &eng, &m, mem_path, &ap,
-                        has_net ? &net : NULL,
-                        has_net ? &v : NULL,
-                        has_net ? model_path : NULL);
-    }
-    /* Nunca chega aqui (só com Ctrl+C); o SO fecha o socket. */
-    return 0;
+    return host;
+}
 
-falha:
-    if (has_net) {
-        ar_free(&net);
-        vocab_free(&v);
+int srv_host_porta_http(const SrvHost *host)
+{
+    return host ? host->porta_http : -1;
+}
+
+int srv_host_porta_vm(const SrvHost *host)
+{
+    return (host && host->vm_ativa)
+               ? vmt_porta(&host->transporte) : -1;
+}
+
+Vm *srv_host_vm(SrvHost *host)
+{
+    return host ? &host->vm : NULL;
+}
+
+VmTransporte *srv_host_transporte(SrvHost *host)
+{
+    return (host && host->vm_ativa) ? &host->transporte : NULL;
+}
+
+int srv_host_passo(SrvHost *host, int timeout_ms)
+{
+    uint64_t sinais_antes, cand_antes, rec_antes, desp_antes;
+    int aceitos = 0, i, precisa_tick = 0;
+    struct pollfd pfd;
+    int r;
+
+    if (!host || host->http_fd < 0)
+        return -1;
+    sinais_antes = host->transporte.sinais_aceitos;
+    cand_antes = host->transporte.candidatos_aceitos;
+    rec_antes = host->transporte.recompensas;
+    desp_antes = host->transporte.desplugues_automaticos;
+
+    /* 1. Plugins: coleta sinais/candidatos/recompensas. */
+    if (host->vm_ativa)
+        aceitos = vmt_passo(&host->transporte, &host->vm,
+                            timeout_ms);
+    /* Ensino por co-ocorrência: as palavras das características
+     * sensoriais mais fortes entram no mesmo tick. */
+    if (aceitos > 0 && host->lingua_id > 0 &&
+        host->transporte.tem_ultimo_sinal &&
+        (host->transporte.ultimo_sinal.porta == VM_VISAO ||
+         host->transporte.ultimo_sinal.porta == VM_AUDICAO)) {
+        VmFeature palavras[5];
+        int n = host->transporte.ultimo_sinal.n_features, k;
+        if (n > 5)
+            n = 5;
+        for (k = 0; k < n; k++) {
+            memset(&palavras[k], 0, sizeof(palavras[k]));
+            snprintf(palavras[k].nome, VM_NOME_MAX, "%s",
+                     host->transporte.ultimo_sinal
+                         .features[k].nome);
+            palavras[k].intensidade = 1.0;
+        }
+        vm_enviar(&host->vm, host->lingua_id, palavras,
+                  (size_t)n, 0.5);
     }
-    mem_free(&m);
-    kb_free(&kb);
-    return 1;
+    /* 2. Tick da VM se há cirurgia, sinal ou candidato pendente
+     * (a seleção dos gânglios roda dentro do tick). */
+    if (host->vm.n_fila > 0 || host->vm.n_candidatos > 0)
+        precisa_tick = 1;
+    for (i = 0; i < VM_MAX_PLUGINS && !precisa_tick; i++) {
+        int estado = host->vm.plugins[i].estado;
+        if (host->vm.plugins[i].usado &&
+            (estado == VM_PLUGIN_PENDENTE_PLUGAR ||
+             estado == VM_PLUGIN_PENDENTE_DESPLUGAR))
+            precisa_tick = 1;
+    }
+    if (precisa_tick)
+        vm_tick(&host->vm, NULL);
+    if (host->transporte.sinais_aceitos != sinais_antes ||
+        host->transporte.candidatos_aceitos != cand_antes ||
+        host->transporte.recompensas != rec_antes ||
+        host->transporte.desplugues_automaticos != desp_antes)
+        host_salvar_vm(host);
+
+    /* 3. HTTP: no máximo um cliente por passo. Sem VM, o timeout
+     * vale para o HTTP; com VM, ele já foi gasto no transporte. */
+    pfd.fd = host->http_fd;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    r = poll(&pfd, 1, host->vm_ativa ? 0 : timeout_ms);
+    if (r > 0 && (pfd.revents & POLLIN)) {
+        int fd = accept(host->http_fd, NULL, NULL);
+        if (fd >= 0) {
+            atender_cliente(host, fd);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+void srv_host_destruir(SrvHost *host)
+{
+    if (!host)
+        return;
+    if (host->vm_ativa)
+        vmt_fechar(&host->transporte, &host->vm);
+    host_salvar_vm(host);
+    if (host->nucleo_path && (host->tem_brain || host->tem_n5))
+        nucleo_salvar(host->nucleo_path,
+                      host->tem_brain ? &host->brain : NULL,
+                      &host->vida,
+                      host->tem_n5 ? &host->n5 : NULL);
+    if (host->http_fd >= 0)
+        close(host->http_fd);
+    if (host->has_net) {
+        ar_free(&host->net);
+        vocab_free(&host->v);
+    }
+    if (host->tem_brain)
+        brain_free(&host->brain);
+    if (host->tem_n5)
+        n5_free(&host->n5);
+    mem_free(&host->m);
+    kb_free(&host->kb);
+    free(host->mem_path);
+    free(host->model_path);
+    free(host->registro_path);
+    free(host->hipocampo_path);
+    free(host->nucleo_path);
+    free(host);
+}
+
+int srv_servir(int porta, const char *mem_path, const char *kb_path,
+               const char *model_path)
+{
+    SrvHostOpcoes opcoes;
+    SrvHost *host;
+
+    memset(&opcoes, 0, sizeof(opcoes));
+    opcoes.porta_http = porta;
+    opcoes.porta_vm = porta < 65535 ? porta + 1 : porta - 1;
+    opcoes.mem_path = mem_path;
+    opcoes.kb_path = kb_path;
+    opcoes.model_path = model_path;
+    opcoes.registro_path = VM_REGISTRO_PATH;
+    opcoes.hipocampo_path = CH_HIPOCAMPO_PATH;
+    opcoes.nucleo_path = NUCLEO_MEMORIA_PATH;
+    opcoes.identidade_path = ID_PATH;
+    opcoes.varrer_novos = 1;
+    host = srv_host_criar(&opcoes);
+    if (!host)
+        return 1;
+    printf("ABR — servir em http://127.0.0.1:%d (só local; Ctrl+C para parar)\n",
+           srv_host_porta_http(host));
+    printf("chat: http://127.0.0.1:%d/ | cirurgia da VM: http://127.0.0.1:%d/cirurgia\n",
+           srv_host_porta_http(host), srv_host_porta_http(host));
+    if (srv_host_porta_vm(host) > 0)
+        printf("plugins da VM em 127.0.0.1:%d (protocolo de linhas: PLUGAR/SINAL/CANDIDATO/ACAO/RECOMPENSA)\n",
+               srv_host_porta_vm(host));
+    fflush(stdout);
+    for (;;)
+        srv_host_passo(host, 25);
+    /* Nunca chega aqui (só com Ctrl+C); o SO fecha os sockets. */
+    return 0;
 }

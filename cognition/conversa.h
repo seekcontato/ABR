@@ -58,6 +58,10 @@ typedef struct {
     int from_fact;              /* 1 = fato da base, 0 = gerado pela rede */
     int nao_sei;                /* 1 = "não sei" (pergunta sem conceito
                                  * ou fala sem palavra conhecida) */
+    int from_identity;          /* 1 = resposta da identidade
+                                 * formalizada ("quem é você?") */
+    int bio;                    /* 1 = resposta autobiográfica
+                                 * (hipocampo real) */
     int conta;                  /* 1 = conta calculada pela regra
                                  * (v0.9.1, MODELO.md §19.3) */
     int usou_conhecimento;      /* 1 = a geração consultou o

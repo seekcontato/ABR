@@ -10,9 +10,17 @@
  *
  * A lógica testável (parse da requisição, escape JSON, extração
  * da mensagem e montagem da resposta) não usa socket: ela vive
- * aqui e é testada em `tests/teste_unidade.c`. Só o `srv_servir`
- * abre socket — e é sequencial (um cliente por vez, sem threads),
- * sem HTTPS e sem autenticação: só rede local, como o `luna serve`.
+ * aqui e é testada em `tests/teste_unidade.c`.
+ *
+ * Fase 3 da VM: o mesmo processo hospeda a máquina virtual do
+ * cérebro. Além do HTTP, ele abre o transporte de plugins
+ * (vm/transporte.c) em 127.0.0.1:(porta+1) e intercala, sem
+ * threads, passo do transporte + tick da VM + um cliente HTTP
+ * por vez. Rotas novas: GET /cirurgia (página da cirurgia, com
+ * polling) e GET /api/vm (JSON: plugins, orçamento, quarentena,
+ * sinais recentes, associações, ações e estado interno). O chat
+ * continua igual. Sequencial, sem streaming, sem HTTPS e sem
+ * autenticação: só rede local, como o `luna serve`.
  */
 #ifndef ABR_WEB_SERVER_H
 #define ABR_WEB_SERVER_H
@@ -20,6 +28,7 @@
 #include <stddef.h>
 #include "cognition/conversa.h"
 #include "mental/simulation.h"
+#include "vm/transporte.h"
 
 #define SRV_MAX_REQUEST 65536   /* maior requisição aceita, em bytes */
 #define SRV_MAX_JSON 65536      /* maior corpo JSON da resposta, em bytes */
@@ -68,6 +77,63 @@ int srv_extract_mensagem(const char *body, size_t len, char *out,
 int srv_build_chat_json(const ChatReply *chat, const MentResult *sim,
                         char *out, size_t out_size);
 
+/* JSON da cirurgia (GET /api/vm): estado interno, transporte,
+ * plugins (nome/porta/estado/orçamento usado e limite/
+ * quarentena), sinais recentes, associações mais fortes, ações
+ * (candidatos, última, histórico) — tudo escapado. `transporte`
+ * pode ser NULL (VM sem socket). Retorna 0 ou -1 se não couber. */
+int srv_build_vm_json(const Vm *vm, const VmTransporte *transporte,
+                      int porta_plugins, char *out,
+                      size_t out_size);
+
+/* A página da cirurgia (HTML + CSS + JS, em pt-BR): busca
+ * /api/vm por polling (1 s) e mostra plugins, sinais,
+ * associações, ações e estado interno. String estática. */
+const char *srv_cirurgia_page(void);
+
+/* Hospedeiro do `servir` (opaco): chat + VM no mesmo processo.
+ * Existe para o demo/testes rodarem o servidor de verdade em
+ * portas efêmeras, um passo por vez, sem travar para sempre. */
+typedef struct SrvHost SrvHost;
+
+typedef struct {
+    int porta_http;           /* 0 = efêmera */
+    int porta_vm;             /* 0 = efêmera; -1 = sem socket VM */
+    const char *mem_path;     /* NULL = memória só em RAM */
+    const char *kb_path;      /* NULL = sem base */
+    const char *model_path;   /* NULL = conversa.bin se existir */
+    const char *registro_path;/* NULL = não persiste registro VM */
+    const char *hipocampo_path;/* NULL = não persiste hipocampo */
+    const char *nucleo_path;  /* NULL = semeia 2.000, não salva */
+    const char *identidade_path; /* NULL = identidade padrão em RAM;
+                                  * senão carrega identidade.txt
+                                  * (formato [IDENTIDADE ABR 1]) */
+    int varrer_novos;         /* 1 = varre data/novos/ ao subir */
+    int silencioso;           /* 1 = sem printf de inicialização */
+} SrvHostOpcoes;
+
+/* Cria o hospedeiro: carrega memória/base/modelo/hipocampo/
+ * registro/núcleo (quando os caminhos são dados), semeia o
+ * núcleo compacto se preciso, pluga o plugin interno de
+ * linguagem (ensino por co-ocorrência dos sinais sensoriais) e
+ * abre HTTP + transporte VM em 127.0.0.1. NULL em erro fatal
+ * (HTTP não abriu); se só o socket VM falhar, o chat sobe e a
+ * página mostra a VM inativa. */
+SrvHost *srv_host_criar(const SrvHostOpcoes *opcoes);
+/* Um passo sequencial: coleta plugins (timeout curto), ensina
+ * palavras do sinal sensorial, roda o tick da VM se houver
+ * cirurgia/sinal/candidato pendente e atende no máximo um
+ * cliente HTTP. Retorna 1 se atendeu HTTP, 0 se só VM/idle,
+ * -1 em erro. */
+int srv_host_passo(SrvHost *host, int timeout_ms);
+int srv_host_porta_http(const SrvHost *host);
+int srv_host_porta_vm(const SrvHost *host); /* -1 = VM sem socket */
+Vm *srv_host_vm(SrvHost *host);
+VmTransporte *srv_host_transporte(SrvHost *host);
+/* Salva registro/hipocampo/núcleo (quando configurados), fecha
+ * sockets e libera tudo. */
+void srv_host_destruir(SrvHost *host);
+
 /* A página de chat (HTML + CSS + JS, em pt-BR). O JavaScript
  * posta em /api/chat e mostra a resposta com os pensamentos
  * recolhíveis por mensagem. Retorna um ponteiro para a string
@@ -78,7 +144,9 @@ const char *srv_chat_page(void);
  * (`kb_path`, NULL = sem base) e o modelo (`model_path`, NULL =
  * usa `conversa.bin` quando existe — igual ao `conversar`) e
  * atende em 127.0.0.1:`porta`, para sempre (sequencial, um
- * cliente por vez). Cada mensagem do chat usa e alimenta a mesma
+ * cliente por vez), hospedando também a VM: plugins em
+ * 127.0.0.1:(porta+1), página em /cirurgia, JSON em /api/vm.
+ * Cada mensagem do chat usa e alimenta a mesma
  * memória do `conversar` (salva depois de cada resposta).
  * Retorna 0 só em erro de inicialização (socket/bind/listen ou
  * motor sem base). */

@@ -413,9 +413,111 @@ traz esses sistemas para o ABR (desenho e medições em
   data/conceitos.txt, conversa.bin). No navegador do
   telefone, abra http://127.0.0.1:8080 (o servidor tem que
   estar rodando no Termux).
+- **Cirurgia da VM (fase 3)**: o mesmo `servir` hospeda a
+  máquina virtual do cérebro: plugins plugam por socket em
+  127.0.0.1:(porta+1) — padrão 8081 — com o protocolo de
+  linhas (`PLUGAR`/`SINAL`/`CANDIDATO`/`ACAO`/`RECOMPENSA`/
+  `ESTADO`/`DESPLUGAR`/`REPLUGAR`/`PING`), e a página
+  http://127.0.0.1:8080/cirurgia mostra ao vivo (polling de
+  1 s) plugins plugados, orçamento usado/limite, quarentena,
+  sinais recentes, associações aprendidas, ações e estado
+  interno (neuromoduladores, homeostase, portão do tálamo).
+  O JSON cru fica em GET /api/vm. Sinal sensorial ensina as
+  palavras das características no mesmo tick (co-ocorrência).
+- **Porta ACAO com gânglios da base (fase 3)**: plugins (e o
+  impulso interno da associação sensorial mais forte) propõem
+  candidatos (contexto, ação, impulso); a seleção competitiva
+  soma impulso + valor aprendido por erro de previsão + bônus
+  de associação; a vencedora vai para os plugins ACAO e a
+  recompensa que volta atualiza o valor — repetindo, a seleção
+  converge para a ação recompensada (hábito). Demo:
+  `abr demo-vm3` (visão de verdade + atuador falso: aproximar
+  escolhido 11/12, 10/10 nas últimas 10 rodadas).
 - **Limite honesto**: sem streaming — a resposta só aparece
-  quando o `ment_reply` termina; recarregar a página limpa
-  a tela (a memória fica no servidor, em memoria.txt).
+  quando o `ment_reply` termina e a cirurgia atualiza por
+  polling; recarregar a página limpa a tela (a memória fica
+  no servidor). Seleção por valor aprendido não é
+  planejamento; o atuador da demo é falso, sem hardware real;
+  tudo só em 127.0.0.1, sem autenticação.
+
+## Identidade, autobiografia e SGC (portados da v1.0.0 local)
+
+Em 2026-12-13, a identidade/autobiografia e o SGC da v1.0.0
+local foram portados para esta base e adaptados — sem publicar,
+versão continua 0.9.3:
+
+- **Identidade persistente** (`identity/identity.c`): nome,
+  criador, propósito, 10 princípios e história em
+  `identidade.txt`, no mesmo formato da v1.0.0
+  (`[IDENTIDADE ABR 1]` — arquivo antigo carrega sem migração).
+  "Quem é você?" no `conversar`, no `servir`, no `perguntar` e
+  no `pensar` responde com a identidade formalizada, não com o
+  corpus. Comandos: `abr identidade [arquivo]` e `/identidade`
+  no conversar e no chat web. É um registro de dados — não
+  experiência subjetiva nem consciência.
+- **Autobiografia sobre o hipocampo real**
+  (`identity/autobiografia.c`): "o que você lembra de mim?" e
+  `abr autobiografia [hipocampo.bin] [log] [vm-plugins.txt]`
+  resumem os episódios REAIS do hipocampo (anel de 256,
+  incluindo os sensoriais que a VM grava), com contagem,
+  primeiro/último episódio, temas recorrentes, falas do log e
+  associações aprendidas pela VM. `/autobiografia` no conversar
+  e no chat web. É contagem e recuperação — não memória vivida,
+  e o anel só guarda os 256 episódios mais recentes.
+- **SGC — Sistema de Geração Contínua** (`language/sgc.c`):
+  várias frases em sequência com estado (a janela avança frase
+  a frase, inclusive nas rejeitadas), checagem de coerência
+  pelo ambiente mental (frase contraditória como "o gato é uma
+  estrela" é descartada), anti-repetição de frase e de padrão
+  (3 primeiras palavras) e via estrutural na saída. Funciona
+  com a geração atual: tabela em palavras, tabela em
+  caracteres e geração no cérebro (`cg_gerar`); fonte inválida
+  é recusada com erro, sem fingir. Sem planejamento de
+  conteúdo: a coerência é checagem, não plano.
+- **Duas vias da linguagem**: a semântica
+  (`language/semantic.c`, o que dizer — conceito, fatos,
+  associações sobre o motor cognitivo) e a estrutural
+  (`language/structural.c`, como dizer — maiúscula inicial,
+  pontuação, espaçamento; regras de superfície, não gramática).
+- **Demo**: `abr demo-integracao` mostra as duas vias, o SGC
+  nas três fontes (com rejeição de contradição e
+  anti-repetição), a identidade persistente, a autobiografia
+  sobre o hipocampo e a conversa respondendo "quem é você?" e
+  "o que você lembra de mim?".
+
+- **Acerto de tags adaptativo** (`visao/tags.c`): o cérebro
+  olha uma imagem e nomeia o que vê, só com o sinal visual +
+  associações aprendidas (nenhum modelo externo; o próprio
+  ABR é o modelo). O dataset vive em arquivos editáveis:
+  manifestos `*.tags.txt` em `data/tags/` ligando imagem
+  PPM/PGM às tags certas (`treino vermelho.ppm vermelho
+  escuro liso`; par `antes.ppm>depois.ppm` para movimento;
+  formato completo em `data/tags/README.md`). O demo gera o
+  dataset inicial (17 cenas de treino + 17 variações de
+  teste: cores, claro/escuro, xadrez/listras, metade clara,
+  movimento/direção) sem sobrescrever dataset editado.
+  Ensino por co-ocorrência imagem+tags no mesmo tick; prova
+  com visão sozinha, medindo precisão/revocação/top-1 contra
+  o gabarito. Ensino puro vota em quase tudo (precisão
+  ~0,14); a correção adaptativa conserta: imagem errada
+  volta (tag errada recordada enfraquece, tag certa
+  esquecida reforça, correção marca dopamina/saliência),
+  imagem dominada não é reensinada, e o cérebro fica com o
+  melhor ponto medido no treino (o teste nunca decide a
+  parada — sem gabarito vazando). Medido no demo: teste
+  (variações) precisão 0,932, revocação 0,804, top-1 1,000;
+  treino precisão 0,958, revocação 0,902, top-1 1,000.
+  Dataset novo na pasta é incorporado por dedup de hash
+  (`abr tags-treinar`): só o manifesto novo/editado ensina
+  (reforçado, 3 apresentações, em cérebro já treinado), a
+  correção prova todo o treino da pasta (replay: aprender o
+  novo sem esquecer o antigo — manter os manifestos antigos
+  na pasta) e o já incorporado não retreina. Limite honesto:
+  as tags são do vocabulário clássico do órgão (cor, brilho,
+  borda, movimento) — acertar tag não é reconhecer objeto
+  ("gato" continua fora); imagem gerada é mais limpa que
+  foto de câmera (luz/ruído derrubam o acerto), e acerto
+  medido aqui não é acerto garantido no telefone.
 
 ## Compilar
 
@@ -448,7 +550,16 @@ Compila com `-std=c11 -Wall -Wextra`, 0 erros e 0 warnings.
 ./abr demo-memoria  # demonstra o sistema de memória
 ./abr treinar data/conversa-treino.txt 500 conversa.bin  # treina o modelo de conversa
 ./abr conversar memoria.txt data/conceitos.txt conversa.bin  # conversa gerativa (pensa e gera)
-./abr servir  # interface de chat web em http://127.0.0.1:8080 (no navegador do telefone)
+./abr servir  # chat em http://127.0.0.1:8080 + cirurgia da VM em /cirurgia (plugins em 127.0.0.1:8081)
+./abr demo-vm3  # VM fase 3: página da cirurgia + porta ACAO com gânglios (convergência por recompensa)
+./abr demo-vm4  # VM fase 4: visão clássica em fluxo (movimento/direção, limiar anti-inundação) — sem modelo externo
+./abr visao 8081 --fluxo quadros  # visão em fluxo observando quadros PPM/PGM (câmera do telefone: CAMERA.md)
+./abr demo-integracao  # identidade + autobiografia (hipocampo) + SGC multi-frase
+./abr demo-tags  # acerto de tags: gera data/tags/ se preciso, ensina, corrige adaptativo e prova nas variações (curva por rodada)
+./abr tags-treinar  # incorpora dataset novo/editado de data/tags/ (dedup por hash) e salva associações em vm-plugins.txt
+./abr tags-provar  # prova visão sozinha no conjunto de teste, com as associações salvas
+./abr identidade  # mostra a identidade (identidade.txt; salva a padrão se não existir)
+./abr autobiografia  # resume a história a partir do hipocampo real
 ./abr observar data/novos  # treino autônomo: treina os .txt novos da pasta e move para data/novos/treinados/
 ./abr memoria memoria.txt  # mostra o estado da memória salva
 ./abr perguntar "o que é a Terra?" data/conceitos.txt  # pensa e responde
@@ -508,8 +619,23 @@ melhorada (gírias, contexto da conversa, conta por regra) e
 interface de chat web (parse HTTP, escape JSON, endpoint
 /api/chat, página de chat) e treino autônomo (aprender das
 conversas com validação por não-correção, `abr observar`
-para .txt novos, salvamento atômico do modelo).
-**1227 checagens, 0 falhas.**
+para .txt novos, salvamento atômico do modelo), cérebro
+humano (neuromoduladores, hipocampo, sono, gânglios,
+tálamo/homeostase) e VM fases 1–4 (cirurgia de plugins,
+transporte por socket, visão clássica, página da cirurgia
+no servir, porta ACAO com seleção por recompensa, visão em
+fluxo com movimento/direção e limiar anti-inundação) e
+integração portada da v1.0.0 local (identidade persistente e
+formato antigo, "quem é você?", autobiografia sobre episódios
+reais do hipocampo, SGC multi-frase coerente com rejeição de
+contradição e anti-repetição nas três fontes, via estrutural,
+comandos no conversar e no chat web) e acerto de tags
+adaptativo (dataset em arquivos sem sobrescrever edição,
+medição antes/ensino/correção, generalização nas variações,
+correção enfraquecendo tag errada, dedup de incorporação por
+hash, tag nova aprendida com replay sem esquecer o antigo,
+registro salva/recarrega mantendo o acerto).
+**3370 checagens, 0 falhas.**
 
 ## No telefone (Termux)
 
@@ -552,7 +678,13 @@ abr/
 │   ├── tokenizer.c / tokenizer.h    Tokenizador por palavras
 │   ├── vocabulary.c / vocabulary.h  Vocabulário
 │   ├── generation.c / generation.h  Geração verbosa (top-3) (v0.8.0)
-│   └── giria.c / giria.h            Gírias e abreviações (v0.9.1)
+│   ├── giria.c / giria.h            Gírias e abreviações (v0.9.1)
+│   ├── structural.c / structural.h  Via estrutural: regras de superfície (portada da v1.0.0 local)
+│   ├── semantic.c / semantic.h      Via semântica sobre o motor cognitivo (portada da v1.0.0 local)
+│   └── sgc.c / sgc.h                SGC: geração multi-frase com coerência e anti-repetição (portado da v1.0.0 local)
+├── identity/
+│   ├── identity.c / identity.h      Identidade persistente em identidade.txt (portada da v1.0.0 local)
+│   └── autobiografia.c / .h         Autobiografia sobre o hipocampo real (portada da v1.0.0 local, adaptada)
 ├── network/
 │   └── autoregressive.c / autoregressive.h  Rede autorregressiva
 ├── training/
@@ -579,12 +711,24 @@ abr/
 │   ├── conceitos.txt                Conceitos de exemplo [CONCEITO]
 │   ├── conversa.txt                 Corpus de conversa (diálogo, 582 linhas)
 │   ├── conversa-treino.txt          Corpus de conversa sem marcadores (treino)
-│   └── novos/                       Pasta de .txt novos para o treino autônomo (v0.9.3; tem README.md)
+│   ├── novos/                       Pasta de .txt novos para o treino autônomo (v0.9.3; tem README.md)
+│   └── tags/                        Dataset de tags: manifestos *.tags.txt + imagens PPM/PGM gerados pelo demo-tags (tem README.md com o formato; edite/adicione manifestos para ensinar tags novas)
 ├── tests/
 │   └── teste_unidade.c         Suíte de testes (1227 checagens)
 ├── web/
-│   └── server.c / server.h     Interface de chat web: HTTP mínimo em 127.0.0.1:8080, página de chat, POST /api/chat (v0.9.2)
-├── main.c                      CLI (--version, demo, demo-vivo, tokens, treinar, gerar [-v], continuar, retomar, info, aprender, conceito, conceitos, frases, ensinar, demo-memoria, conversar, memoria, perguntar, pensar, demo-cognicao, demo-mental, servir, observar)
+│   └── server.c / server.h     Interface web + hospedeiro da VM: HTTP mínimo em 127.0.0.1:8080, página de chat, POST /api/chat, página da cirurgia GET /cirurgia + GET /api/vm, plugins da VM em 127.0.0.1:8081 (v0.9.2 + VM fase 3)
+├── vm/
+│   ├── vm.c / vm.h             Máquina virtual do cérebro: portas por região (VISAO/AUDICAO/LINGUAGEM/MEMORIA/ACAO/ESTADO), sinais esparsos com características nomeadas, registro de plugins com orçamento/quarentena, cirurgia na fronteira do tick, candidatos/seleção/recompensa da porta ACAO nos gânglios da base (demos: `abr demo-vm`, `abr demo-vm3`)
+│   ├── transporte.c / .h       Transporte por socket local (127.0.0.1, protocolo de linhas PLUGAR/SINAL/CANDIDATO/ACAO/RECOMPENSA/DESPLUGAR/REPLUGAR/ESTADO/PING) — plugins fora do processo, isolamento de verdade (demos: `abr demo-vm2`, `abr demo-vm3`)
+│   ├── cliente.c / .h          Biblioteca do plugin para falar com o cérebro pelo socket
+│   └── visao_falsa.c / .h      Plugin falso de visão (sinais roteirizados) que prova o ciclo plugar→associar→episódio→desplugar
+├── visao/
+│   ├── visao.c / visao.h       Plugin de visão clássica, código próprio (VM fases 2+4): PPM/PGM, características dos pixels e modo fluxo `--fluxo <pasta>` com limiar anti-inundação (`abr visao <porta> ...`)
+│   ├── movimento.c / .h        Movimento/mudança/direção entre quadros por diferença de pixels (VM fase 4)
+│   └── tags.c / tags.h         Acerto de tags adaptativo: dataset em arquivos (data/tags/*.tags.txt), ensino co-ocorrência, prova visão sozinha (precisão/revocação/top-1), correção focada no erro com replay, incorporação de dataset novo por dedup de hash (demos: `abr demo-tags`, `abr tags-treinar`, `abr tags-provar`)
+├── camera-termux.sh            Captura de câmera no Termux: termux-camera-photo em laço → PPM na pasta de quadros (VM fase 4; ver CAMERA.md)
+├── CAMERA.md                   Passo a passo da câmera no telefone (Termux:API, conversor, limites honestos)
+├── main.c                      CLI (--version, demo, demo-vivo, tokens, treinar, gerar [-v], continuar, retomar, info, aprender, conceito, conceitos, frases, ensinar, demo-memoria, conversar, memoria, perguntar, pensar, demo-cognicao, demo-mental, demo-vm, demo-vm2, demo-vm3, demo-vm4, demo-integracao, demo-tags, tags-treinar, tags-provar, identidade, autobiografia, visao, servir, observar)
 ├── Makefile
 ├── PLANO.md                    Especificação v0.5 (15 etapas)
 ├── MODELO.md                   Modelo matemático (equações)

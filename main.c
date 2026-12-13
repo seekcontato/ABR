@@ -41,6 +41,12 @@
  *   abr demo-mental  demonstra o ambiente mental (v0.9.0)
  *   abr servir [porta] [memoria.txt] [conceitos.txt] [modelo.bin]
  *                   interface de chat web (v0.9.2)
+ *   abr demo-integracao  demonstra a integração (portada da
+ *                   v1.0.0 local): duas vias da linguagem, SGC
+ *                   multi-frase, identidade e autobiografia
+ *   abr identidade [identidade.txt]  mostra a identidade do ABR
+ *   abr autobiografia [hipocampo.bin] [log] [vm-plugins.txt]
+ *                   resume a história a partir do hipocampo real
  *   abr observar <pasta> [modelo] [epocas]  treino autônomo (v0.9.3):
  *                   treina cada .txt novo da pasta e move para
  *                   <pasta>/treinados/ (padrão: conversa.bin, 50 épocas)
@@ -53,7 +59,15 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <signal.h>
 #include <sys/resource.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <sys/stat.h>
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 
 /* ---------- interface do terminal ----------
  * Cores ANSI só quando a saída é um terminal de verdade (TTY);
@@ -96,6 +110,17 @@ static void ui_init(void)
 #include "language/generation.h"
 #include "mental/simulation.h"
 #include "web/server.h"
+#include "vm/vm.h"
+#include "vm/visao_falsa.h"
+#include "vm/transporte.h"
+#include "vm/cliente.h"
+#include "visao/visao.h"
+#include "visao/tags.h"
+#include "language/structural.h"
+#include "language/semantic.h"
+#include "language/sgc.h"
+#include "identity/identity.h"
+#include "identity/autobiografia.h"
 
 #define ABR_VERSION "0.9.3"
 #define AR_TREINAR_MAX_BYTES (1024 * 1024)  /* arquivo de treino: até 1 MB */
@@ -293,12 +318,24 @@ static void usage(const char *prog)
     printf("  %s frases <base> [saida]  gera frases de treino dos conceitos (padrão: conceitos-treino.txt)\n", prog);
     printf("  %s ensinar <base> [modelo] [epocas]  treina a rede com as frases dos conceitos (padrão: abr.bin, 50 épocas)\n", prog);
     printf("  %s demo-memoria   demonstra o sistema de memória\n", prog);
-    printf("  %s conversar [memoria.txt] [conceitos.txt] [modelo.bin] [--char] [--cerebro]  conversa gerativa com o ambiente mental (testa a resposta antes de dizer; comandos: /memoria /consolidar /episodios /associar A B /dormir /sair; aprende com as conversas)\n", prog);
+    printf("  %s conversar [memoria.txt] [conceitos.txt] [modelo.bin] [--char] [--cerebro]  conversa gerativa com o ambiente mental (testa a resposta antes de dizer; comandos: /memoria /consolidar /episodios /associar A B /identidade /autobiografia /dormir /sair; aprende com as conversas; com identidade formalizada)\n", prog);
     printf("  %s memoria [memoria.txt]  mostra o estado da memória salva (padrão: memoria.txt)\n", prog);
     printf("  %s perguntar \"pergunta\" [base] [memoria.txt] [modelo.bin]  pensa e simula antes de responder (mostra os pensamentos, as hipóteses testadas e o estado interno)\n", prog);
     printf("  %s pensar [base] [memoria.txt] [modelo.bin]  modo interativo com o ambiente mental (/sair salva a memória)\n", prog);
     printf("  %s demo-cognicao  demonstra o motor cognitivo com perguntas sobre os conceitos\n", prog);
     printf("  %s demo-mental  demonstra o ambiente mental: hipóteses, avaliação, encadeamento e rejeição honesta\n", prog);
+    printf("  %s demo-vm      demonstra a máquina virtual do cérebro: cirurgia de plugins (plugar visão falsa, associar, episódio, desplugar sem parar o núcleo)\n", prog);
+    printf("  %s demo-vm2     demonstra a VM fase 2: plugin de visão de verdade em outro processo, por socket (características de imagem, associação, episódio, matar o plugin sem derrubar o cérebro)\n", prog);
+    printf("  %s demo-vm3     demonstra a VM fase 3: página da cirurgia no servir (/cirurgia, /api/vm) + porta ACAO com gânglios da base (candidatos, seleção, recompensa, convergência)\n", prog);
+    printf("  %s demo-vm4     demonstra a VM fase 4: visão clássica em fluxo (pasta de quadros, movimento/direção, limiar anti-inundação, associação e episódio) — sem modelo externo (regra: não misturar modelos)\n", prog);
+    printf("  %s visao [host] <porta> [--nome N] [--saliencia X] [--segurar] <imagem.ppm|pgm> [...]  plugin de visão clássica (código próprio): características + movimento para a porta VISAO (padrão host 127.0.0.1)\n", prog);
+    printf("  %s visao [host] <porta> --fluxo <pasta> [--intervalo-ms N] [--limiar X] [--max-quadros N] [--uma-vez]  visão em fluxo: observa quadros PPM/PGM novos da pasta (câmera do telefone alimenta a pasta; ver CAMERA.md)\n", prog);
+    printf("  %s demo-tags [pasta]  ciclo de acerto de tags: dataset em arquivos .tags.txt (padrão data/tags, gera o inicial se não houver), ensino adaptativo por erro e medição de precisão/revocação/top-1 em treino e teste\n", prog);
+    printf("  %s tags-treinar [pasta] [rodadas] [registro]  incorpora manifesto .tags.txt novo/editado da pasta (dedup por hash, sem retreinar o já incorporado) e salva as associações no registro da VM (padrão: data/tags, 15, vm-plugins.txt)\n", prog);
+    printf("  %s tags-provar [pasta] [registro]  prova as tags do conjunto de teste com as associações salvas no registro (visão sozinha, sem ensinar)\n", prog);
+    printf("  %s demo-integracao  demonstra a integração (portada da v1.0.0 local): duas vias da linguagem, SGC multi-frase com coerência e anti-repetição (tabela, caracteres e cérebro), identidade persistente e autobiografia sobre o hipocampo real\n", prog);
+    printf("  %s identidade [identidade.txt]  mostra a identidade do ABR (carrega do arquivo quando existe; senão, a padrão — e salva para editar)\n", prog);
+    printf("  %s autobiografia [hipocampo.bin] [log] [vm-plugins.txt]  resume a história do ABR a partir dos episódios reais do hipocampo, do log e das associações da VM (padrão: hipocampo.bin, data/conversas.txt, vm-plugins.txt)\n", prog);
     printf("  %s servir [porta] [memoria.txt] [conceitos.txt] [modelo.bin]  interface de chat web em http://127.0.0.1:PORTA (só local; padrão: 8080, memoria.txt, data/conceitos.txt, conversa.bin)\n", prog);
     printf("  %s observar <pasta> [modelo] [epocas]  treino autônomo: treina cada .txt novo da pasta e move para <pasta>/treinados/ (padrão: conversa.bin, 50 épocas; o `servir` varre data/novos/ ao iniciar)\n", prog);
     printf("  %s dormir [memoria.txt] [conceitos.txt] [modelo.bin]  sono: replay dos episódios salientes do hipocampo, consolidação e poda do núcleo (ver CEREBRO-HUMANO.md)\n", prog);
@@ -1840,6 +1877,7 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
     char linha[2048];
     char ensino_alvo[128];
     int has_net = 0;
+    Identity identidade;
 
     mem_init(&m);
     if (mem_load(&m, mem_path) == 0)
@@ -1939,6 +1977,17 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
             printf("aviso: '%s' corrompido ou incompatível — hipocampo novo.\n",
                    CH_HIPOCAMPO_PATH);
     }
+    /* Identidade formalizada (portada da v1.0.0 local): carrega
+     * identidade.txt quando existe (formato [IDENTIDADE ABR 1]);
+     * sem ele, usa a padrão — "quem é você?" passa a responder
+     * com a identidade, não com o corpus. O log alimenta o
+     * resumo autobiográfico sobre o hipocampo. */
+    if (id_load_or_default(&identidade, ID_PATH))
+        printf("identidade carregada de '%s'.\n", ID_PATH);
+    else
+        printf("identidade padrão (sem '%s').\n", ID_PATH);
+    cog_attach_identity(&eng, &identidade);
+    cog_set_log_path(&eng, "data/conversas.txt");
     /* O núcleo é o cérebro do modo único. Primeiro tenta
      * RESTAURAR a memória persistida (`nucleo.bin`, como a
      * memoria.txt faz com a conversa): se o arquivo existe e está
@@ -2042,7 +2091,7 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
         printf("%s│%s  %sgeração no cérebro (modelo dentro do núcleo)%s\n",
                UI_DIM, UI_RESET, UI_DIM, UI_RESET);
     printf("%s╰───────────────────────────────────────────────%s\n", UI_DIM, UI_RESET);
-    printf("%scomandos: /memoria /consolidar /episodios /associar A B /dormir /sair%s\n\n",
+    printf("%scomandos: /memoria /consolidar /episodios /associar A B /identidade /autobiografia /dormir /sair%s\n\n",
            UI_DIM, UI_RESET);
 
     while (fgets(linha, sizeof(linha), stdin)) {
@@ -2057,6 +2106,23 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
             break;
         if (strcmp(linha, "/memoria") == 0) {
             print_mem_state(&m);
+            continue;
+        }
+        if (strcmp(linha, "/identidade") == 0) {
+            char desc[ID_DESCRIBE_MAX];
+            if (id_describe(&identidade, desc, sizeof(desc)) == 0)
+                printf("%s", desc);
+            printf("(a identidade é um registro de dados — nome, propósito, princípios e história — não experiência subjetiva.)\n\n");
+            continue;
+        }
+        if (strcmp(linha, "/autobiografia") == 0) {
+            BioResumo bio_r;
+            char bio_texto_buf[BIO_TEXTO_MAX];
+            bio_resumo(&eng.ch, "data/conversas.txt", &bio_r);
+            if (bio_texto(&bio_r, bio_texto_buf,
+                          sizeof(bio_texto_buf)) == 0)
+                printf("%s\n", bio_texto_buf);
+            printf("(só contagem e recuperação de episódios do hipocampo — nada inventado.)\n\n");
             continue;
         }
         if (strcmp(linha, "/consolidar") == 0) {
@@ -2206,7 +2272,15 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
                        UI_DIM, r.disp_n5[0], r.disp_n5[1],
                        r.disp_n5[2], UI_RESET);
         }
-        if (r.from_fact) {
+        if (r.from_identity) {
+            printf("  %s└ via identidade formalizada (confiança %.2f)%s\n",
+                   UI_DIM, sim.confidence, UI_RESET);
+            printf("%sABR ›%s %s\n", UI_ABR, UI_RESET, sim.answer);
+        } else if (r.bio) {
+            printf("  %s└ via memória autobiográfica — hipocampo (confiança %.2f)%s\n",
+                   UI_DIM, sim.confidence, UI_RESET);
+            printf("%sABR ›%s %s\n", UI_ABR, UI_RESET, sim.answer);
+        } else if (r.from_fact) {
             printf("  %s└ via base de conceitos (confiança %.2f)%s\n",
                    UI_DIM, sim.confidence, UI_RESET);
             printf("%sABR ›%s %s\n", UI_ABR, UI_RESET, sim.answer);
@@ -2594,6 +2668,7 @@ static int cmd_perguntar(const char *pergunta, const char *base_path,
     CogEngine eng;
     CogAnswer ans;
     MentResult sim;
+    Identity identidade;
     int rc = 0;
 
     if (cog_carregar(&c, base_path, mem_path, model_path) != 0)
@@ -2605,6 +2680,10 @@ static int cmd_perguntar(const char *pergunta, const char *base_path,
         cog_salvar_e_liberar(&c);
         return 1;
     }
+    id_load_or_default(&identidade, ID_PATH);
+    cog_attach_identity(&eng, &identidade);
+    cog_set_log_path(&eng, "data/conversas.txt");
+    ch_carregar(&eng.ch, CH_HIPOCAMPO_PATH);
     printf("ABR %s — perguntar\n", ABR_VERSION);
     printf("pergunta: %s\n", pergunta);
     if (ment_ask(&eng, pergunta, &ans, &sim) != 0) {
@@ -2625,6 +2704,7 @@ static int cmd_pensar(const char *base_path, const char *mem_path,
     CogCli c;
     CogEngine eng;
     char linha[2048];
+    Identity identidade;
     int rc = 0;
 
     if (cog_carregar(&c, base_path, mem_path, model_path) != 0)
@@ -2636,6 +2716,10 @@ static int cmd_pensar(const char *base_path, const char *mem_path,
         cog_salvar_e_liberar(&c);
         return 1;
     }
+    id_load_or_default(&identidade, ID_PATH);
+    cog_attach_identity(&eng, &identidade);
+    cog_set_log_path(&eng, "data/conversas.txt");
+    ch_carregar(&eng.ch, CH_HIPOCAMPO_PATH);
     printf("ABR %s — pensar (motor cognitivo)\n", ABR_VERSION);
     printf("base '%s': %d conceito(s). Digite a pergunta, /sair sai.\n\n",
            base_path, (int)kb_count(&c.kb));
@@ -2659,6 +2743,369 @@ static int cmd_pensar(const char *base_path, const char *mem_path,
     if (cog_salvar_e_liberar(&c) != 0)
         rc = 1;
     return rc;
+}
+
+/* Mostra a identidade do ABR (portada da v1.0.0 local): carrega
+ * do arquivo quando existe e é válido; senão, mostra a padrão —
+ * e a salva, para o Sergio editar depois. */
+static int cmd_identidade(const char *path)
+{
+    Identity id;
+    char desc[ID_DESCRIBE_MAX];
+    int do_arquivo = id_load_or_default(&id, path);
+    printf("ABR %s — identidade%s\n", ABR_VERSION,
+           do_arquivo ? " (do arquivo)"
+                      : " (padrão — sem arquivo de identidade)");
+    if (!do_arquivo) {
+        if (id_save(&id, path) == 0)
+            printf("identidade padrão salva em '%s' (edite o arquivo para mudar).\n", path);
+    }
+    if (id_describe(&id, desc, sizeof(desc)) != 0) {
+        printf("erro: nao consegui descrever a identidade\n");
+        return 1;
+    }
+    printf("%s", desc);
+    printf("(a identidade é um registro de dados — nome, propósito, princípios e história — não experiência subjetiva.)\n");
+    return 0;
+}
+
+/* Lê as associações do registro da VM (linhas "assoc de para peso
+ * usos" do vm-plugins.txt): conta e acha a mais forte, para o
+ * resumo autobiográfico. Sem registro, retorna 0. */
+static size_t ler_associacoes_vm(const char *registro_path,
+                                 char *de, size_t de_size,
+                                 char *para, size_t para_size,
+                                 double *peso)
+{
+    FILE *f;
+    char linha[512];
+    size_t n = 0;
+    *peso = 0.0;
+    if (de_size > 0)
+        de[0] = '\0';
+    if (para_size > 0)
+        para[0] = '\0';
+    if (!registro_path)
+        return 0;
+    f = fopen(registro_path, "rb");
+    if (!f)
+        return 0;
+    while (fgets(linha, sizeof(linha), f)) {
+        char a[64], b[64];
+        double w = 0.0;
+        unsigned long long usos = 0;
+        if (sscanf(linha, "assoc %63s %63s %lf %llu",
+                   a, b, &w, &usos) >= 3) {
+            n++;
+            if (w > *peso) {
+                *peso = w;
+                snprintf(de, de_size, "%s", a);
+                snprintf(para, para_size, "%s", b);
+            }
+        }
+    }
+    fclose(f);
+    return n;
+}
+
+/* Resume a história do ABR (portada da v1.0.0 local, adaptada):
+ * os episódios REAIS do hipocampo (hipocampo.bin, anel de 256),
+ * o log de conversas e as associações da VM viram contagem,
+ * temas recorrentes e primeiro/último episódio. */
+static int cmd_autobiografia(const char *hip_path, const char *log_path,
+                             const char *registro_path)
+{
+    CerebroHumano ch;
+    BioResumo r;
+    char texto[BIO_TEXTO_MAX];
+    char de[64], para[64];
+    double peso;
+    size_t n_assoc;
+    int rc;
+    ch_init(&ch);
+    rc = ch_carregar(&ch, hip_path);
+    if (rc == 0)
+        printf("hipocampo carregado de '%s' (%zu episódio(s)).\n",
+               hip_path, ch.hip.n);
+    else if (rc > 0)
+        printf("sem hipocampo salvo em '%s' — converse primeiro: abr conversar\n",
+               hip_path);
+    else
+        printf("aviso: '%s' corrompido ou incompatível — resumo sem episódios.\n",
+               hip_path);
+    bio_resumo(&ch, log_path, &r);
+    n_assoc = ler_associacoes_vm(registro_path, de, sizeof(de),
+                                 para, sizeof(para), &peso);
+    if (n_assoc > 0)
+        bio_definir_vm(&r, n_assoc, de, para, peso);
+    if (bio_texto(&r, texto, sizeof(texto)) != 0) {
+        printf("erro: nao consegui resumir a história\n");
+        return 1;
+    }
+    printf("ABR %s — autobiografia (o que eu vivi, pelos registros do hipocampo)\n",
+           ABR_VERSION);
+    printf("%s\n", texto);
+    printf("(só contagem e recuperação de episódios registrados — nada inventado; o anel guarda os %d mais recentes.)\n",
+           CH_MAX_EPISODIOS);
+    return 0;
+}
+
+/* Demonstração da integração (portada da v1.0.0 local, adaptada
+ * à base sincronizada): duas vias da linguagem, SGC multi-frase
+ * (tabela em palavras, tabela em caracteres e geração no
+ * cérebro), identidade persistente e autobiografia sobre o
+ * hipocampo real. A seção de desenvolvimento da v1.0.0 não veio:
+ * a base já cobre reciclagem/poda no núcleo compacto e no sono. */
+static int cmd_demo_integracao(void)
+{
+    static const char *texto_kb =
+        "[CONCEITO]\n"
+        "Nome: Gato\n"
+        "Categoria: Animal\n"
+        "Definição: O gato é um animal doméstico que dorme no sofá.\n"
+        "Propriedades: Pelo, bigode e rabo.\n"
+        "Relações: Sofá, casa, senhor.\n"
+        "[/CONCEITO]\n"
+        "\n"
+        "[CONCEITO]\n"
+        "Nome: Terra\n"
+        "Categoria: Planeta\n"
+        "Definição: A Terra é um planeta do Sistema Solar.\n"
+        "Propriedades: Água, atmosfera e solo.\n"
+        "Relações: Sol, Lua, vida e água.\n"
+        "[/CONCEITO]\n"
+        "\n"
+        "[CONCEITO]\n"
+        "Nome: Sol\n"
+        "Categoria: Estrela\n"
+        "Definição: O Sol é uma estrela no centro do Sistema Solar.\n"
+        "Propriedades: Luz, calor e energia.\n"
+        "Relações: Terra, Lua.\n"
+        "[/CONCEITO]\n";
+    KnowledgeBase kb;
+    Memory mem;
+    AutoregressiveNet net;
+    Vocabulary v;
+    double perda;
+
+    printf("ABR %s — demo da integração (identidade + autobiografia + SGC, portados da v1.0.0 local)\n",
+           ABR_VERSION);
+    kb_init(&kb);
+    if (kb_parse(&kb, texto_kb) < 0) {
+        printf("erro: nao consegui montar a base de demonstração\n");
+        kb_free(&kb);
+        return 1;
+    }
+    mem_init(&mem);
+
+    /* --- 1. Duas vias da linguagem --- */
+    printf("\n-- duas vias da linguagem --\n");
+    {
+        CogEngine eng;
+        SemResult sem;
+        char arrumada[STRUCT_SENTENCE_MAX];
+        char issues[512];
+        int n_iss;
+        if (cog_init(&eng, &kb, &mem, NULL, NULL) != 0) {
+            printf("erro: nao consegui criar o motor cognitivo\n");
+            mem_free(&mem);
+            kb_free(&kb);
+            return 1;
+        }
+        sem_ask(&eng, "o que é a Terra?", &sem);
+        printf("via semântica: \"o que é a Terra?\" -> tipo '%s', alvo '%s', conceito '%s' (%s), %d fato(s), %d associação(ões), confiança %.2f\n",
+               cog_type_name(sem.type), sem.target,
+               sem.concept ? sem.concept->name : "(nenhum)",
+               sem.concept && sem.concept->category ? sem.concept->category : "",
+               (int)sem.n_fatos, (int)sem.n_links, sem.confidence);
+        printf("  resposta: %s\n", sem.answer);
+        struct_fix_sentence("o gato dorme no sofá", arrumada, sizeof(arrumada));
+        printf("via estrutural: \"o gato dorme no sofá\" -> \"%s\"\n", arrumada);
+        struct_fix_sentence("olá , mundo!!", arrumada, sizeof(arrumada));
+        printf("via estrutural: \"olá , mundo!!\" -> \"%s\"\n", arrumada);
+        n_iss = struct_check("olá , mundo", issues, sizeof(issues));
+        printf("via estrutural: \"olá , mundo\" tem %d problema(s): %s\n",
+               n_iss, issues);
+        printf("(a via estrutural são regras de superfície — maiúscula, pontuação, espaçamento — não gramática.)\n");
+    }
+
+    /* --- 2. SGC: geração contínua multi-frase (palavras) --- */
+    printf("\n-- SGC: geração contínua multi-frase (tabela, palavras) --\n");
+    if (ar_init(&net, 0, 0, 0) != 0 || vocab_init(&v, 0) != 0) {
+        printf("erro: nao consegui criar a rede\n");
+        mem_free(&mem);
+        kb_free(&kb);
+        return 1;
+    }
+    perda = ar_train_text(&net, &v,
+        "o gato dorme no sofá. o gato é um animal doméstico. "
+        "o gato tem pelo e bigode. o gato brinca na casa. "
+        "o gato dorme no sofá. o gato é um animal doméstico. "
+        "o gato tem pelo e bigode. o gato brinca na casa. "
+        "o gato dorme no sofá. o gato é um animal doméstico. "
+        "o gato tem pelo e bigode. o gato brinca na casa. ",
+        500);
+    printf("modelo pequeno treinado (perda %.4f, vocabulário %d palavra(s)) com 4 frases sobre o gato, 3 vezes cada.\n",
+           perda, (int)vocab_size(&v));
+    {
+        Sgc sgc;
+        char texto[2048];
+        size_t i;
+        int n;
+        const Concept *gato = kb_find(&kb, "Gato");
+        sgc_init(&sgc, &net, &v, &kb, gato, "Gato");
+        n = sgc_generate(&sgc, "o gato dorme no sofá.", 3, texto, sizeof(texto));
+        printf("SGC a partir de \"o gato dorme no sofá.\" (%d frases):\n", n);
+        for (i = 0; i < sgc.n_sentences; i++)
+            printf("  %d. %s\n", (int)i + 1, sgc.sentences[i]);
+        printf("  tentativas: %d | rejeitadas por coerência: %d | por repetição: %d\n",
+               (int)sgc.n_attempts, (int)sgc.n_rejected,
+               (int)sgc.n_repeated);
+        sgc_init(&sgc, &net, &v, &kb, gato, "Gato");
+        n = sgc_generate(&sgc, "o gato é um animal doméstico que dorme no sofá.",
+                         2, texto, sizeof(texto));
+        printf("SGC continuando a definição (%d frases): %s\n", n, texto);
+        printf("coerência (ambiente mental): \"o gato tem pelo e bigode.\" -> %s; \"o gato é uma estrela\" -> %s\n",
+               sgc_coerente(&kb, gato, "Gato", "o gato tem pelo e bigode.", 0.9) ? "aceita" : "rejeitada",
+               sgc_coerente(&kb, gato, "Gato", "o gato é uma estrela", 0.9) ? "aceita" : "rejeitada");
+    }
+    /* Anti-repetição: um modelo que só sabe uma frase. */
+    {
+        AutoregressiveNet net2;
+        Vocabulary v2;
+        Sgc sgc;
+        char texto[2048];
+        int n;
+        if (ar_init(&net2, 0, 0, 0) == 0 && vocab_init(&v2, 0) == 0) {
+            ar_train_text(&net2, &v2,
+                "o gato dorme no sofá. o gato dorme no sofá. "
+                "o gato dorme no sofá. o gato dorme no sofá. "
+                "o gato dorme no sofá. o gato dorme no sofá. ", 300);
+            sgc_init(&sgc, &net2, &v2, &kb, kb_find(&kb, "Gato"), "Gato");
+            n = sgc_generate(&sgc, "o gato dorme no sofá.", 3, texto, sizeof(texto));
+            printf("anti-repetição (modelo que só sabe uma frase): pediu 3, saiu %d: \"%s\" — %d repetição(ões) descartada(s).\n",
+                   n, texto, (int)sgc.n_repeated);
+            ar_free(&net2);
+            vocab_free(&v2);
+        }
+    }
+
+    /* --- 3. SGC em caracteres: tabela e cérebro --- */
+    printf("\n-- SGC em caracteres (tabela e geração no cérebro) --\n");
+    {
+        AutoregressiveNet cnet;
+        Vocabulary cv;
+        Nucleo5 n5;
+        CerebroGen cg;
+        Sgc sgc;
+        char texto[2048];
+        int n, tem_n5 = 0;
+        if (vocab_init(&cv, 0) == 0 &&
+            ar_init(&cnet, AR_CHAR_CONTEXT, AR_CHAR_DIM, 0) == 0) {
+            cnet.char_mode = 1;
+            ar_train_text(&cnet, &cv,
+                "o gato dorme no sofa. o gato tem pelo. "
+                "o gato dorme no sofa. o gato tem pelo. "
+                "o gato dorme no sofa. o gato tem pelo. "
+                "o gato dorme no sofa. o gato tem pelo. ",
+                300);
+            sgc_init(&sgc, &cnet, &cv, NULL, NULL, NULL);
+            n = sgc_generate(&sgc, "o gato dorme no sofa.", 2,
+                             texto, sizeof(texto));
+            printf("SGC caracteres (tabela): %d frase(s): %s\n", n, texto);
+            n5_init(&n5);
+            if (n5_semear(&n5, 2000) == 0) {
+                tem_n5 = 1;
+                if (cg_importar(&cg, &n5, &cnet, &cv, 0.0, 0) == 0) {
+                    sgc_init_cerebro(&sgc, &cg, &cv, NULL, NULL, NULL);
+                    n = sgc_generate(&sgc, "o gato dorme no sofa.", 2,
+                                     texto, sizeof(texto));
+                    printf("SGC caracteres (cérebro, modo uniforme, sem consultar a tabela): %d frase(s): %s\n",
+                           n, texto);
+                } else {
+                    printf("SGC cérebro: importação recusada (recusa honesta).\n");
+                }
+            }
+            if (tem_n5)
+                n5_free(&n5);
+            ar_free(&cnet);
+            vocab_free(&cv);
+        } else {
+            printf("erro: nao consegui criar o modelo de caracteres\n");
+        }
+        printf("(sem planejamento de conteúdo: a coerência é checagem frase a frase, não um plano; no cérebro com corpus minúsculo, as letras saem imperfeitas — é o modelo, não o SGC.)\n");
+    }
+
+    /* --- 4. Identidade persistente --- */
+    printf("\n-- identidade persistente --\n");
+    {
+        Identity id, id2;
+        char desc[ID_DESCRIBE_MAX];
+        char resposta[ID_ANSWER_MAX];
+        id_init_default(&id);
+        if (id_describe(&id, desc, sizeof(desc)) == 0)
+            printf("%s", desc);
+        if (id_answer(&id, resposta, sizeof(resposta)) == 0)
+            printf("pergunta \"quem é você?\" -> %s\n", resposta);
+        if (id_save(&id, "identidade-demo.txt") == 0 &&
+            id_load(&id2, "identidade-demo.txt") == 0) {
+            printf("persistência: salva em 'identidade-demo.txt' e recarregada — nome '%s', %d princípios, propósito igual: %s\n",
+                   id2.name, (int)id2.n_principles,
+                   strcmp(id2.purpose, id.purpose) == 0 ? "sim" : "não");
+        }
+        remove("identidade-demo.txt");
+        printf("(a identidade é um registro de dados — nome, propósito, princípios e história — não experiência subjetiva.)\n");
+    }
+
+    /* --- 5. Autobiografia sobre o hipocampo real --- */
+    printf("\n-- autobiografia (hipocampo real) --\n");
+    {
+        CogEngine eng;
+        Identity id;
+        ChatReply r;
+        BioResumo bio_r;
+        char texto[BIO_TEXTO_MAX];
+        char lembra[BIO_TEXTO_MAX];
+        FILE *f;
+        id_init_default(&id);
+        if (cog_init(&eng, &kb, &mem, &net, &v) == 0) {
+            cog_attach_identity(&eng, &id);
+            /* Episódios reais no hipocampo: conversa + sensorial
+             * da VM, como o conversar/servir gravam. */
+            ch_hip_registrar(&eng.ch, NULL, "o que é o gato?",
+                             "o gato é um animal doméstico que dorme no sofá.", 0.6);
+            ch_hip_registrar(&eng.ch, NULL, "vi vermelho claro-direita",
+                             "episodio de VISAO via plugin visao", 0.8);
+            ch_hip_registrar(&eng.ch, NULL, "o que é a Terra?",
+                             "a Terra é um planeta do Sistema Solar.", 0.5);
+            f = fopen("conversas-demo.txt", "w");
+            if (f) {
+                fputs("Senhor: o que é o gato?\nABR: o gato é um animal doméstico.\nSenhor: o que é a Terra?\nABR: a Terra é um planeta.\n", f);
+                fclose(f);
+            }
+            bio_resumo(&eng.ch, "conversas-demo.txt", &bio_r);
+            bio_definir_vm(&bio_r, 1, "vermelho", "vermelho", 0.38);
+            if (bio_texto(&bio_r, texto, sizeof(texto)) == 0)
+                printf("%s\n", texto);
+            if (bio_lembra(&eng.ch, "gato", lembra, sizeof(lembra)) >= 0)
+                printf("pergunta \"o que você lembra do gato?\" -> %s\n", lembra);
+            remove("conversas-demo.txt");
+            printf("(só contagem e recuperação de episódios do hipocampo — nada inventado.)\n");
+
+            /* --- 6. Integração: a conversa com identidade --- */
+            printf("\n-- integração: a conversa com identidade --\n");
+            if (chat_reply(&eng, "quem é você?", &r) == 0)
+                printf("você: quem é você?\nABR: %s\n", r.answer);
+            if (chat_reply(&eng, "o que você lembra de mim?", &r) == 0)
+                printf("você: o que você lembra de mim?\nABR: %s\n", r.answer);
+        }
+    }
+
+    ar_free(&net);
+    vocab_free(&v);
+    mem_free(&mem);
+    kb_free(&kb);
+    return 0;
 }
 
 /* Demonstração do motor cognitivo: perguntas fixas sobre os
@@ -2775,6 +3222,1118 @@ static int cmd_demo_mental(void)
                ev.accepted ? "aceita" : "rejeitada", ev.motivo);
     }
     cog_salvar_e_liberar(&c);
+    return 0;
+}
+
+/* Demo da VM do cérebro (fase 1): cirurgia de plugins dentro do
+ * processo. Pluga a visão falsa e um plugin de linguagem, ensina a
+ * associação por co-ocorrência, mostra a recordação e o episódio no
+ * hipocampo, despluga a visão e prova que o núcleo continua. */
+static int cmd_demo_vm(void)
+{
+    static Vm vm; /* grande: fora da pilha */
+    Nucleo5 n5;
+    CerebroHumano ch;
+    VmTickResultado res;
+    VmFeature palavras[2];
+    char nomes[8][VM_NOME_MAX];
+    double pesos[8];
+    ChEpisodio ep;
+    double sim = 0.0;
+    int visao, lingua, n, i;
+    static const char *const vocab[] = { "gato", "sofá" };
+    VmManifesto m;
+
+    printf("ABR %s — demo da máquina virtual do cérebro (VM fase 1)\n",
+           ABR_VERSION);
+    n5_init(&n5);
+    if (n5_semear(&n5, 2000) != 0) {
+        printf("erro: nao consegui semear o nucleo\n");
+        return 1;
+    }
+    ch_init(&ch);
+    vm_init(&vm, &n5, &ch);
+    printf("nucleo semeado: %zu neuronios (Ativacao %zu, Memoria %zu, "
+           "Tokens %zu); guarda de RAM %zu MiB\n",
+           n5_n_neuronios(&n5),
+           n5_n_neuronios_regiao(&n5, N5_ATIVACAO),
+           n5_n_neuronios_regiao(&n5, N5_MEMORIA),
+           n5_n_neuronios_regiao(&n5, N5_TOKENS),
+           n5.ram_max_bytes / (1024 * 1024));
+
+    /* Cirurgia: plugar os dois plugins (vale na fronteira do tick). */
+    visao = vm_visao_falsa_plugar(&vm);
+    memset(&m, 0, sizeof(m));
+    m.nome = "linguagem-demo";
+    m.versao = "0.1";
+    m.porta = VM_LINGUAGEM;
+    m.esquema = VM_ESQUEMA;
+    m.caracteristicas = vocab;
+    m.n_caracteristicas = 2;
+    lingua = vm_plugar(&vm, &m);
+    printf("\ncirurgia: plugando 'visao-falsa' (porta VISAO, id %d) e "
+           "'linguagem-demo' (porta LINGUAGEM, id %d)\n", visao, lingua);
+    vm_tick(&vm, &res);
+    printf("tick %llu: plugins ativos %d (a cirurgia valeu na "
+           "fronteira do tick)\n",
+           (unsigned long long)res.tick, vm_plugins_ativos(&vm));
+
+    /* Ensino por co-ocorrência: olho e palavra no mesmo tick. */
+    memset(palavras, 0, sizeof(palavras));
+    snprintf(palavras[0].nome, VM_NOME_MAX, "gato");
+    palavras[0].intensidade = 1.0;
+    snprintf(palavras[1].nome, VM_NOME_MAX, "sofá");
+    palavras[1].intensidade = 0.8;
+    vm_visao_falsa_quadro(&vm, visao, 0);
+    vm_enviar(&vm, lingua, palavras, 2, 0.5);
+    vm_tick(&vm, &res);
+    printf("\nquadro da visao {gato:0,9, sofá:0,6, borda-h:0,3} + "
+           "palavras 'gato sofá' no mesmo tick\n");
+    printf("tick %llu: %d sinais, %d caracteristicas injetadas, "
+           "%llu disparos, %d associacoes, %d episodio(s)\n",
+           (unsigned long long)res.tick, res.sinais_processados,
+           res.features_injetadas,
+           (unsigned long long)res.disparos, res.associacoes,
+           res.episodios);
+
+    /* Visão sozinha: recordação das palavras associadas. */
+    vm_visao_falsa_quadro(&vm, visao, 1);
+    vm_tick(&vm, &res);
+    n = vm_recordar(&vm, "gato", nomes, pesos, 8);
+    printf("\nvisao sozinha {gato:0,8, sofá:0,5} -> palavras "
+           "associadas a 'gato':");
+    for (i = 0; i < n; i++)
+        printf(" %s (%.2f)", nomes[i], pesos[i]);
+    printf("\n");
+    if (ch_hip_recuperar(&ch, "gato sofá", &ep, &sim) == 1)
+        printf("hipocampo: episodio recuperado pela pista 'gato sofá': "
+               "\"%s\" (%s, similaridade %.2f)\n",
+               ep.fala, ep.resposta, sim);
+
+    /* Desplugar sem parar o núcleo. */
+    vm_desplugar(&vm, visao);
+    vm_tick(&vm, &res);
+    printf("\ncirurgia: 'visao-falsa' desplugada no tick %llu; "
+           "plugins ativos %d\n",
+           (unsigned long long)res.tick, vm_plugins_ativos(&vm));
+    printf("sinal da visao desplugada: %s\n",
+           vm_visao_falsa_quadro(&vm, visao, 0) != 0
+               ? "recusado (como deve ser)" : "ACEITO (erro!)");
+    vm_enviar(&vm, lingua, palavras, 1, 0.5);
+    vm_tick(&vm, &res);
+    printf("o nucleo continua: palavra 'gato' processada no tick "
+           "%llu (%llu disparos); associacao gato->gato guardada: "
+           "%.2f (desplugar nao apaga o aprendido)\n",
+           (unsigned long long)res.tick,
+           (unsigned long long)res.disparos,
+           vm_associacao_peso(&vm, "gato", "gato"));
+    printf("\nlimite honesto: fase 1 e dentro do processo e o sinal "
+           "e ativacao nomeada, nao pixel — a qualidade da 'visao' "
+           "e a do plugin. Socket + visao de verdade: fase 2.\n");
+    n5_free(&n5);
+    return 0;
+}
+
+/* ---------------- demo-vm2 (fase 2: socket + visão) ---------------- */
+
+/* Gera uma imagem de teste: metade esquerda cor A, metade
+ * direita cor B (propriedades conhecidas). */
+static int demo_vm2_imagem(const char *path, int r1, int g1, int b1,
+                           int r2, int g2, int b2)
+{
+    VisaoImagem img;
+    int x, y, r;
+    img.largura = 64;
+    img.altura = 64;
+    img.rgb = (unsigned char *)malloc(64 * 64 * 3);
+    if (!img.rgb)
+        return -1;
+    for (y = 0; y < 64; y++)
+        for (x = 0; x < 64; x++) {
+            unsigned char *px = img.rgb + (y * 64 + x) * 3;
+            if (x < 32) {
+                px[0] = (unsigned char)r1;
+                px[1] = (unsigned char)g1;
+                px[2] = (unsigned char)b1;
+            } else {
+                px[0] = (unsigned char)r2;
+                px[1] = (unsigned char)g2;
+                px[2] = (unsigned char)b2;
+            }
+        }
+    r = visao_salvar_ppm(path, &img);
+    visao_liberar(&img);
+    return r;
+}
+
+/* Caminho do próprio executável (para subir o plugin de visão
+ * como processo separado). */
+static const char *demo_vm2_exe(const char *argv0, char *buf,
+                                size_t buf_size)
+{
+    ssize_t n = readlink("/proc/self/exe", buf, buf_size - 1);
+    if (n > 0) {
+        buf[n] = '\0';
+        return buf;
+    }
+    return argv0;
+}
+
+/* Sobe `abr visao ...` como processo filho. Retorna o pid ou -1. */
+static pid_t demo_vm2_filho(const char *exe, int porta,
+                            const char *imagem, int segurar)
+{
+    char porta_txt[16];
+    pid_t pid;
+    snprintf(porta_txt, sizeof(porta_txt), "%d", porta);
+    fflush(stdout);
+    pid = fork();
+    if (pid == 0) {
+        if (segurar)
+            execl(exe, exe, "visao", porta_txt, "--segurar",
+                  imagem, (char *)NULL);
+        else
+            execl(exe, exe, "visao", porta_txt, imagem,
+                  (char *)NULL);
+        _exit(127);
+    }
+    return pid;
+}
+
+/* Loop do hospedeiro enquanto o filho roda: coleta sinais do
+ * socket, ensina as palavras das características mais fortes no
+ * mesmo tick (co-ocorrência) e roda o tick do cérebro. */
+static void demo_vm2_rodar(Vm *vm, VmTransporte *t, int lingua,
+                           pid_t filho, int ensinar)
+{
+    int iter, status;
+    for (iter = 0; iter < 400; iter++) {
+        int aceitos = vmt_passo(t, vm, 25);
+        if (aceitos > 0 && ensinar && t->tem_ultimo_sinal &&
+            t->ultimo_sinal.porta == VM_VISAO) {
+            VmFeature palavras[5];
+            int n = t->ultimo_sinal.n_features, k;
+            if (n > 5)
+                n = 5;
+            for (k = 0; k < n; k++) {
+                memset(&palavras[k], 0, sizeof(palavras[k]));
+                snprintf(palavras[k].nome, VM_NOME_MAX, "%s",
+                         t->ultimo_sinal.features[k].nome);
+                palavras[k].intensidade = 1.0;
+            }
+            vm_enviar(vm, lingua, palavras, (size_t)n, 0.5);
+            printf("hospedeiro: ensinando as palavras das "
+                   "caracteristicas mais fortes no mesmo tick\n");
+        }
+        vm_tick(vm, NULL);
+        if (filho > 0 && waitpid(filho, &status, WNOHANG) > 0)
+            break;
+    }
+    /* Drena o que restou (desplugue, EOF) em alguns ticks. */
+    for (iter = 0; iter < 10; iter++) {
+        vmt_passo(t, vm, 10);
+        vm_tick(vm, NULL);
+    }
+}
+
+static int cmd_demo_vm2(const char *argv0)
+{
+    static Vm vm;            /* grande: fora da pilha */
+    static VmTransporte t;   /* idem */
+    Nucleo5 n5;
+    CerebroHumano ch;
+    VmManifesto m;
+    VmFeature palavra;
+    char exe_buf[512], nomes[8][VM_NOME_MAX];
+    double pesos[8], sim = 0.0;
+    ChEpisodio ep;
+    const char *exe;
+    int lingua, n, i, porta;
+    pid_t filho;
+    uint64_t desplugues_antes;
+
+    printf("ABR %s — demo da VM fase 2 (socket + visao de "
+           "verdade)\n", ABR_VERSION);
+    n5_init(&n5);
+    if (n5_semear(&n5, 2000) != 0) {
+        printf("erro: nao consegui semear o nucleo\n");
+        return 1;
+    }
+    ch_init(&ch);
+    vm_init(&vm, &n5, &ch);
+    if (vmt_abrir(&t, 0) != 0) {
+        printf("erro: nao consegui abrir o socket da VM\n");
+        n5_free(&n5);
+        return 1;
+    }
+    porta = vmt_porta(&t);
+    printf("cerebro ouvindo plugins em 127.0.0.1:%d (so local)\n",
+           porta);
+    memset(&m, 0, sizeof(m));
+    m.nome = "linguagem-demo2";
+    m.versao = "0.1";
+    m.porta = VM_LINGUAGEM;
+    m.esquema = VM_ESQUEMA;
+    lingua = vm_plugar(&vm, &m);
+    vm_tick(&vm, NULL);
+    exe = demo_vm2_exe(argv0, exe_buf, sizeof(exe_buf));
+
+    if (demo_vm2_imagem("demo-vm2-vermelho.ppm",
+                        255, 0, 0, 255, 255, 255) != 0 ||
+        demo_vm2_imagem("demo-vm2-azul.ppm",
+                        0, 0, 180, 0, 0, 40) != 0) {
+        printf("erro: nao consegui gerar as imagens de teste\n");
+        vmt_fechar(&t, &vm);
+        n5_free(&n5);
+        return 1;
+    }
+
+    /* 1. Visão de verdade, processo separado, imagem vermelha/
+     * branca: características reais dos pixels + ensino. */
+    printf("\n-- plugin de visao (outro processo) com imagem "
+           "vermelho/branco --\n");
+    filho = demo_vm2_filho(exe, porta, "demo-vm2-vermelho.ppm", 0);
+    demo_vm2_rodar(&vm, &t, lingua, filho, 1);
+    printf("transporte: %llu sinal(is) aceito(s), %llu plugin(s) "
+           "plugado(s); associacao vermelho->vermelho: %.2f\n",
+           (unsigned long long)t.sinais_aceitos,
+           (unsigned long long)t.plugins_plugados,
+           vm_associacao_peso(&vm, "vermelho", "vermelho"));
+    {
+        char pista[256];
+        int pos = 0, k, n_pista = t.ultimo_sinal.n_features;
+        if (n_pista > 5)
+            n_pista = 5;
+        pista[0] = '\0';
+        for (k = 0; k < n_pista; k++)
+            pos += snprintf(pista + pos, sizeof(pista) - (size_t)pos,
+                            "%s%s", k ? " " : "",
+                            t.ultimo_sinal.features[k].nome);
+        if (ch_hip_recuperar(&ch, pista, &ep, &sim) == 1)
+            printf("hipocampo: episodio recuperado pela pista "
+                   "'%s': \"%s\" (similaridade %.2f)\n",
+                   pista, ep.fala, sim);
+        else
+            printf("hipocampo: %zu episodio(s) guardado(s)\n",
+                   ch.hip.n);
+    }
+
+    /* 2. Visão sozinha de novo (repluga): recordação. */
+    printf("\n-- visao repluga e manda a mesma imagem, sem "
+           "ensino --\n");
+    filho = demo_vm2_filho(exe, porta, "demo-vm2-vermelho.ppm", 0);
+    demo_vm2_rodar(&vm, &t, lingua, filho, 0);
+    n = vm_recordar(&vm, "vermelho", nomes, pesos, 8);
+    printf("palavras associadas a 'vermelho':");
+    for (i = 0; i < n; i++)
+        printf(" %s (%.2f)", nomes[i], pesos[i]);
+    printf("\n");
+
+    /* 3. Isolamento: matar o plugin no meio. */
+    printf("\n-- isolamento: plugin segurado e morto no meio --\n");
+    desplugues_antes = t.desplugues_automaticos;
+    filho = demo_vm2_filho(exe, porta, "demo-vm2-azul.ppm", 1);
+    {
+        uint64_t aceitos_antes = t.sinais_aceitos;
+        int iter;
+        for (iter = 0; iter < 200 &&
+             t.sinais_aceitos == aceitos_antes; iter++) {
+            vmt_passo(&t, &vm, 25);
+            vm_tick(&vm, NULL);
+        }
+    }
+    printf("plugin de visao conectado e sinal aceito; matando o "
+           "processo (SIGKILL)...\n");
+    if (filho > 0) {
+        int status, iter;
+        kill(filho, SIGKILL);
+        waitpid(filho, &status, 0);
+        for (iter = 0; iter < 100 &&
+             t.desplugues_automaticos == desplugues_antes; iter++) {
+            vmt_passo(&t, &vm, 25);
+            vm_tick(&vm, NULL);
+        }
+    }
+    printf("desplugue automatico: %s; plugins ativos: %d\n",
+           t.desplugues_automaticos > desplugues_antes
+               ? "sim (conexao morta detectada)"
+               : "NAO (erro!)",
+           vm_plugins_ativos(&vm));
+    memset(&palavra, 0, sizeof(palavra));
+    snprintf(palavra.nome, VM_NOME_MAX, "vermelho");
+    palavra.intensidade = 1.0;
+    vm_enviar(&vm, lingua, &palavra, 1, 0.5);
+    vm_tick(&vm, NULL);
+    printf("o cerebro continua: palavra processada no tick %llu; "
+           "associacao guardada: %.2f\n",
+           (unsigned long long)vm.tick,
+           vm_associacao_peso(&vm, "vermelho", "vermelho"));
+
+    /* 4. Lixo no socket não derruba nada. */
+    printf("\n-- lixo no socket --\n");
+    {
+        VmCliente cru;
+        char resp[128];
+        int iter;
+        if (vmc_conectar(&cru, "127.0.0.1", porta) == 0) {
+            vmc_enviar_linha(&cru, "lixo!!!\n");
+            vmc_enviar_linha(&cru, "SINAL abc\n");
+            for (iter = 0; iter < 50; iter++) {
+                vmt_passo(&t, &vm, 10);
+                vm_tick(&vm, NULL);
+                if (vmc_receber_linha(&cru, resp, sizeof(resp),
+                                      0) == 0)
+                    break;
+            }
+            printf("resposta ao lixo: %s (linhas malformadas "
+                   "contadas: %llu)\n", resp,
+                   (unsigned long long)t.linhas_malformadas);
+            vmc_fechar(&cru);
+            for (iter = 0; iter < 10; iter++) {
+                vmt_passo(&t, &vm, 10);
+                vm_tick(&vm, NULL);
+            }
+        }
+    }
+    printf("cerebro vivo no tick %llu, %d plugin(s) ativo(s)\n",
+           (unsigned long long)vm.tick, vm_plugins_ativos(&vm));
+    printf("\nlimite honesto: a visao e classica (cores, brilho, "
+           "contraste, bordas) — nao reconhece objetos; regra "
+           "do Sergio: nao misturar modelos externos no ABR; "
+           "entrada e arquivo de imagem, ainda nao e camera; "
+           "socket so em 127.0.0.1, sem autenticacao.\n");
+    remove("demo-vm2-vermelho.ppm");
+    remove("demo-vm2-azul.ppm");
+    vmt_fechar(&t, &vm);
+    n5_free(&n5);
+    return 0;
+}
+
+/* ---------------- demo-vm3 (fase 3: cirurgia + ACAO) ---------------- */
+
+/* Manda uma linha do protocolo e espera a resposta intercalando
+ * o passo do hospedeiro (transporte + tick + HTTP) no mesmo
+ * processo. */
+static int demo_vm3_troca(VmCliente *cli, SrvHost *host,
+                          const char *linha, char *resp,
+                          size_t resp_size)
+{
+    int iter;
+    if (vmc_enviar_linha(cli, linha) != 0)
+        return -1;
+    for (iter = 0; iter < 300; iter++) {
+        srv_host_passo(host, 10);
+        if (vmc_receber_linha(cli, resp, resp_size, 0) == 0)
+            return 0;
+    }
+    return -1;
+}
+
+/* GET HTTP local intercalando o passo do hospedeiro. Retorna os
+ * bytes lidos ou -1. */
+static long demo_vm3_http(SrvHost *host, const char *path,
+                          char *buf, size_t cap)
+{
+    int fd, flags, iter;
+    struct sockaddr_in addr;
+    char req[256];
+    size_t n = 0;
+
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0)
+        return -1;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port =
+        htons((unsigned short)srv_host_porta_http(host));
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return -1;
+    }
+    snprintf(req, sizeof(req),
+             "GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", path);
+    if (send(fd, req, strlen(req), MSG_NOSIGNAL) < 0) {
+        close(fd);
+        return -1;
+    }
+    flags = fcntl(fd, F_GETFL, 0);
+    fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    for (iter = 0; iter < 300; iter++) {
+        ssize_t r;
+        srv_host_passo(host, 10);
+        r = recv(fd, buf + n, cap - 1 - n, 0);
+        if (r > 0) {
+            n += (size_t)r;
+            if (n >= cap - 1)
+                break;
+        } else if (r == 0) {
+            break; /* servidor fechou: resposta completa */
+        }
+    }
+    close(fd);
+    buf[n] = '\0';
+    return (long)n;
+}
+
+static int cmd_demo_vm3(const char *argv0)
+{
+    SrvHostOpcoes opcoes;
+    SrvHost *host;
+    Vm *vm;
+    VmCliente visao, atuador;
+    char exe_buf[512], resp[512];
+    static char http[65536];
+    const char *exe;
+    int porta_vm, rodada, iter, status;
+    int escolhas_aproximar = 0, ultimas_aproximar = 0;
+    const int rodadas = 12;
+    pid_t filho;
+    uint64_t desplugues_antes;
+
+    printf("ABR %s — demo da VM fase 3 (página da cirurgia + "
+           "porta ACAO com gânglios)\n", ABR_VERSION);
+    memset(&opcoes, 0, sizeof(opcoes));
+    opcoes.porta_http = 0; /* efêmeras: demo não briga por porta */
+    opcoes.porta_vm = 0;
+    opcoes.kb_path = "data/conceitos.txt";
+    opcoes.model_path = "demo-vm3-sem-modelo.bin";
+    opcoes.silencioso = 1;
+    host = srv_host_criar(&opcoes);
+    if (!host) {
+        printf("erro: nao consegui subir o hospedeiro do servir\n");
+        return 1;
+    }
+    vm = srv_host_vm(host);
+    porta_vm = srv_host_porta_vm(host);
+    printf("servir hospedando a VM: chat/cirurgia em "
+           "http://127.0.0.1:%d/cirurgia, plugins em "
+           "127.0.0.1:%d\n",
+           srv_host_porta_http(host), porta_vm);
+    exe = demo_vm2_exe(argv0, exe_buf, sizeof(exe_buf));
+
+    /* 1. Visão de verdade (outro processo) manda a característica;
+     * o hospedeiro ensina a palavra no mesmo tick. */
+    if (demo_vm2_imagem("demo-vm3-vermelho.ppm",
+                        255, 0, 0, 255, 255, 255) != 0) {
+        printf("erro: nao consegui gerar a imagem de teste\n");
+        srv_host_destruir(host);
+        return 1;
+    }
+    filho = demo_vm2_filho(exe, porta_vm,
+                           "demo-vm3-vermelho.ppm", 0);
+    for (iter = 0; iter < 400; iter++) {
+        srv_host_passo(host, 10);
+        if (filho > 0 && waitpid(filho, &status, WNOHANG) > 0)
+            break;
+    }
+    for (iter = 0; iter < 10; iter++)
+        srv_host_passo(host, 10);
+    {
+        char nomes[8][VM_NOME_MAX];
+        double pesos[8];
+        int nr = vm_recordar(vm, "vermelho", nomes, pesos, 8), k;
+        printf("\nvisao (outro processo) mandou as caracteristicas "
+               "da imagem vermelho/branco; associacao "
+               "vermelho->vermelho: %.2f; palavras associadas a "
+               "'vermelho':",
+               vm_associacao_peso(vm, "vermelho", "vermelho"));
+        for (k = 0; k < nr; k++)
+            printf(" %s (%.2f)", nomes[k], pesos[k]);
+        printf("\n");
+    }
+
+    /* 2. Atuador falso pluga na ACAO; visão demo pluga na VISAO. */
+    if (vmc_conectar(&atuador, "127.0.0.1", porta_vm) != 0 ||
+        demo_vm3_troca(&atuador, host,
+                       "PLUGAR atuador-falso 0.1 ACAO 1 8 8 5 -\n",
+                       resp, sizeof(resp)) != 0 ||
+        vmc_conectar(&visao, "127.0.0.1", porta_vm) != 0 ||
+        demo_vm3_troca(&visao, host,
+                       "PLUGAR visao-demo3 0.1 VISAO 1 8 24 20 "
+                       "vermelho,contraste,claro\n",
+                       resp, sizeof(resp)) != 0) {
+        printf("erro: nao consegui plugar visao/atuador\n");
+        remove("demo-vm3-vermelho.ppm");
+        srv_host_destruir(host);
+        return 1;
+    }
+    printf("cirurgia: 'atuador-falso' na porta ACAO e "
+           "'visao-demo3' na porta VISAO\n");
+    printf("valores dos ganglios antes: aproximar %.2f, "
+           "afastar %.2f\n",
+           vm_valor_acao(vm, "vermelho", "aproximar"),
+           vm_valor_acao(vm, "vermelho", "afastar"));
+
+    /* 3. Rodadas: visão vê vermelho e propõe dois candidatos
+     * (afastar tem impulso maior, mas é a ação errada); os
+     * gânglios selecionam; o atuador executa e recompensa
+     * (+1 aproximar, -1 afastar). A seleção tem que convergir. */
+    printf("\n-- rodadas de selecao (impulso: aproximar 0,55, "
+           "afastar 0,75) --\n");
+    for (rodada = 1; rodada <= rodadas; rodada++) {
+        char acao[64];
+        int lidas = 0;
+        /* As três linhas vão juntas: sinal + candidatos entram
+         * no mesmo passo/tick, competindo entre si. */
+        vmc_enviar_linha(&visao, "SINAL 0.85 vermelho=0.9 "
+                                 "contraste=0.8\n");
+        vmc_enviar_linha(&visao,
+                         "CANDIDATO vermelho aproximar 0.55\n");
+        vmc_enviar_linha(&visao,
+                         "CANDIDATO vermelho afastar 0.75\n");
+        for (iter = 0; iter < 300 && lidas < 3; iter++) {
+            srv_host_passo(host, 10);
+            while (vmc_receber_linha(&visao, resp, sizeof(resp),
+                                     0) == 0)
+                lidas++;
+        }
+        if (demo_vm3_troca(&atuador, host, "ACAO\n", resp,
+                           sizeof(resp)) != 0 ||
+            sscanf(resp, "ACAO %63s", acao) != 1) {
+            printf("erro: atuador nao recebeu acao na rodada %d\n",
+                   rodada);
+            break;
+        }
+        {
+            int certa = strcmp(acao, "aproximar") == 0;
+            char linha[64];
+            if (certa) {
+                escolhas_aproximar++;
+                if (rodada > rodadas - 10)
+                    ultimas_aproximar++;
+            }
+            printf("rodada %2d: ganglios escolheram '%s' "
+                   "(valores: aproximar %.2f, afastar %.2f) -> "
+                   "recompensa %+d\n",
+                   rodada, acao,
+                   vm_valor_acao(vm, "vermelho", "aproximar"),
+                   vm_valor_acao(vm, "vermelho", "afastar"),
+                   certa ? 1 : -1);
+            snprintf(linha, sizeof(linha), "RECOMPENSA %s\n",
+                     certa ? "1" : "-1");
+            demo_vm3_troca(&atuador, host, linha, resp,
+                           sizeof(resp));
+        }
+    }
+    printf("convergencia: aproximar escolhido %d/%d no total, "
+           "%d/10 nas ultimas 10 rodadas\n",
+           escolhas_aproximar, rodadas, ultimas_aproximar);
+    printf("valores dos ganglios depois: aproximar %.2f, "
+           "afastar %.2f\n",
+           vm_valor_acao(vm, "vermelho", "aproximar"),
+           vm_valor_acao(vm, "vermelho", "afastar"));
+
+    /* 4. Página da cirurgia + JSON servindo o estado ao vivo. */
+    printf("\n-- pagina da cirurgia --\n");
+    if (demo_vm3_http(host, "/cirurgia", http, sizeof(http)) > 0)
+        printf("GET /cirurgia: %s, pagina '%s' com polling de "
+               "/api/vm\n",
+               strstr(http, "200 OK") ? "200" : "?",
+               strstr(http, "cirurgia da VM") ? "ABR — cirurgia"
+                                              : "?");
+    if (demo_vm3_http(host, "/api/vm", http, sizeof(http)) > 0)
+        printf("GET /api/vm: %s, JSON com atuador-falso=%s, "
+               "sinais recentes=%s, ultima acao aproximar=%s, "
+               "estado interno=%s\n",
+               strstr(http, "200 OK") ? "200" : "?",
+               strstr(http, "atuador-falso") ? "sim" : "NAO",
+               strstr(http, "sinais_recentes") ? "sim" : "NAO",
+               strstr(http, "\"acao\":\"aproximar\"") ? "sim"
+                                                      : "NAO",
+               strstr(http, "dopamina") ? "sim" : "NAO");
+    if (demo_vm3_http(host, "/", http, sizeof(http)) > 0)
+        printf("GET / (chat): %s, continua servindo\n",
+               strstr(http, "200 OK") ? "200" : "?");
+
+    /* 5. Isolamento: atuador morre sem desplugar. */
+    printf("\n-- isolamento: atuador cai sem desplugar --\n");
+    desplugues_antes =
+        srv_host_transporte(host)->desplugues_automaticos;
+    vmc_fechar(&atuador);
+    vmc_fechar(&visao);
+    for (iter = 0; iter < 100; iter++)
+        srv_host_passo(host, 10);
+    printf("desplugue automatico: %s; plugins ativos: %d\n",
+           srv_host_transporte(host)->desplugues_automaticos >
+                   desplugues_antes
+               ? "sim" : "NAO (erro!)",
+           vm_plugins_ativos(vm));
+    if (demo_vm3_http(host, "/api/vm", http, sizeof(http)) > 0)
+        printf("cerebro vivo: GET /api/vm %s depois da queda\n",
+               strstr(http, "200 OK") ? "200" : "?");
+    printf("\nlimite honesto: servidor sequencial sem streaming "
+           "(pagina por polling); selecao por valor aprendido, "
+           "nao planejamento; atuador falso, sem hardware real; "
+           "tudo so em 127.0.0.1, sem autenticacao.\n");
+    remove("demo-vm3-vermelho.ppm");
+    srv_host_destruir(host);
+    return 0;
+}
+
+/* ---------------- demo-vm4 (fase 4: visão em fluxo) ---------------- */
+
+/* Quadro de teste: quadrado branco 16x16 sobre fundo preto, com
+ * o canto esquerdo em x0 (objeto se movendo para a direita). */
+static int demo_vm4_quadro(const char *path, int x0)
+{
+    VisaoImagem img;
+    int x, y, r;
+    img.largura = 64;
+    img.altura = 64;
+    img.rgb = (unsigned char *)calloc(64 * 64, 3);
+    if (!img.rgb)
+        return -1;
+    for (y = 24; y < 40; y++)
+        for (x = x0; x < x0 + 16 && x < 64; x++) {
+            unsigned char *px = img.rgb + (y * 64 + x) * 3;
+            px[0] = px[1] = px[2] = 255;
+        }
+    r = visao_salvar_ppm(path, &img);
+    visao_liberar(&img);
+    return r;
+}
+
+static int cmd_demo_vm4(const char *argv0)
+{
+    static Vm vm;
+    static VmTransporte t;
+    Nucleo5 n5;
+    CerebroHumano ch;
+    VmManifesto m;
+    VmFeature palavra;
+    char exe_buf[512], nomes[8][VM_NOME_MAX];
+    double pesos[8], sim = 0.0;
+    ChEpisodio ep;
+    const char *exe;
+    const char *pasta = "demo-vm4-quadros";
+    int lingua, n, i, porta, iter, status;
+    pid_t filho;
+    char porta_txt[16];
+
+    printf("ABR %s — demo da VM fase 4 (visao classica em fluxo, "
+           "sem modelo externo)\n", ABR_VERSION);
+    printf("regra do Sergio: nao misturar modelos — a visao que "
+           "pluga e codigo proprio (caracteristicas dos pixels)\n");
+    n5_init(&n5);
+    if (n5_semear(&n5, 2000) != 0) {
+        printf("erro: nao consegui semear o nucleo\n");
+        return 1;
+    }
+    ch_init(&ch);
+    vm_init(&vm, &n5, &ch);
+    if (vmt_abrir(&t, 0) != 0) {
+        printf("erro: nao consegui abrir o socket da VM\n");
+        n5_free(&n5);
+        return 1;
+    }
+    porta = vmt_porta(&t);
+    memset(&m, 0, sizeof(m));
+    m.nome = "linguagem-demo4";
+    m.versao = "0.1";
+    m.porta = VM_LINGUAGEM;
+    m.esquema = VM_ESQUEMA;
+    lingua = vm_plugar(&vm, &m);
+    vm_tick(&vm, NULL);
+    exe = demo_vm2_exe(argv0, exe_buf, sizeof(exe_buf));
+
+    /* Sequência: objeto anda para a direita, com um quadro
+     * repetido no meio (o limiar tem que pular o repetido). */
+    mkdir(pasta, 0777);
+    if (demo_vm4_quadro("demo-vm4-quadros/q001.ppm", 4) != 0 ||
+        demo_vm4_quadro("demo-vm4-quadros/q002.ppm", 4) != 0 ||
+        demo_vm4_quadro("demo-vm4-quadros/q003.ppm", 20) != 0 ||
+        demo_vm4_quadro("demo-vm4-quadros/q004.ppm", 36) != 0) {
+        printf("erro: nao consegui gerar os quadros de teste\n");
+        vmt_fechar(&t, &vm);
+        n5_free(&n5);
+        return 1;
+    }
+    printf("\nquadros em '%s': quadrado branco andando para a "
+           "direita (x=4, x=4 repetido, x=20, x=36)\n", pasta);
+    printf("cerebro ouvindo plugins em 127.0.0.1:%d; subindo "
+           "'abr visao --fluxo' como outro processo...\n\n", porta);
+    snprintf(porta_txt, sizeof(porta_txt), "%d", porta);
+    fflush(stdout);
+    filho = fork();
+    if (filho == 0) {
+        execl(exe, exe, "visao", porta_txt, "--fluxo", pasta,
+              "--uma-vez", "--saliencia", "0.85", (char *)NULL);
+        _exit(127);
+    }
+    /* Hospedeiro: coleta sinais e ensina a palavra "movimento"
+     * no mesmo tick em que a visão manda movimento-direita. */
+    for (iter = 0; iter < 600; iter++) {
+        int aceitos = vmt_passo(&t, &vm, 25);
+        if (aceitos > 0 && t.tem_ultimo_sinal &&
+            t.ultimo_sinal.porta == VM_VISAO) {
+            int k, tem_mov = 0;
+            for (k = 0; k < t.ultimo_sinal.n_features; k++)
+                if (strcmp(t.ultimo_sinal.features[k].nome,
+                           "movimento-direita") == 0)
+                    tem_mov = 1;
+            if (tem_mov) {
+                memset(&palavra, 0, sizeof(palavra));
+                snprintf(palavra.nome, VM_NOME_MAX, "movimento");
+                palavra.intensidade = 1.0;
+                vm_enviar(&vm, lingua, &palavra, 1, 0.5);
+                printf("hospedeiro: movimento-direita no sinal; "
+                       "ensinando a palavra 'movimento' no "
+                       "mesmo tick\n");
+            }
+        }
+        vm_tick(&vm, NULL);
+        if (filho > 0 && waitpid(filho, &status, WNOHANG) > 0)
+            break;
+    }
+    for (iter = 0; iter < 10; iter++) {
+        vmt_passo(&t, &vm, 10);
+        vm_tick(&vm, NULL);
+    }
+    printf("\ntransporte: %llu sinal(is) aceito(s) de 4 quadros "
+           "(o repetido foi pulado pelo limiar)\n",
+           (unsigned long long)t.sinais_aceitos);
+    printf("associacao movimento-direita->movimento: %.2f\n",
+           vm_associacao_peso(&vm, "movimento-direita",
+                              "movimento"));
+    n = vm_recordar(&vm, "movimento-direita", nomes, pesos, 8);
+    printf("palavras associadas a 'movimento-direita':");
+    for (i = 0; i < n; i++)
+        printf(" %s (%.2f)", nomes[i], pesos[i]);
+    printf("\n");
+    printf("hipocampo: %zu episodio(s) guardado(s)\n", ch.hip.n);
+    if (ch_hip_recuperar(&ch, "vi movimento-direita", &ep,
+                         &sim) == 1)
+        printf("episodio recuperado pela pista 'vi "
+               "movimento-direita': \"%s\" (similaridade %.2f)\n",
+               ep.fala, sim);
+    printf("\nlimite honesto: movimento e diferenca de pixels "
+           "(luz mudando tambem conta), nao rastreamento de "
+           "objeto; aqui os quadros sao gerados — camera de "
+           "verdade so no telefone (CAMERA.md), e a captura por "
+           "foto em laco nao e video 30fps.\n");
+    remove("demo-vm4-quadros/q001.ppm");
+    remove("demo-vm4-quadros/q002.ppm");
+    remove("demo-vm4-quadros/q003.ppm");
+    remove("demo-vm4-quadros/q004.ppm");
+    rmdir(pasta);
+    vmt_fechar(&t, &vm);
+    n5_free(&n5);
+    return 0;
+}
+
+/* ---------------- ciclo de acerto de tags ---------------- */
+
+static void tags_imprimir_metricas(const char *rotulo,
+                                   const TagsMetricas *m)
+{
+    printf("%s: precisao %.3f revocacao %.3f top-1 %.3f F1 %.3f "
+           "(TP %d FP %d FN %d, %d imagens)\n",
+           rotulo, m->precisao, m->revocacao, m->top1, m->f1,
+           m->tp, m->fp, m->fn, m->imagens);
+}
+
+/* Prova detalhada imagem a imagem: gabarito x recordadas. */
+static void tags_prova_detalhada(Vm *vm, int visao,
+                                 const TagsDataset *ds,
+                                 int conjunto)
+{
+    int i, j;
+    for (i = 0; i < ds->n; i++) {
+        const TagsExemplo *ex = &ds->exemplos[i];
+        TagsRecordada rec[TAGS_MAX_RECORDADAS];
+        int n_rec, alguma = 0;
+        if (ex->conjunto != conjunto)
+            continue;
+        n_rec = tags_recordar(vm, visao, ds, ex, rec,
+                              TAGS_MAX_RECORDADAS);
+        printf("  %s%s%s\n    certas:   ", ex->imagem,
+               ex->imagem2[0] ? ">" : "",
+               ex->imagem2[0] ? ex->imagem2 : "");
+        for (j = 0; j < ex->n_tags; j++)
+            printf("%s%s", j ? " " : "", ex->tags[j]);
+        printf("\n    recordou: ");
+        for (j = 0; j < n_rec; j++) {
+            if (rec[j].nota < TAGS_LIMIAR_RECALL)
+                continue;
+            printf("%s%s (%.2f)", alguma ? " " : "", rec[j].nome,
+                   rec[j].nota);
+            alguma = 1;
+        }
+        if (!alguma)
+            printf("(nenhuma acima do limiar %.2f)",
+                   TAGS_LIMIAR_RECALL);
+        printf("\n");
+    }
+}
+
+static int cmd_demo_tags(const char *pasta)
+{
+    static Vm vm; /* grande: fora da pilha */
+    static TagsDataset ds;
+    Nucleo5 n5;
+    CerebroHumano ch;
+    TagsMetricas curva_treino[20], curva_teste[20];
+    TagsMetricas m;
+    TagsTreinoResultado res;
+    int visao, lingua, gerou, pontos, i, n_treino = 0, n_teste = 0;
+
+    printf("ABR %s — ciclo de acerto de tags (dataset em "
+           "arquivos, ensino adaptativo)\n", ABR_VERSION);
+    gerou = tags_dataset_gerar_inicial(pasta);
+    if (gerou < 0) {
+        printf("erro: nao consegui gerar o dataset em %s\n",
+               pasta);
+        return 1;
+    }
+    printf("dataset: %s (%s)\n", pasta,
+           gerou == 0 ? "inicial gerado agora: imagens PPM + "
+                        "treino.tags.txt + teste.tags.txt"
+                      : "manifestos que ja estavam na pasta, "
+                        "sem sobrescrever");
+    if (tags_dataset_carregar(pasta, &ds) != 0 || ds.n == 0) {
+        printf("erro: nenhum exemplo lido de %s "
+               "(manifestos *.tags.txt)\n", pasta);
+        return 1;
+    }
+    for (i = 0; i < ds.n; i++)
+        if (ds.exemplos[i].conjunto == TAGS_TREINO)
+            n_treino++;
+        else
+            n_teste++;
+    printf("%d manifestos, %d exemplos de treino, %d de teste "
+           "(variacoes), %d linhas invalidas\n",
+           ds.n_manifestos, n_treino, n_teste,
+           ds.linhas_invalidas);
+
+    n5_init(&n5);
+    if (n5_semear(&n5, 2000) != 0) {
+        printf("erro: nao consegui semear o nucleo\n");
+        return 1;
+    }
+    ch_init(&ch);
+    vm_init(&vm, &n5, &ch);
+    if (tags_plugar(&vm, &visao, &lingua) != 0) {
+        printf("erro: nao consegui plugar visao/linguagem\n");
+        n5_free(&n5);
+        return 1;
+    }
+    printf("cirurgia: 'visao-tags' (VISAO) e 'linguagem-tags' "
+           "(LINGUAGEM) plugados; limiar de recordacao %.2f\n\n",
+           TAGS_LIMIAR_RECALL);
+
+    pontos = tags_treinar_adaptativo(&vm, visao, lingua, &ds, -1,
+                                     1, 15, curva_treino,
+                                     curva_teste, 20, &res);
+    if (pontos < 0) {
+        printf("erro no ciclo de treino adaptativo\n");
+        n5_free(&n5);
+        return 1;
+    }
+    for (i = 0; i < pontos; i++) {
+        if (i == 0)
+            printf("antes do ensino:\n");
+        else if (i == 1)
+            printf("apos ensinar cada imagem 1 vez "
+                   "(co-ocorrencia imagem+tags):\n");
+        else
+            printf("apos correcao adaptativa %d "
+                   "(so imagem errada e corrigida):\n", i - 1);
+        tags_imprimir_metricas("  treino", &curva_treino[i]);
+        tags_imprimir_metricas("  teste ", &curva_teste[i]);
+    }
+    printf("\nadaptativo: %d ensinos, %d rodadas de correcao, "
+           "%d erros corrigidos no total, %d imagens precisaram "
+           "correcao, %d dominadas no fim; melhor F1 de treino "
+           "%.3f (ponto %d da curva, restaurado)\n",
+           res.ensinos_total, res.rodadas_correcao,
+           res.correcoes_total, res.exemplos_corrigidos,
+           res.exemplos_dominados, res.melhor_f1_treino,
+           res.rodada_melhor);
+    printf("vezes ensinado por imagem de treino (dominada nao "
+           "reensina; correcao e separada):\n  ");
+    for (i = 0; i < ds.n; i++) {
+        if (ds.exemplos[i].conjunto != TAGS_TREINO)
+            continue;
+        printf("%s=%d/%d ", ds.exemplos[i].imagem,
+               ds.exemplos[i].vezes_ensinado,
+               ds.exemplos[i].correcoes);
+    }
+    printf("\n\nprova final no conjunto de teste (visao "
+           "sozinha, sem palavra):\n");
+    tags_prova_detalhada(&vm, visao, &ds, TAGS_TESTE);
+    if (tags_avaliar(&vm, visao, &ds, TAGS_TESTE, -1, &m) == 0)
+        tags_imprimir_metricas("teste final", &m);
+    if (tags_avaliar(&vm, visao, &ds, TAGS_TREINO, -1, &m) == 0)
+        tags_imprimir_metricas("treino final", &m);
+    printf("\nlimite honesto: tags do vocabulario classico do "
+           "orgao (cor, brilho, borda, movimento) — nao e "
+           "reconhecer objeto, e sem modelo externo (o proprio "
+           "ABR e o modelo). Imagem gerada e mais limpa que foto "
+           "de camera: luz e ruido derrubam o acerto.\n");
+    printf("ensinar tag nova: ponha imagens PPM/PGM e um "
+           "arquivo novo *.tags.txt em %s e rode "
+           "`abr tags-treinar` (so o novo e incorporado).\n",
+           pasta);
+    n5_free(&n5);
+    return 0;
+}
+
+/* Incorpora manifestos novos/editados da pasta ao registro da
+ * VM (dedup por hash ao lado do registro). */
+static int cmd_tags_treinar(const char *pasta, int rodadas,
+                            const char *registro)
+{
+    static Vm vm;
+    static TagsDataset ds;
+    Nucleo5 n5;
+    CerebroHumano ch;
+    char incorporados[768];
+    int visao, lingua, i, novos = 0, r, cerebro_treinado = 0;
+    TagsMetricas m;
+
+    printf("ABR %s — tags: incorporar dataset de %s\n",
+           ABR_VERSION, pasta);
+    r = tags_dataset_gerar_inicial(pasta);
+    if (r < 0 || tags_dataset_carregar(pasta, &ds) != 0 ||
+        ds.n == 0) {
+        printf("erro: nenhum exemplo lido de %s\n", pasta);
+        return 1;
+    }
+    snprintf(incorporados, sizeof(incorporados),
+             "%s.tags-incorporados.txt", registro);
+    n5_init(&n5);
+    if (n5_semear(&n5, 2000) != 0) {
+        printf("erro: nao consegui semear o nucleo\n");
+        return 1;
+    }
+    ch_init(&ch);
+    vm_init(&vm, &n5, &ch);
+    r = vm_carregar_registro(&vm, registro);
+    if (r < 0) {
+        printf("erro: registro %s corrompido\n", registro);
+        n5_free(&n5);
+        return 1;
+    }
+    cerebro_treinado = (r == 0);
+    printf("registro %s: %s\n", registro,
+           r == 0 ? "associacoes carregadas"
+                  : "ainda nao existe, comecando do zero");
+    if (tags_plugar(&vm, &visao, &lingua) != 0) {
+        printf("erro: nao consegui plugar visao/linguagem\n");
+        n5_free(&n5);
+        return 1;
+    }
+    for (i = 0; i < ds.n_manifestos; i++) {
+        TagsManifesto *man = &ds.manifestos[i];
+        TagsTreinoResultado res;
+        int tem_treino = 0, j;
+        for (j = 0; j < ds.n; j++)
+            if (ds.exemplos[j].manifesto == i &&
+                ds.exemplos[j].conjunto == TAGS_TREINO)
+                tem_treino = 1;
+        if (tags_ja_incorporado(incorporados, man->hash)) {
+            printf("  %s: ja incorporado (hash %016llx), "
+                   "nao retreina\n", man->nome,
+                   (unsigned long long)man->hash);
+            continue;
+        }
+        if (!tem_treino) {
+            printf("  %s: so tem teste, nada a ensinar; "
+                   "marcado como incorporado\n", man->nome);
+        } else {
+            printf("  %s: NOVO/editado, incorporando "
+                   "(ensino adaptativo, ate %d correcoes)...\n",
+                   man->nome, rodadas);
+            /* Cérebro já treinado (registro existia ou outro
+             * manifesto já incorporou nesta execução): dataset
+             * novo entra com ensino reforçado (3 apresentações,
+             * novidade pede atenção). Do zero, 1 apresentação,
+             * igual ao demo. */
+            if (tags_treinar_adaptativo(
+                    &vm, visao, lingua, &ds, i,
+                    cerebro_treinado ? 3 : 1,
+                    rodadas, NULL, NULL, 0, &res) < 0) {
+                printf("erro incorporando %s\n", man->nome);
+                n5_free(&n5);
+                return 1;
+            }
+            printf("    %d ensinos, %d correcoes, melhor F1 de "
+                   "treino %.3f, %d dominadas\n",
+                   res.ensinos_total, res.correcoes_total,
+                   res.melhor_f1_treino, res.exemplos_dominados);
+            if (tags_avaliar(&vm, visao, &ds, TAGS_TREINO, i,
+                             &m) == 0)
+                tags_imprimir_metricas("    treino dele", &m);
+            cerebro_treinado = 1;
+        }
+        if (tags_marcar_incorporado(incorporados, man) != 0) {
+            printf("erro gravando %s\n", incorporados);
+            n5_free(&n5);
+            return 1;
+        }
+        novos++;
+    }
+    if (novos == 0)
+        printf("nada novo para incorporar (dedup por hash).\n");
+    if (vm_salvar_registro(&vm, registro) != 0) {
+        printf("erro salvando registro %s\n", registro);
+        n5_free(&n5);
+        return 1;
+    }
+    printf("associacoes salvas em %s; incorporados em %s\n",
+           registro, incorporados);
+    if (tags_avaliar(&vm, visao, &ds, TAGS_TESTE, -1, &m) == 0 &&
+        m.imagens > 0)
+        tags_imprimir_metricas("teste (tudo)", &m);
+    n5_free(&n5);
+    return 0;
+}
+
+static int cmd_tags_provar(const char *pasta, const char *registro)
+{
+    static Vm vm;
+    static TagsDataset ds;
+    Nucleo5 n5;
+    CerebroHumano ch;
+    TagsMetricas m;
+    int visao, lingua, r;
+
+    printf("ABR %s — tags: prova com as associacoes de %s\n",
+           ABR_VERSION, registro);
+    if (tags_dataset_carregar(pasta, &ds) != 0 || ds.n == 0) {
+        printf("erro: nenhum exemplo lido de %s "
+               "(rode `abr demo-tags` ou `abr tags-treinar` "
+               "antes)\n", pasta);
+        return 1;
+    }
+    n5_init(&n5);
+    if (n5_semear(&n5, 2000) != 0) {
+        printf("erro: nao consegui semear o nucleo\n");
+        return 1;
+    }
+    ch_init(&ch);
+    vm_init(&vm, &n5, &ch);
+    r = vm_carregar_registro(&vm, registro);
+    if (r != 0) {
+        printf("erro: registro %s %s (rode `abr tags-treinar` "
+               "antes)\n", registro,
+               r == 1 ? "nao existe" : "corrompido");
+        n5_free(&n5);
+        return 1;
+    }
+    if (tags_plugar(&vm, &visao, &lingua) != 0) {
+        printf("erro: nao consegui plugar visao/linguagem\n");
+        n5_free(&n5);
+        return 1;
+    }
+    printf("prova no conjunto de teste (visao sozinha):\n");
+    tags_prova_detalhada(&vm, visao, &ds, TAGS_TESTE);
+    if (tags_avaliar(&vm, visao, &ds, TAGS_TESTE, -1, &m) == 0)
+        tags_imprimir_metricas("teste", &m);
+    if (tags_avaliar(&vm, visao, &ds, TAGS_TREINO, -1, &m) == 0)
+        tags_imprimir_metricas("treino", &m);
+    n5_free(&n5);
     return 0;
 }
 
@@ -3050,10 +4609,64 @@ int main(int argc, char **argv)
             model = argv[4];
         return cmd_pensar(base, mem, model);
     }
+    if (strcmp(argv[1], "demo-integracao") == 0)
+        return cmd_demo_integracao();
+    if (strcmp(argv[1], "identidade") == 0) {
+        const char *path = ID_PATH;
+        if (argc >= 3)
+            path = argv[2];
+        return cmd_identidade(path);
+    }
+    if (strcmp(argv[1], "autobiografia") == 0) {
+        const char *hip = CH_HIPOCAMPO_PATH;
+        const char *log = "data/conversas.txt";
+        const char *registro = VM_REGISTRO_PATH;
+        if (argc >= 3)
+            hip = argv[2];
+        if (argc >= 4)
+            log = argv[3];
+        if (argc >= 5)
+            registro = argv[4];
+        return cmd_autobiografia(hip, log, registro);
+    }
     if (strcmp(argv[1], "demo-cognicao") == 0)
         return cmd_demo_cognicao();
     if (strcmp(argv[1], "demo-mental") == 0)
         return cmd_demo_mental();
+    if (strcmp(argv[1], "demo-vm") == 0)
+        return cmd_demo_vm();
+    if (strcmp(argv[1], "demo-vm2") == 0)
+        return cmd_demo_vm2(argv[0]);
+    if (strcmp(argv[1], "demo-vm3") == 0)
+        return cmd_demo_vm3(argv[0]);
+    if (strcmp(argv[1], "demo-vm4") == 0)
+        return cmd_demo_vm4(argv[0]);
+    if (strcmp(argv[1], "visao") == 0)
+        return visao_executar(argc - 2, argv + 2);
+    if (strcmp(argv[1], "demo-tags") == 0)
+        return cmd_demo_tags(argc >= 3 ? argv[2]
+                                       : TAGS_PASTA_PADRAO);
+    if (strcmp(argv[1], "tags-treinar") == 0) {
+        const char *pasta = TAGS_PASTA_PADRAO;
+        const char *registro = VM_REGISTRO_PATH;
+        int rodadas = 15;
+        if (argc >= 3)
+            pasta = argv[2];
+        if (argc >= 4)
+            rodadas = atoi(argv[3]);
+        if (argc >= 5)
+            registro = argv[4];
+        if (rodadas < 0 || rodadas > 200) {
+            printf("rodadas fora do intervalo (0 a 200)\n");
+            return 1;
+        }
+        return cmd_tags_treinar(pasta, rodadas, registro);
+    }
+    if (strcmp(argv[1], "tags-provar") == 0)
+        return cmd_tags_provar(argc >= 3 ? argv[2]
+                                         : TAGS_PASTA_PADRAO,
+                               argc >= 4 ? argv[3]
+                                         : VM_REGISTRO_PATH);
     if (strcmp(argv[1], "servir") == 0) {
         int porta = 8080;
         const char *mem = "memoria.txt";

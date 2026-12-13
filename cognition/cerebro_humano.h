@@ -162,6 +162,11 @@ double ch_gan_valor(const CerebroHumano *ch, const char *fala,
 void ch_gan_atualizar(CerebroHumano *ch, const char *fala,
                       const char *resposta, double recompensa);
 
+/* Define o valor exato do par (restauração de persistência;
+ * não conta como uso nem sucesso). Valor clampado em [-1,1]. */
+void ch_gan_definir(CerebroHumano *ch, const char *fala,
+                    const char *resposta, double valor);
+
 /* Hábito: resposta repetida e bem-sucedida para esta fala
  * (usos >= 3 e valor > 0,65). Retorna 1 e copia a resposta. */
 int ch_gan_habito(const CerebroHumano *ch, const char *fala,

@@ -3,11 +3,20 @@
  *
  * Cada CHECA é uma checagem contada. Roda com `make test`.
  */
+#define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <dirent.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <unistd.h>
 #include "core/brain.h"
 #include "core/cerebro_geracao.h"
@@ -32,6 +41,18 @@
 #include "cognition/cerebro_humano.h"
 #include "mental/simulation.h"
 #include "web/server.h"
+#include "vm/vm.h"
+#include "vm/visao_falsa.h"
+#include "vm/transporte.h"
+#include "vm/cliente.h"
+#include "visao/visao.h"
+#include "visao/movimento.h"
+#include "visao/tags.h"
+#include "language/structural.h"
+#include "language/semantic.h"
+#include "language/sgc.h"
+#include "identity/identity.h"
+#include "identity/autobiografia.h"
 
 static int checks_ok = 0;
 static int checks_fail = 0;
@@ -75,6 +96,26 @@ static const char *tmp_teste_arquivos[] = {
     "abr_teste_v3.bin",
     "abr_teste_mlp.bin",
     "abr_teste_mlp_cerebro.bin",
+    "abr_teste_vm.txt",
+    "abr_teste_vm.txt.tmp",
+    "abr_teste_vm2.txt",
+    "abr_teste_vm2.txt.tmp",
+    "abr_teste_vm3.txt",
+    "abr_teste_vm3.txt.tmp",
+    "abr_teste_vm3_nucleo.bin",
+    "abr_teste_vm3_registro.txt",
+    "abr_teste_vm3_registro.txt.tmp",
+    "abr_teste_vm3_hipocampo.bin",
+    "abr_teste_vm3_memoria.txt",
+    "abr_teste_visao.ppm",
+    "abr_teste_visao.pgm",
+    "abr_teste_visao_ruim.ppm",
+    "abr_teste_identidade.txt",
+    "abr_teste_identidade2.txt",
+    "abr_teste_tags_registro.txt",
+    "abr_teste_tags_registro.txt.tmp",
+    "abr_teste_tags_incorporados.txt",
+    "abr_teste_bio_log.txt",
     NULL
 };
 
@@ -5568,6 +5609,2300 @@ static void teste_cerebro_humano(void)
     remove("abr_teste_hipocampo.bin");
 }
 
+/* ---------------- VM do cérebro (fase 1) ---------------- */
+
+static VmFeature vm_feat(const char *nome, double intensidade)
+{
+    VmFeature f;
+    memset(&f, 0, sizeof(f));
+    snprintf(f.nome, sizeof(f.nome), "%s", nome);
+    f.intensidade = intensidade;
+    return f;
+}
+
+static void teste_vm(void)
+{
+    static Vm vm;
+    Nucleo5 n5;
+    CerebroHumano ch;
+    VmTickResultado res;
+    VmManifesto m;
+    VmFeature f[4];
+    char nomes[8][VM_NOME_MAX];
+    double pesos[8];
+    int visao, lingua, audio, acao, estado, n;
+    static const char *const vocab[] = { "gato", "sofá" };
+    static const char *const sons[] = { "miado" };
+
+    /* Portas e ids determinísticos. */
+    CHECA(strcmp(vm_porta_nome(VM_VISAO), "VISAO") == 0);
+    CHECA(strcmp(vm_porta_nome(VM_ESTADO), "ESTADO") == 0);
+    CHECA(strcmp(vm_porta_nome(99), "?") == 0);
+    CHECA(vm_porta_entrada(VM_VISAO) == 1);
+    CHECA(vm_porta_entrada(VM_LINGUAGEM) == 1);
+    CHECA(vm_porta_entrada(VM_ACAO) == 0);
+    CHECA(vm_porta_entrada(VM_ESTADO) == 0);
+    CHECA(vm_feature_id("gato") == vm_feature_id("gato"));
+    CHECA(vm_feature_id("gato") != vm_feature_id("cachorro"));
+
+    n5_init(&n5);
+    CHECA(n5_semear(&n5, 2000) == 0);
+    ch_init(&ch);
+    vm_init(&vm, &n5, &ch);
+    CHECA(vm_plugins_ativos(&vm) == 0);
+
+    /* Manifesto inválido não pluga. */
+    memset(&m, 0, sizeof(m));
+    m.nome = "x";
+    m.porta = VM_VISAO;
+    m.esquema = 99;
+    CHECA(vm_plugar(&vm, &m) == -1);
+    m.esquema = VM_ESQUEMA;
+    m.porta = 99;
+    CHECA(vm_plugar(&vm, &m) == -1);
+    m.porta = VM_VISAO;
+    m.orcamento.sinais_por_tick = VM_MAX_SINAIS_FILA + 1;
+    CHECA(vm_plugar(&vm, &m) == -1);
+    m.orcamento.sinais_por_tick = 0;
+    m.nome = "com espaco";
+    CHECA(vm_plugar(&vm, &m) == -1);
+
+    /* Cirurgia: plugar vale só na fronteira do tick. */
+    visao = vm_visao_falsa_plugar(&vm);
+    CHECA(visao > 0);
+    CHECA(vm_plugin_estado(&vm, visao) ==
+          VM_PLUGIN_PENDENTE_PLUGAR);
+    CHECA(vm_visao_falsa_quadro(&vm, visao, 0) == -1);
+    memset(&m, 0, sizeof(m));
+    m.nome = "linguagem-teste";
+    m.versao = "0.1";
+    m.porta = VM_LINGUAGEM;
+    m.esquema = VM_ESQUEMA;
+    m.caracteristicas = vocab;
+    m.n_caracteristicas = 2;
+    lingua = vm_plugar(&vm, &m);
+    CHECA(lingua > 0 && lingua != visao);
+    CHECA(vm_plugar(&vm, &m) == -1); /* duplicado na mesma porta */
+    vm_tick(&vm, &res);
+    CHECA(res.tick == 1);
+    CHECA(vm_plugin_estado(&vm, visao) == VM_PLUGIN_ATIVO);
+    CHECA(vm_plugins_ativos(&vm) == 2);
+
+    /* Ensino por co-ocorrência + episódio no hipocampo. */
+    f[0] = vm_feat("gato", 1.0);
+    f[1] = vm_feat("sofá", 0.8);
+    CHECA(vm_visao_falsa_quadro(&vm, visao, 0) == 0);
+    CHECA(vm_enviar(&vm, lingua, f, 2, 0.5) == 0);
+    vm_tick(&vm, &res);
+    CHECA(res.sinais_processados == 2);
+    CHECA(res.features_injetadas == 5);
+    CHECA(res.disparos > 0);
+    CHECA(res.associacoes == 6);
+    CHECA(res.episodios == 1);
+    CHECA(ch.hip.n == 1);
+    CHECA(vm_associacao_peso(&vm, "gato", "gato") > 0.4);
+    CHECA(vm_associacao_peso(&vm, "gato", "sofá") > 0.3);
+    CHECA(vm_associacao_peso(&vm, "cachorro", "gato") == 0.0);
+
+    /* Recordação ordenada por peso. */
+    n = vm_recordar(&vm, "gato", nomes, pesos, 8);
+    CHECA(n == 2);
+    CHECA(strcmp(nomes[0], "gato") == 0);
+    CHECA(pesos[0] >= pesos[1]);
+    CHECA(vm_recordar(&vm, "inexistente", nomes, pesos, 8) == 0);
+
+    /* Tradução característica->neurônio: sub-faixa da porta. */
+    {
+        int i, achou = 0;
+        for (i = 0; i < VM_MAX_FEATURES_MAPA; i++) {
+            if (!vm.mapa[i].usado)
+                continue;
+            if (strcmp(vm.mapa[i].nome, "gato") == 0 &&
+                vm.mapa[i].porta == VM_VISAO) {
+                achou = 1;
+                CHECA(vm.mapa[i].regiao_n5 == N5_ATIVACAO);
+                CHECA(vm.mapa[i].neuronio <
+                      n5_n_neuronios_regiao(&n5, N5_ATIVACAO) / 4);
+                CHECA(vm.mapa[i].usos >= 1);
+            }
+            if (strcmp(vm.mapa[i].nome, "gato") == 0 &&
+                vm.mapa[i].porta == VM_LINGUAGEM) {
+                CHECA(vm.mapa[i].regiao_n5 == N5_TOKENS);
+                CHECA(vm.mapa[i].neuronio <
+                      n5_n_neuronios_regiao(&n5, N5_TOKENS));
+            }
+        }
+        CHECA(achou == 1);
+    }
+
+    /* Intensidade saturante e nome inválido. */
+    f[0] = vm_feat("gato", 50.0);
+    CHECA(vm_enviar(&vm, visao, f, 1, 2.0) == 0);
+    CHECA(vm.fila[0].features[0].intensidade == 1.0);
+    CHECA(vm.fila[0].saliencia == 1.0);
+    vm_tick(&vm, &res);
+    f[0] = vm_feat("com espaco", 0.5);
+    CHECA(vm_enviar(&vm, visao, f, 1, 0.5) == -1);
+
+    /* Característica não declarada: descartada + violação. */
+    f[0] = vm_feat("elefante", 0.9);
+    CHECA(vm_enviar(&vm, visao, f, 1, 0.5) == 0);
+    vm_tick(&vm, &res);
+    CHECA(res.features_injetadas == 0);
+    CHECA(vm_associacao_peso(&vm, "elefante", "gato") == 0.0);
+
+    /* Orçamento e quarentena: plugin guloso fecha a porta. */
+    memset(&m, 0, sizeof(m));
+    m.nome = "audio-teste";
+    m.versao = "0.1";
+    m.porta = VM_AUDICAO;
+    m.esquema = VM_ESQUEMA;
+    m.orcamento.sinais_por_tick = 1;
+    m.orcamento.features_por_sinal = 2;
+    m.caracteristicas = sons;
+    m.n_caracteristicas = 1;
+    audio = vm_plugar(&vm, &m);
+    CHECA(audio > 0);
+    vm_tick(&vm, &res);
+    f[0] = vm_feat("miado", 0.9);
+    CHECA(vm_enviar(&vm, audio, f, 1, 0.5) == 0);
+    CHECA(vm_enviar(&vm, audio, f, 1, 0.5) == -2);
+    CHECA(vm_enviar(&vm, audio, f, 1, 0.5) == -2);
+    CHECA(vm_enviar(&vm, audio, f, 1, 0.5) == -2);
+    CHECA(vm_plugin_estado(&vm, audio) == VM_PLUGIN_QUARENTENA);
+    CHECA(vm_enviar(&vm, audio, f, 1, 0.5) == -3);
+    vm_tick(&vm, &res); /* fila do guloso foi descartada */
+    CHECA(res.sinais_processados == 0);
+    CHECA(vm_reabrir(&vm, audio) == 0);
+    CHECA(vm_plugin_estado(&vm, audio) == VM_PLUGIN_ATIVO);
+    CHECA(vm_enviar(&vm, audio, f, 1, 0.5) == 0);
+    vm_tick(&vm, &res);
+    CHECA(res.sinais_processados == 1);
+
+    /* Portão de energia: cansado, só o muito saliente entra. */
+    ch.hom.energia = 0.05;
+    CHECA(vm_visao_falsa_quadro(&vm, visao, 2) == 0);
+    vm_tick(&vm, &res);
+    CHECA(res.sinais_processados == 0);
+    CHECA(res.sinais_descartados == 1);
+    CHECA(vm_visao_falsa_quadro(&vm, visao, 0) == 0);
+    vm_tick(&vm, &res);
+    CHECA(res.sinais_processados == 1);
+    ch.hom.energia = 1.0;
+
+    /* Portas ACAO e ESTADO. */
+    memset(&m, 0, sizeof(m));
+    m.nome = "motor-teste";
+    m.porta = VM_ACAO;
+    m.esquema = VM_ESQUEMA;
+    acao = vm_plugar(&vm, &m);
+    m.nome = "monitor-teste";
+    m.porta = VM_ESTADO;
+    estado = vm_plugar(&vm, &m);
+    CHECA(acao > 0 && estado > 0);
+    vm_tick(&vm, &res);
+    f[0] = vm_feat("gato", 0.5);
+    CHECA(vm_enviar(&vm, acao, f, 1, 0.5) == -1); /* saída */
+    CHECA(vm_publicar_acao(&vm, "olhar-esquerda") == 0);
+    {
+        char cmd[64];
+        VmEstado est;
+        CHECA(vm_ler_acao(&vm, acao, cmd, sizeof(cmd)) == 0);
+        CHECA(strcmp(cmd, "olhar-esquerda") == 0);
+        CHECA(vm_ler_acao(&vm, acao, cmd, sizeof(cmd)) == -1);
+        CHECA(vm_ler_estado(&vm, estado, &est) == 0);
+        CHECA(est.plugins_ativos == vm_plugins_ativos(&vm));
+        CHECA(est.talamo_limite >= 8 && est.talamo_limite <= 64);
+        CHECA(est.ram_max_bytes == (size_t)512 * 1024 * 1024);
+        CHECA(vm_ler_estado(&vm, visao, &est) == -1);
+    }
+
+    /* Desplugar não para o núcleo nem apaga o aprendido. */
+    CHECA(vm_desplugar(&vm, visao) == 0);
+    vm_tick(&vm, &res);
+    CHECA(vm_plugin_estado(&vm, visao) == VM_PLUGIN_DESPLUGADO);
+    CHECA(vm_visao_falsa_quadro(&vm, visao, 0) == -1);
+    CHECA(vm_associacao_peso(&vm, "gato", "gato") > 0.4);
+    f[0] = vm_feat("gato", 1.0);
+    CHECA(vm_enviar(&vm, lingua, f, 1, 0.5) == 0);
+    vm_tick(&vm, &res);
+    CHECA(res.sinais_processados == 1);
+    CHECA(res.disparos > 0);
+    /* Replugar retoma. */
+    CHECA(vm_replugar(&vm, visao) == 0);
+    vm_tick(&vm, &res);
+    CHECA(vm_plugin_estado(&vm, visao) == VM_PLUGIN_ATIVO);
+    CHECA(vm_visao_falsa_quadro(&vm, visao, 1) == 0);
+    vm_tick(&vm, &res);
+    CHECA(res.sinais_processados == 1);
+
+    /* Persistência do registro, fora do nucleo.bin. */
+    CHECA(vm_salvar_registro(&vm, "abr_teste_vm.txt") == 0);
+    {
+        static Vm vm2;
+        int i, visao2 = -1;
+        vm_init(&vm2, &n5, &ch);
+        CHECA(vm_carregar_registro(&vm2, "abr_teste_vm.txt") == 0);
+        CHECA(vm_carregar_registro(&vm2, "abr_nao_existe.txt") == 1);
+        CHECA(vm_associacao_peso(&vm2, "gato", "gato") > 0.4);
+        CHECA(vm_recordar(&vm2, "gato", nomes, pesos, 8) == 2);
+        for (i = 0; i < VM_MAX_PLUGINS; i++)
+            if (vm2.plugins[i].usado &&
+                strcmp(vm2.plugins[i].nome, "visao-falsa") == 0)
+                visao2 = vm2.plugins[i].id;
+        CHECA(visao2 > 0);
+        /* Volta desplugado: replugar é cirurgia explícita. */
+        CHECA(vm_plugin_estado(&vm2, visao2) ==
+              VM_PLUGIN_DESPLUGADO);
+        CHECA(vm_replugar(&vm2, visao2) == 0);
+        vm_tick(&vm2, &res);
+        CHECA(vm_visao_falsa_quadro(&vm2, visao2, 0) == 0);
+        vm_tick(&vm2, &res);
+        CHECA(res.sinais_processados == 1);
+        /* Mapa estável: mesmo neurônio traduzido após recarregar. */
+        {
+            size_t idx1 = 0, idx2 = 0;
+            for (i = 0; i < VM_MAX_FEATURES_MAPA; i++) {
+                if (vm.mapa[i].usado &&
+                    vm.mapa[i].porta == VM_VISAO &&
+                    strcmp(vm.mapa[i].nome, "gato") == 0)
+                    idx1 = vm.mapa[i].neuronio;
+                if (vm2.mapa[i].usado &&
+                    vm2.mapa[i].porta == VM_VISAO &&
+                    strcmp(vm2.mapa[i].nome, "gato") == 0)
+                    idx2 = vm2.mapa[i].neuronio;
+            }
+            CHECA(idx1 == idx2);
+        }
+    }
+    remove("abr_teste_vm.txt");
+
+    /* Compatibilidade: checkpoint antigo (nucleo.bin) continua
+     * salvando/carregando com a VM presente — o registro é outro
+     * arquivo e não muda o formato. */
+    {
+        Brain b, b2;
+        Life vida, vida2;
+        Nucleo5 n5b;
+        int tem = -1;
+        brain_init(&b);
+        life_init(&vida);
+        brain_add_region(&b, "entrada");
+        life_seed(&vida, &b, 20);
+        CHECA(nucleo_salvar("abr_teste_nucleo.bin", &b, &vida,
+                            &n5) == 0);
+        brain_init(&b2);
+        life_init(&vida2);
+        n5_init(&n5b);
+        CHECA(nucleo_carregar("abr_teste_nucleo.bin", &b2, &vida2,
+                              &n5b, &tem) == 0);
+        CHECA(tem == 1);
+        CHECA(n5_n_neuronios(&n5b) == n5_n_neuronios(&n5));
+        n5_free(&n5b);
+        brain_free(&b2);
+        brain_free(&b);
+        remove("abr_teste_nucleo.bin");
+    }
+
+    n5_free(&n5);
+}
+
+/* ---------------- VM fase 2: socket + visão ---------------- */
+
+/* Imagem sintética: fn(x,y) decide a cor via metades/xadrez. */
+static VisaoImagem vm2_imagem(int w, int h, int modo,
+                              int r1, int g1, int b1,
+                              int r2, int g2, int b2)
+{
+    VisaoImagem img;
+    int x, y;
+    img.largura = w;
+    img.altura = h;
+    img.rgb = (unsigned char *)malloc((size_t)w * (size_t)h * 3);
+    for (y = 0; y < h; y++)
+        for (x = 0; x < w; x++) {
+            unsigned char *px =
+                img.rgb + ((size_t)y * (size_t)w + (size_t)x) * 3;
+            int segunda = modo == 0 ? 0 :          /* sólida */
+                          modo == 1 ? x >= w / 2 : /* metades */
+                                      (x + y) % 2; /* xadrez */
+            px[0] = (unsigned char)(segunda ? r2 : r1);
+            px[1] = (unsigned char)(segunda ? g2 : g1);
+            px[2] = (unsigned char)(segunda ? b2 : b1);
+        }
+    return img;
+}
+
+/* Intensidade de uma característica extraída, ou -1 se ausente. */
+static double vm2_feat(const VmFeature *f, int n, const char *nome)
+{
+    int i;
+    for (i = 0; i < n; i++)
+        if (strcmp(f[i].nome, nome) == 0)
+            return f[i].intensidade;
+    return -1.0;
+}
+
+/* Manda uma linha e espera a resposta intercalando o passo do
+ * transporte (e o tick, se pedido) no mesmo processo. */
+static int vm2_troca(VmCliente *cli, VmTransporte *t, Vm *vm,
+                     const char *linha, char *resp, size_t resp_size,
+                     int tick)
+{
+    int iter;
+    if (vmc_enviar_linha(cli, linha) != 0)
+        return -1;
+    for (iter = 0; iter < 200; iter++) {
+        vmt_passo(t, vm, 10);
+        if (tick)
+            vm_tick(vm, NULL);
+        if (vmc_receber_linha(cli, resp, resp_size, 0) == 0)
+            return 0;
+    }
+    return -1;
+}
+
+static void teste_vm2(void)
+{
+    static Vm vm;
+    static VmTransporte t;
+    Nucleo5 n5;
+    CerebroHumano ch;
+    VmFeature feats[VM_MAX_FEATURES_SINAL];
+    VisaoImagem img;
+    double saliencia;
+    int n, i, lingua;
+    char resp[512];
+    VmCliente cli;
+    VmManifesto m;
+
+    /* --- extração de características (propriedades conhecidas) --- */
+    CHECA(visao_n_caracteristicas <= VM_MAX_FEATURES_SINAL);
+
+    img = vm2_imagem(32, 32, 0, 255, 0, 0, 0, 0, 0); /* tudo vermelho */
+    n = visao_extrair(&img, feats, VM_MAX_FEATURES_SINAL,
+                      &saliencia);
+    CHECA(n > 0);
+    CHECA(vm2_feat(feats, n, "vermelho") > 0.9);
+    CHECA(vm2_feat(feats, n, "azul") < 0.0);
+    CHECA(vm2_feat(feats, n, "verde") < 0.0);
+    CHECA(vm2_feat(feats, n, "contraste") < 0.0);
+    CHECA(vm2_feat(feats, n, "bordas") < 0.0);
+    CHECA(vm2_feat(feats, n, "liso") > 0.9);
+    CHECA(vm2_feat(feats, n, "escuro") > 0.7);
+    CHECA(saliencia > 0.4 && saliencia < 0.6);
+    /* Ordenado da maior para a menor; tudo declarado. */
+    for (i = 1; i < n; i++)
+        CHECA(feats[i - 1].intensidade >= feats[i].intensidade);
+    for (i = 0; i < n; i++) {
+        size_t j;
+        int declarada = 0;
+        for (j = 0; j < visao_n_caracteristicas; j++)
+            if (strcmp(feats[i].nome,
+                       visao_caracteristicas[j]) == 0)
+                declarada = 1;
+        CHECA(declarada == 1);
+    }
+    visao_liberar(&img);
+
+    /* Metade preta / metade branca (divisão vertical). */
+    img = vm2_imagem(64, 64, 1, 0, 0, 0, 255, 255, 255);
+    n = visao_extrair(&img, feats, VM_MAX_FEATURES_SINAL,
+                      &saliencia);
+    CHECA(vm2_feat(feats, n, "contraste") > 0.9);
+    CHECA(vm2_feat(feats, n, "claro") > 0.45 &&
+          vm2_feat(feats, n, "claro") < 0.55);
+    CHECA(vm2_feat(feats, n, "claro-direita") > 0.9);
+    CHECA(vm2_feat(feats, n, "claro-esquerda") < 0.0);
+    CHECA(vm2_feat(feats, n, "borda-vertical") >
+          vm2_feat(feats, n, "borda-horizontal"));
+    CHECA(vm2_feat(feats, n, "cinza") > 0.9);
+    CHECA(saliencia >= 0.7);
+    visao_liberar(&img);
+
+    /* Xadrez: bordas por toda parte. */
+    img = vm2_imagem(64, 64, 2, 0, 0, 0, 255, 255, 255);
+    n = visao_extrair(&img, feats, VM_MAX_FEATURES_SINAL, NULL);
+    CHECA(vm2_feat(feats, n, "bordas") > 0.9);
+    CHECA(vm2_feat(feats, n, "contraste") > 0.9);
+    CHECA(vm2_feat(feats, n, "liso") < 0.0);
+    visao_liberar(&img);
+
+    /* Azul escuro sólido. */
+    img = vm2_imagem(32, 32, 0, 0, 0, 160, 0, 0, 0);
+    n = visao_extrair(&img, feats, VM_MAX_FEATURES_SINAL, NULL);
+    CHECA(vm2_feat(feats, n, "azul") > 0.5);
+    CHECA(vm2_feat(feats, n, "escuro") > 0.8);
+    CHECA(vm2_feat(feats, n, "vermelho") < 0.0);
+    visao_liberar(&img);
+
+    /* Proporção: largo x alto. */
+    img = vm2_imagem(128, 32, 0, 255, 255, 255, 0, 0, 0);
+    n = visao_extrair(&img, feats, VM_MAX_FEATURES_SINAL, NULL);
+    CHECA(vm2_feat(feats, n, "largo") > 0.9);
+    CHECA(vm2_feat(feats, n, "claro") > 0.95);
+    visao_liberar(&img);
+    img = vm2_imagem(32, 128, 0, 255, 255, 255, 0, 0, 0);
+    n = visao_extrair(&img, feats, VM_MAX_FEATURES_SINAL, NULL);
+    CHECA(vm2_feat(feats, n, "alto") > 0.9);
+    visao_liberar(&img);
+
+    /* Arquivo PPM: salvar, carregar, extrair. */
+    img = vm2_imagem(64, 64, 1, 255, 0, 0, 255, 255, 255);
+    CHECA(visao_salvar_ppm("abr_teste_visao.ppm", &img) == 0);
+    visao_liberar(&img);
+    CHECA(visao_carregar("abr_teste_visao.ppm", &img) == 0);
+    CHECA(img.largura == 64 && img.altura == 64);
+    n = visao_extrair(&img, feats, VM_MAX_FEATURES_SINAL,
+                      &saliencia);
+    CHECA(vm2_feat(feats, n, "vermelho") > 0.5);
+    CHECA(saliencia >= 0.7);
+    visao_liberar(&img);
+    remove("abr_teste_visao.ppm");
+
+    /* PGM binário e PPM texto; arquivo ruim é recusado. */
+    {
+        FILE *f = fopen("abr_teste_visao.pgm", "wb");
+        unsigned char px[16];
+        CHECA(f != NULL);
+        for (i = 0; i < 16; i++)
+            px[i] = (unsigned char)(i * 17);
+        fprintf(f, "P5\n# comentario\n4 4\n255\n");
+        fwrite(px, 1, 16, f);
+        fclose(f);
+        CHECA(visao_carregar("abr_teste_visao.pgm", &img) == 0);
+        CHECA(img.largura == 4 && img.altura == 4);
+        n = visao_extrair(&img, feats, VM_MAX_FEATURES_SINAL,
+                          NULL);
+        CHECA(vm2_feat(feats, n, "cinza") > 0.9);
+        visao_liberar(&img);
+        remove("abr_teste_visao.pgm");
+
+        f = fopen("abr_teste_visao_ruim.ppm", "wb");
+        fprintf(f, "isto nao e uma imagem\n");
+        fclose(f);
+        CHECA(visao_carregar("abr_teste_visao_ruim.ppm", &img) ==
+              -1);
+        f = fopen("abr_teste_visao_ruim.ppm", "wb");
+        fprintf(f, "P6\n64 64\n255\nabc"); /* truncado */
+        fclose(f);
+        CHECA(visao_carregar("abr_teste_visao_ruim.ppm", &img) ==
+              -1);
+        remove("abr_teste_visao_ruim.ppm");
+        CHECA(visao_carregar("abr_teste_nao_existe.ppm", &img) ==
+              -1);
+    }
+
+    /* --- transporte por socket --- */
+    n5_init(&n5);
+    CHECA(n5_semear(&n5, 2000) == 0);
+    ch_init(&ch);
+    vm_init(&vm, &n5, &ch);
+    CHECA(vmt_abrir(&t, 0) == 0);
+    CHECA(vmt_porta(&t) > 0);
+    memset(&m, 0, sizeof(m));
+    m.nome = "linguagem-vm2";
+    m.versao = "0.1";
+    m.porta = VM_LINGUAGEM;
+    m.esquema = VM_ESQUEMA;
+    lingua = vm_plugar(&vm, &m);
+    CHECA(lingua > 0);
+    vm_tick(&vm, NULL);
+
+    /* Protocolo: plugar, sinal, estado, desplugar, replugar. */
+    CHECA(vmc_conectar(&cli, "127.0.0.1", vmt_porta(&t)) == 0);
+    CHECA(vm2_troca(&cli, &t, &vm,
+                    "PLUGAR visao-teste 0.1 VISAO 1 4 24 20 "
+                    "vermelho,contraste,claro\n",
+                    resp, sizeof(resp), 1) == 0);
+    CHECA(strncmp(resp, "OK ", 3) == 0);
+    CHECA(vm_plugins_ativos(&vm) == 2);
+    CHECA(vm2_troca(&cli, &t, &vm,
+                    "SINAL 0.85 vermelho=0.9 contraste=0.8\n",
+                    resp, sizeof(resp), 0) == 0);
+    CHECA(strcmp(resp, "OK") == 0);
+    CHECA(t.tem_ultimo_sinal == 1);
+    CHECA(t.ultimo_sinal.n_features == 2);
+    /* Ensino por co-ocorrência: palavra no mesmo tick. */
+    feats[0] = vm_feat("vermelho", 1.0);
+    CHECA(vm_enviar(&vm, lingua, feats, 1, 0.5) == 0);
+    vm_tick(&vm, NULL);
+    CHECA(vm_associacao_peso(&vm, "vermelho", "vermelho") > 0.3);
+    CHECA(ch.hip.n >= 1); /* saliência alta virou episódio */
+    {
+        char nomes[8][VM_NOME_MAX];
+        double pesos[8];
+        int nr = vm_recordar(&vm, "vermelho", nomes, pesos, 8);
+        CHECA(nr >= 1);
+        CHECA(strcmp(nomes[0], "vermelho") == 0);
+    }
+    CHECA(vm2_troca(&cli, &t, &vm, "ESTADO\n", resp, sizeof(resp),
+                    0) == 0);
+    CHECA(strncmp(resp, "ESTADO tick=", 12) == 0);
+    CHECA(strstr(resp, "energia=") != NULL);
+    CHECA(vm2_troca(&cli, &t, &vm, "PING\n", resp, sizeof(resp),
+                    0) == 0);
+    CHECA(strncmp(resp, "PONG tick=", 10) == 0);
+    CHECA(vm2_troca(&cli, &t, &vm, "DESPLUGAR\n", resp,
+                    sizeof(resp), 1) == 0);
+    CHECA(strcmp(resp, "OK") == 0);
+    CHECA(vm2_troca(&cli, &t, &vm, "SINAL 0.5 vermelho=0.9\n",
+                    resp, sizeof(resp), 0) == 0);
+    CHECA(strcmp(resp, "ERRO -1") == 0);
+    CHECA(vm2_troca(&cli, &t, &vm, "REPLUGAR\n", resp,
+                    sizeof(resp), 1) == 0);
+    CHECA(strcmp(resp, "OK") == 0);
+    CHECA(vm2_troca(&cli, &t, &vm, "SINAL 0,5 vermelho=0,9\n",
+                    resp, sizeof(resp), 1) == 0);
+    CHECA(strcmp(resp, "OK") == 0); /* vírgula decimal aceita */
+    vmc_fechar(&cli);
+
+    /* Porta ACAO por socket. */
+    CHECA(vmc_conectar(&cli, "127.0.0.1", vmt_porta(&t)) == 0);
+    CHECA(vm2_troca(&cli, &t, &vm,
+                    "PLUGAR executor 0.1 ACAO 1 4 8 5 -\n",
+                    resp, sizeof(resp), 1) == 0);
+    CHECA(strncmp(resp, "OK ", 3) == 0);
+    CHECA(vm_publicar_acao(&vm, "olhar-esquerda") == 0);
+    CHECA(vm2_troca(&cli, &t, &vm, "ACAO\n", resp, sizeof(resp),
+                    0) == 0);
+    CHECA(strcmp(resp, "ACAO olhar-esquerda") == 0);
+    CHECA(vm2_troca(&cli, &t, &vm, "ACAO\n", resp, sizeof(resp),
+                    0) == 0);
+    CHECA(strcmp(resp, "ACAO -") == 0);
+    vmc_fechar(&cli);
+    for (i = 0; i < 10; i++) {
+        vmt_passo(&t, &vm, 10);
+        vm_tick(&vm, NULL);
+    }
+
+    /* Orçamento e quarentena via socket (1 sinal/tick). */
+    CHECA(vmc_conectar(&cli, "127.0.0.1", vmt_porta(&t)) == 0);
+    CHECA(vm2_troca(&cli, &t, &vm,
+                    "PLUGAR guloso 0.1 VISAO 1 1 8 5 vermelho\n",
+                    resp, sizeof(resp), 1) == 0);
+    CHECA(strncmp(resp, "OK ", 3) == 0);
+    {
+        int guloso_id = atoi(resp + 3);
+        const char *esperado[4] = { "OK", "ERRO -2", "ERRO -2",
+                                    "ERRO -2" };
+        int k;
+        for (k = 0; k < 4; k++)
+            CHECA(vmc_enviar_linha(&cli,
+                                   "SINAL 0.5 vermelho=0.9\n") ==
+                  0);
+        for (k = 0; k < 4; k++) {
+            int iter, leu = -1;
+            for (iter = 0; iter < 200 && leu != 0; iter++) {
+                vmt_passo(&t, &vm, 10); /* sem tick: mesmo tick */
+                leu = vmc_receber_linha(&cli, resp, sizeof(resp),
+                                        0);
+            }
+            CHECA(leu == 0);
+            CHECA(strcmp(resp, esperado[k]) == 0);
+        }
+        CHECA(vm_plugin_estado(&vm, guloso_id) ==
+              VM_PLUGIN_QUARENTENA);
+        CHECA(vm2_troca(&cli, &t, &vm, "SINAL 0.5 vermelho=0.9\n",
+                        resp, sizeof(resp), 0) == 0);
+        CHECA(strcmp(resp, "ERRO -3") == 0);
+        CHECA(t.sinais_recusados >= 4);
+    }
+    vmc_fechar(&cli);
+    for (i = 0; i < 10; i++) {
+        vmt_passo(&t, &vm, 10);
+        vm_tick(&vm, NULL);
+    }
+
+    /* Linha malformada: descartada, contada, cérebro intacto. */
+    {
+        uint64_t mal_antes = t.linhas_malformadas;
+        CHECA(vmc_conectar(&cli, "127.0.0.1", vmt_porta(&t)) ==
+              0);
+        CHECA(vm2_troca(&cli, &t, &vm, "lixo!!!\n", resp,
+                        sizeof(resp), 0) == 0);
+        CHECA(strcmp(resp, "ERRO -9 malformado") == 0);
+        CHECA(vm2_troca(&cli, &t, &vm,
+                        "SINAL 0.5 vermelho=0.9\n", resp,
+                        sizeof(resp), 0) == 0);
+        CHECA(strcmp(resp, "ERRO -9 malformado") == 0);
+        CHECA(vm2_troca(&cli, &t, &vm,
+                        "PLUGAR x 0.1 PORTAERRADA 1 4 8 5 -\n",
+                        resp, sizeof(resp), 0) == 0);
+        CHECA(strcmp(resp, "ERRO -9 malformado") == 0);
+        CHECA(t.linhas_malformadas == mal_antes + 3);
+        /* Depois do lixo, plugar direito ainda funciona. */
+        CHECA(vm2_troca(&cli, &t, &vm,
+                        "PLUGAR sobrevivente 0.1 VISAO 1 4 8 5 "
+                        "claro\n",
+                        resp, sizeof(resp), 1) == 0);
+        CHECA(strncmp(resp, "OK ", 3) == 0);
+        vmc_fechar(&cli);
+        for (i = 0; i < 10; i++) {
+            vmt_passo(&t, &vm, 10);
+            vm_tick(&vm, NULL);
+        }
+    }
+
+    /* Linha gigante sem '\n': conexão cai, cérebro continua. */
+    {
+        static char gigante[5001];
+        uint64_t mal_antes = t.linhas_malformadas;
+        int iter;
+        memset(gigante, 'A', 5000);
+        gigante[5000] = '\0';
+        CHECA(vmc_conectar(&cli, "127.0.0.1", vmt_porta(&t)) ==
+              0);
+        vmc_enviar_linha(&cli, gigante);
+        for (iter = 0; iter < 50; iter++) {
+            vmt_passo(&t, &vm, 10);
+            vm_tick(&vm, NULL);
+        }
+        CHECA(t.linhas_malformadas > mal_antes);
+        CHECA(vmc_receber_linha(&cli, resp, sizeof(resp), 100) !=
+              0);
+        vmc_fechar(&cli);
+        CHECA(vmc_conectar(&cli, "127.0.0.1", vmt_porta(&t)) ==
+              0);
+        CHECA(vm2_troca(&cli, &t, &vm, "PING\n", resp,
+                        sizeof(resp), 0) == 0);
+        CHECA(strncmp(resp, "PONG", 4) == 0);
+        vmc_fechar(&cli);
+        for (i = 0; i < 10; i++) {
+            vmt_passo(&t, &vm, 10);
+            vm_tick(&vm, NULL);
+        }
+    }
+
+    /* Plugin morto (fecha sem desplugar): desplugue automático,
+     * núcleo continua respondendo. */
+    {
+        uint64_t desp_antes = t.desplugues_automaticos;
+        int morto_id, iter;
+        CHECA(vmc_conectar(&cli, "127.0.0.1", vmt_porta(&t)) ==
+              0);
+        CHECA(vm2_troca(&cli, &t, &vm,
+                        "PLUGAR morreu 0.1 VISAO 1 4 8 5 claro\n",
+                        resp, sizeof(resp), 1) == 0);
+        morto_id = atoi(resp + 3);
+        CHECA(morto_id > 0);
+        CHECA(vm_plugin_estado(&vm, morto_id) == VM_PLUGIN_ATIVO);
+        vmc_fechar(&cli); /* cai sem DESPLUGAR */
+        for (iter = 0; iter < 100 &&
+             t.desplugues_automaticos == desp_antes; iter++) {
+            vmt_passo(&t, &vm, 10);
+            vm_tick(&vm, NULL);
+        }
+        CHECA(t.desplugues_automaticos == desp_antes + 1);
+        vm_tick(&vm, NULL);
+        CHECA(vm_plugin_estado(&vm, morto_id) ==
+              VM_PLUGIN_DESPLUGADO);
+        feats[0] = vm_feat("vermelho", 1.0);
+        CHECA(vm_enviar(&vm, lingua, feats, 1, 0.5) == 0);
+        vm_tick(&vm, NULL);
+        CHECA(vm_associacao_peso(&vm, "vermelho", "vermelho") >
+              0.3); /* aprendido sobrevive ao plugin morto */
+    }
+
+    /* Cliente síncrono em processo filho de verdade (isolamento
+     * do sistema operacional, como o plugin de visão). */
+    {
+        pid_t filho;
+        int status = 0, iter, terminou = 0;
+        fflush(stdout);
+        filho = fork();
+        CHECA(filho >= 0);
+        if (filho == 0) {
+            VmCliente c2;
+            VmManifesto m2;
+            VmFeature f2[2];
+            VmEstado e2;
+            uint64_t tick2 = 0;
+            int id2, r2, tent;
+            if (vmc_conectar(&c2, "127.0.0.1", vmt_porta(&t)) != 0)
+                _exit(2);
+            memset(&m2, 0, sizeof(m2));
+            m2.nome = "visao-filho";
+            m2.versao = "0.1";
+            m2.porta = VM_VISAO;
+            m2.esquema = VM_ESQUEMA;
+            m2.orcamento.sinais_por_tick = 4;
+            m2.orcamento.features_por_sinal = 24;
+            m2.orcamento.ms_por_tick = 20;
+            m2.caracteristicas = visao_caracteristicas;
+            m2.n_caracteristicas = visao_n_caracteristicas;
+            id2 = vmc_plugar(&c2, &m2);
+            if (id2 <= 0)
+                _exit(3);
+            f2[0] = vm_feat("vermelho", 0.9);
+            f2[1] = vm_feat("claro", 0.6);
+            r2 = -1;
+            for (tent = 0; tent < 100 && r2 == -1; tent++) {
+                r2 = vmc_sinal(&c2, f2, 2, 0.8);
+                if (r2 == -1)
+                    usleep(10000);
+            }
+            if (r2 != 0)
+                _exit(4);
+            if (vmc_estado(&c2, &e2) != 0 || e2.energia <= 0.0)
+                _exit(5);
+            if (vmc_ping(&c2, &tick2) != 0)
+                _exit(6);
+            if (vmc_desplugar(&c2) != 0)
+                _exit(7);
+            vmc_fechar(&c2);
+            _exit(0);
+        }
+        for (iter = 0; iter < 600 && !terminou; iter++) {
+            vmt_passo(&t, &vm, 10);
+            vm_tick(&vm, NULL);
+            if (waitpid(filho, &status, WNOHANG) > 0)
+                terminou = 1;
+        }
+        CHECA(terminou == 1);
+        CHECA(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+        CHECA(t.plugins_plugados >= 5);
+    }
+
+    /* Registro persiste com plugins de socket; ao recarregar,
+     * voltam desplugados e a associação fica. */
+    CHECA(vm_salvar_registro(&vm, "abr_teste_vm2.txt") == 0);
+    {
+        static Vm vm2;
+        vm_init(&vm2, &n5, &ch);
+        CHECA(vm_carregar_registro(&vm2, "abr_teste_vm2.txt") ==
+              0);
+        CHECA(vm_plugins_ativos(&vm2) == 0);
+        CHECA(vm_associacao_peso(&vm2, "vermelho", "vermelho") >
+              0.3);
+    }
+    remove("abr_teste_vm2.txt");
+
+    vmt_fechar(&t, &vm);
+    CHECA(vmt_porta(&t) == -1);
+    vm_tick(&vm, NULL);
+    n5_free(&n5);
+}
+
+/* ---------------- VM fase 3: cirurgia + ACAO ---------------- */
+
+/* Linha do protocolo intercalando o passo do hospedeiro. */
+static int vm3_troca(VmCliente *cli, SrvHost *host,
+                     const char *linha, char *resp,
+                     size_t resp_size)
+{
+    int iter;
+    if (vmc_enviar_linha(cli, linha) != 0)
+        return -1;
+    for (iter = 0; iter < 300; iter++) {
+        srv_host_passo(host, 10);
+        if (vmc_receber_linha(cli, resp, resp_size, 0) == 0)
+            return 0;
+    }
+    return -1;
+}
+
+/* Requisição HTTP local intercalando o passo do hospedeiro. */
+static long vm3_http(SrvHost *host, const char *metodo,
+                     const char *path, const char *corpo,
+                     char *buf, size_t cap)
+{
+    int fd, flags, iter;
+    struct sockaddr_in addr;
+    char req[1024];
+    size_t n = 0;
+
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0)
+        return -1;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port =
+        htons((unsigned short)srv_host_porta_http(host));
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        close(fd);
+        return -1;
+    }
+    if (corpo)
+        snprintf(req, sizeof(req),
+                 "%s %s HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                 "Content-Type: application/json\r\n"
+                 "Content-Length: %zu\r\n\r\n%s",
+                 metodo, path, strlen(corpo), corpo);
+    else
+        snprintf(req, sizeof(req),
+                 "%s %s HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+                 metodo, path);
+    if (send(fd, req, strlen(req), MSG_NOSIGNAL) < 0) {
+        close(fd);
+        return -1;
+    }
+    flags = fcntl(fd, F_GETFL, 0);
+    fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    for (iter = 0; iter < 300; iter++) {
+        ssize_t r;
+        srv_host_passo(host, 10);
+        r = recv(fd, buf + n, cap - 1 - n, 0);
+        if (r > 0) {
+            n += (size_t)r;
+            if (n >= cap - 1)
+                break;
+        } else if (r == 0) {
+            break;
+        }
+    }
+    close(fd);
+    buf[n] = '\0';
+    return (long)n;
+}
+
+static void teste_vm3(void)
+{
+    static Vm vm;
+    Nucleo5 n5;
+    CerebroHumano ch;
+    VmManifesto m;
+    VmFeature f[2];
+    VmTickResultado res;
+    char cmd[64];
+    int visao, lingua, atuador, estado_id, rodada;
+    int ultimas_certas = 0;
+
+    printf("\n-- VM fase 3: porta ACAO com gânglios --\n");
+    n5_init(&n5);
+    CHECA(n5_semear(&n5, 2000) == 0);
+    ch_init(&ch);
+    vm_init(&vm, &n5, &ch);
+
+    memset(&m, 0, sizeof(m));
+    m.versao = "0.1";
+    m.esquema = VM_ESQUEMA;
+    m.nome = "visao-vm3"; m.porta = VM_VISAO;
+    visao = vm_plugar(&vm, &m);
+    m.nome = "lingua-vm3"; m.porta = VM_LINGUAGEM;
+    lingua = vm_plugar(&vm, &m);
+    m.nome = "atuador-vm3"; m.porta = VM_ACAO;
+    atuador = vm_plugar(&vm, &m);
+    m.nome = "estado-vm3"; m.porta = VM_ESTADO;
+    estado_id = vm_plugar(&vm, &m);
+    CHECA(visao > 0 && lingua > 0 && atuador > 0 && estado_id > 0);
+    vm_tick(&vm, &res);
+    CHECA(vm_plugins_ativos(&vm) == 4);
+
+    /* Ensino por co-ocorrência + sinal recente registrado. */
+    f[0] = vm_feat("gato", 0.9);
+    f[1] = vm_feat("vermelho", 0.9);
+    CHECA(vm_enviar(&vm, visao, f, 2, 0.85) == 0);
+    f[0] = vm_feat("gato", 1.0);
+    f[1] = vm_feat("vermelho", 1.0);
+    CHECA(vm_enviar(&vm, lingua, f, 2, 0.5) == 0);
+    vm_tick(&vm, &res);
+    CHECA(vm_associacao_peso(&vm, "gato", "gato") > 0.4);
+    /* O ensino já gerou um impulso interno e os gânglios
+     * selecionaram (ACAO estava ativo): drena a fila para as
+     * rodadas começarem limpas. */
+    CHECA(res.acoes_selecionadas == 1);
+    CHECA(vm_ler_acao(&vm, atuador, cmd, sizeof(cmd)) == 0);
+    CHECA(strncmp(cmd, "olhar-", 6) == 0);
+    CHECA(vm.n_recentes >= 2);
+    CHECA(strcmp(vm.recentes[(vm.proximo_recente +
+                              VM_MAX_SINAIS_RECENTES - 1) %
+                             VM_MAX_SINAIS_RECENTES].plugin,
+                 "lingua-vm3") == 0);
+
+    /* Propostas inválidas: ESTADO não propõe, nome com espaço
+     * não entra, plugin inexistente não entra. */
+    CHECA(vm_propor_acao(&vm, estado_id, "gato", "olhar",
+                         0.5) == -1);
+    CHECA(vm_propor_acao(&vm, visao, "com espaço", "olhar",
+                         0.5) == -1);
+    CHECA(vm_propor_acao(&vm, 999, "gato", "olhar", 0.5) == -1);
+    CHECA(vm_propor_acao(&vm, visao, "gato", "", 0.5) == -1);
+
+    /* Seleção competitiva + recompensa: afastar tem impulso
+     * maior, mas é punido; aproximar é recompensado e passa a
+     * vencer sempre (convergência/hábito). */
+    CHECA(vm_valor_acao(&vm, "vermelho", "aproximar") == 0.0);
+    for (rodada = 0; rodada < 12; rodada++) {
+        int certa;
+        CHECA(vm_propor_acao(&vm, visao, "vermelho",
+                             "aproximar", 0.55) == 0);
+        CHECA(vm_propor_acao(&vm, visao, "vermelho",
+                             "afastar", 0.75) == 0);
+        vm_tick(&vm, &res);
+        CHECA(res.acoes_selecionadas == 1);
+        CHECA(vm.n_candidatos == 0); /* competição consome */
+        CHECA(vm_ler_acao(&vm, atuador, cmd, sizeof(cmd)) == 0);
+        certa = strcmp(cmd, "aproximar") == 0;
+        if (rodada == 0)
+            CHECA(strcmp(cmd, "afastar") == 0); /* impulso vence */
+        if (rodada >= 2 && certa)
+            ultimas_certas++;
+        CHECA(vm_recompensar_acao(&vm, atuador, NULL, NULL,
+                                  certa ? 1.0 : -1.0) == 0);
+        if (rodada == 0)
+            CHECA(vm_valor_acao(&vm, "vermelho", "afastar") <
+                  -0.29);
+        if (rodada == 1) {
+            CHECA(certa == 1); /* valor já virou a seleção */
+            CHECA(vm_valor_acao(&vm, "vermelho",
+                                "aproximar") > 0.29);
+        }
+    }
+    CHECA(ultimas_certas == 10);
+    CHECA(vm_valor_acao(&vm, "vermelho", "aproximar") > 0.9);
+    CHECA(vm.tem_ultima_acao == 1);
+    CHECA(strcmp(vm.ultima_acao.acao, "aproximar") == 0);
+    CHECA(vm.ultima_acao.recompensada == 1);
+    CHECA(vm.selecoes_total >= 12);
+    CHECA(vm.recompensas_total >= 12);
+
+    /* Impulso interno: sinal sensorial sozinho, sem candidato
+     * explícito, gera "olhar-gato" pela associação. */
+    f[0] = vm_feat("gato", 0.9);
+    CHECA(vm_enviar(&vm, visao, f, 1, 0.8) == 0);
+    vm_tick(&vm, &res);
+    CHECA(res.acoes_selecionadas == 1);
+    CHECA(vm_ler_acao(&vm, atuador, cmd, sizeof(cmd)) == 0);
+    CHECA(strcmp(cmd, "olhar-gato") == 0);
+    CHECA(strcmp(vm.ultima_acao.contexto, "gato") == 0);
+    CHECA(vm.ultima_acao.bonus_associacao > 0.1);
+    CHECA(vm_recompensar_acao(&vm, atuador, NULL, NULL,
+                              1.0) == 0);
+    CHECA(vm_valor_acao(&vm, "gato", "olhar-gato") > 0.29);
+
+    /* Orçamento de candidatos + quarentena. */
+    memset(&m, 0, sizeof(m));
+    m.nome = "guloso-acao"; m.versao = "0.1";
+    m.porta = VM_VISAO; m.esquema = VM_ESQUEMA;
+    m.orcamento.sinais_por_tick = 1;
+    {
+        int guloso = vm_plugar(&vm, &m), k, ultimo = 0;
+        CHECA(guloso > 0);
+        vm_tick(&vm, NULL);
+        for (k = 0; k < 4; k++)
+            ultimo = vm_propor_acao(&vm, guloso, "x", "y", 0.5);
+        CHECA(ultimo == -2 || ultimo == -3);
+        CHECA(vm_plugin_estado(&vm, guloso) ==
+              VM_PLUGIN_QUARENTENA);
+        CHECA(vm_propor_acao(&vm, guloso, "x", "y", 0.5) == -3);
+        CHECA(vm_reabrir(&vm, guloso) == 0);
+        vm_desplugar(&vm, guloso);
+        vm_tick(&vm, NULL);
+    }
+
+    /* Persistência: registro guarda valores de ação; ao
+     * recarregar, plugins voltam desplugados e o hábito fica. */
+    CHECA(vm_salvar_registro(&vm, "abr_teste_vm3.txt") == 0);
+    {
+        static Vm vm2;
+        CerebroHumano ch2;
+        ch_init(&ch2);
+        vm_init(&vm2, &n5, &ch2);
+        CHECA(vm_carregar_registro(&vm2,
+                                   "abr_teste_vm3.txt") == 0);
+        CHECA(vm_plugins_ativos(&vm2) == 0);
+        CHECA(vm_valor_acao(&vm2, "vermelho", "aproximar") >
+              0.9);
+        CHECA(vm_valor_acao(&vm2, "vermelho", "afastar") <
+              -0.29);
+        CHECA(vm_associacao_peso(&vm2, "gato", "gato") > 0.4);
+    }
+    remove("abr_teste_vm3.txt");
+
+    /* Registro em formato antigo (sem linhas de ação) carrega. */
+    {
+        FILE *arq = fopen("abr_teste_vm3.txt", "w");
+        static Vm vm2;
+        CerebroHumano ch2;
+        CHECA(arq != NULL);
+        fprintf(arq, "ABRVM1\n");
+        fprintf(arq, "plugin antigo 0.1 0 2 4 16 5\n");
+        fprintf(arq, "feature 0 gato 0 10 3\n");
+        fprintf(arq, "fim\n");
+        fclose(arq);
+        ch_init(&ch2);
+        vm_init(&vm2, &n5, &ch2);
+        CHECA(vm_carregar_registro(&vm2,
+                                   "abr_teste_vm3.txt") == 0);
+        CHECA(vm_plugins_ativos(&vm2) == 0);
+        remove("abr_teste_vm3.txt");
+    }
+
+    /* Checkpoint do núcleo continua compatível com a VM. */
+    {
+        Brain b;
+        Life vida;
+        Nucleo5 n5b;
+        int tem_n5 = 0;
+        brain_init(&b);
+        life_init(&vida);
+        brain_add_region(&b, "entrada");
+        brain_add_region(&b, "processamento");
+        brain_add_region(&b, "saida");
+        brain_add_region(&b, "memoria");
+        life_seed(&vida, &b, 20);
+        CHECA(nucleo_salvar("abr_teste_vm3_nucleo.bin", &b,
+                            &vida, &n5) == 0);
+        brain_free(&b);
+        brain_init(&b);
+        life_init(&vida);
+        n5_init(&n5b);
+        CHECA(nucleo_carregar("abr_teste_vm3_nucleo.bin", &b,
+                              &vida, &n5b, &tem_n5) == 0);
+        CHECA(tem_n5 == 1);
+        CHECA(n5_n_neuronios(&n5b) == n5_n_neuronios(&n5));
+        brain_free(&b);
+        n5_free(&n5b);
+        remove("abr_teste_vm3_nucleo.bin");
+    }
+    n5_free(&n5);
+
+    /* --- socket: CANDIDATO/ACAO/RECOMPENSA + cliente --- */
+    {
+        static Vm vm3;
+        static VmTransporte t;
+        Nucleo5 n5s;
+        CerebroHumano chs;
+        VmCliente cli_v, cli_a;
+        char resp[512];
+        int i;
+        uint64_t desp_antes;
+
+        n5_init(&n5s);
+        CHECA(n5_semear(&n5s, 2000) == 0);
+        ch_init(&chs);
+        vm_init(&vm3, &n5s, &chs);
+        CHECA(vmt_abrir(&t, 0) == 0);
+        CHECA(vmc_conectar(&cli_v, "127.0.0.1",
+                           vmt_porta(&t)) == 0);
+        CHECA(vm2_troca(&cli_v, &t, &vm3,
+                        "PLUGAR visao-sock 0.1 VISAO 1 8 24 20 "
+                        "vermelho\n",
+                        resp, sizeof(resp), 1) == 0);
+        CHECA(strncmp(resp, "OK ", 3) == 0);
+        CHECA(vmc_conectar(&cli_a, "127.0.0.1",
+                           vmt_porta(&t)) == 0);
+        CHECA(vm2_troca(&cli_a, &t, &vm3,
+                        "PLUGAR atuador-sock 0.1 ACAO 1 8 8 5 -\n",
+                        resp, sizeof(resp), 1) == 0);
+        CHECA(strncmp(resp, "OK ", 3) == 0);
+
+        /* Candidatos pelo socket; tick seleciona; ACAO entrega;
+         * RECOMPENSA sem contexto vale para a última entregue. */
+        CHECA(vm2_troca(&cli_v, &t, &vm3,
+                        "CANDIDATO vermelho aproximar 0,55\n",
+                        resp, sizeof(resp), 0) == 0);
+        CHECA(strcmp(resp, "OK") == 0);
+        CHECA(vm2_troca(&cli_v, &t, &vm3,
+                        "CANDIDATO vermelho afastar 0,75\n",
+                        resp, sizeof(resp), 0) == 0);
+        CHECA(strcmp(resp, "OK") == 0);
+        CHECA(t.candidatos_aceitos == 2);
+        vm_tick(&vm3, NULL);
+        CHECA(vm2_troca(&cli_a, &t, &vm3, "ACAO\n", resp,
+                        sizeof(resp), 0) == 0);
+        CHECA(strcmp(resp, "ACAO afastar") == 0);
+        CHECA(vm2_troca(&cli_a, &t, &vm3, "RECOMPENSA -1\n",
+                        resp, sizeof(resp), 0) == 0);
+        CHECA(strcmp(resp, "OK") == 0);
+        CHECA(vm_valor_acao(&vm3, "vermelho", "afastar") <
+              -0.29);
+        /* Recompensa de quem não é ACAO é recusada. */
+        CHECA(vm2_troca(&cli_v, &t, &vm3, "RECOMPENSA 1\n",
+                        resp, sizeof(resp), 0) == 0);
+        CHECA(strcmp(resp, "ERRO -1") == 0);
+        /* Candidato malformado é contado, cérebro intacto. */
+        CHECA(vm2_troca(&cli_v, &t, &vm3, "CANDIDATO so\n",
+                        resp, sizeof(resp), 0) == 0);
+        CHECA(strcmp(resp, "ERRO -9 malformado") == 0);
+
+        /* Biblioteca do cliente em processo filho: pluga ACAO,
+         * espera a ação, recompensa e sai. */
+        {
+            pid_t filho = fork();
+            int status, terminou = 0, iter;
+            CHECA(filho >= 0);
+            if (filho == 0) {
+                VmCliente c;
+                VmManifesto mm;
+                char acao[64];
+                int k, r = -1;
+                if (vmc_conectar(&c, "127.0.0.1",
+                                 vmt_porta(&t)) != 0)
+                    _exit(2);
+                memset(&mm, 0, sizeof(mm));
+                mm.nome = "atuador-filho";
+                mm.versao = "0.1";
+                mm.porta = VM_ACAO;
+                mm.esquema = VM_ESQUEMA;
+                if (vmc_plugar(&c, &mm) <= 0)
+                    _exit(3);
+                for (k = 0; k < 100 && r != 1; k++)
+                    r = vmc_acao(&c, acao, sizeof(acao));
+                if (r != 1 || strcmp(acao, "aproximar") != 0)
+                    _exit(4);
+                if (vmc_recompensar(&c, 1.0) != 0)
+                    _exit(5);
+                vmc_fechar(&c);
+                _exit(0);
+            }
+            /* Pai: propõe os candidatos de novo (afastar já
+             * punido: aproximar vence) e roda transporte+tick. */
+            vm_propor_acao(&vm3, 0, "vermelho", "aproximar",
+                           0.55);
+            vm_propor_acao(&vm3, 0, "vermelho", "afastar", 0.75);
+            for (iter = 0; iter < 600 && !terminou; iter++) {
+                vmt_passo(&t, &vm3, 10);
+                vm_tick(&vm3, NULL);
+                if (waitpid(filho, &status, WNOHANG) > 0)
+                    terminou = 1;
+            }
+            CHECA(terminou == 1);
+            CHECA(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+            CHECA(vm_valor_acao(&vm3, "vermelho",
+                                "aproximar") > 0.29);
+            CHECA(t.recompensas >= 2);
+        }
+
+        /* Atuador morto: desplugue automático, cérebro continua
+         * selecionando e processando sinal. */
+        desp_antes = t.desplugues_automaticos;
+        vmc_fechar(&cli_a);
+        for (i = 0; i < 50; i++) {
+            vmt_passo(&t, &vm3, 10);
+            vm_tick(&vm3, NULL);
+        }
+        CHECA(t.desplugues_automaticos > desp_antes);
+        CHECA(vm2_troca(&cli_v, &t, &vm3,
+                        "SINAL 0.8 vermelho=0.9\n", resp,
+                        sizeof(resp), 1) == 0);
+        CHECA(strcmp(resp, "OK") == 0);
+        CHECA(vm_propor_acao(&vm3, 0, "vermelho", "aproximar",
+                             0.55) == 0);
+        vm_tick(&vm3, NULL);
+        CHECA(vm3.n_acoes >= 1); /* fila guarda p/ próximo ACAO */
+        vmc_fechar(&cli_v);
+        for (i = 0; i < 10; i++) {
+            vmt_passo(&t, &vm3, 10);
+            vm_tick(&vm3, NULL);
+        }
+        vmt_fechar(&t, &vm3);
+        n5_free(&n5s);
+    }
+
+    /* --- servir hospedando a VM: página, JSON e chat --- */
+    {
+        SrvHostOpcoes op;
+        SrvHost *host;
+        VmCliente cli_v, cli_a;
+        char resp[512];
+        static char http[65536];
+        int i, rodada;
+        uint64_t desp_antes;
+
+        remove("abr_teste_vm3_registro.txt");
+        remove("abr_teste_vm3_hipocampo.bin");
+        remove("abr_teste_vm3_memoria.txt");
+        memset(&op, 0, sizeof(op));
+        op.porta_http = 0;
+        op.porta_vm = 0;
+        op.mem_path = "abr_teste_vm3_memoria.txt";
+        op.kb_path = "data/conceitos.txt";
+        op.model_path = "abr_teste_vm3_sem_modelo.bin";
+        op.registro_path = "abr_teste_vm3_registro.txt";
+        op.hipocampo_path = "abr_teste_vm3_hipocampo.bin";
+        op.silencioso = 1;
+        host = srv_host_criar(&op);
+        CHECA(host != NULL);
+        CHECA(srv_host_porta_http(host) > 0);
+        CHECA(srv_host_porta_vm(host) > 0);
+
+        /* Chat continua servindo e aponta para a cirurgia. */
+        CHECA(vm3_http(host, "GET", "/", NULL, http,
+                       sizeof(http)) > 0);
+        CHECA(strstr(http, "200 OK") != NULL);
+        CHECA(strstr(http, "conversar com o Senhor") != NULL);
+        CHECA(strstr(http, "/cirurgia") != NULL);
+        CHECA(vm3_http(host, "POST", "/api/chat",
+                       "{\"mensagem\": \"oi\"}", http,
+                       sizeof(http)) > 0);
+        CHECA(strstr(http, "200 OK") != NULL);
+        CHECA(strstr(http, "\"resposta\"") != NULL);
+
+        /* Página da cirurgia + JSON inicial. */
+        CHECA(vm3_http(host, "GET", "/cirurgia", NULL, http,
+                       sizeof(http)) > 0);
+        CHECA(strstr(http, "200 OK") != NULL);
+        CHECA(strstr(http, "cirurgia da VM") != NULL);
+        CHECA(strstr(http, "/api/vm") != NULL);
+        CHECA(strstr(http, "setInterval") != NULL);
+        CHECA(vm3_http(host, "GET", "/api/vm", NULL, http,
+                       sizeof(http)) > 0);
+        CHECA(strstr(http, "\"plugins\"") != NULL);
+        CHECA(strstr(http, "linguagem-servir") != NULL);
+        CHECA(strstr(http, "\"sinais_recentes\"") != NULL);
+        CHECA(strstr(http, "\"associacoes\"") != NULL);
+        CHECA(strstr(http, "\"dopamina\"") != NULL);
+        CHECA(strstr(http, "\"talamo_limite\"") != NULL);
+        CHECA(strstr(http, "\"transporte\"") != NULL);
+
+        /* Plugins de verdade no hospedeiro: visão + atuador,
+         * rodadas de seleção com recompensa. */
+        CHECA(vmc_conectar(&cli_a, "127.0.0.1",
+                           srv_host_porta_vm(host)) == 0);
+        CHECA(vm3_troca(&cli_a, host,
+                        "PLUGAR atuador-host 0.1 ACAO 1 8 8 5 -\n",
+                        resp, sizeof(resp)) == 0);
+        CHECA(strncmp(resp, "OK ", 3) == 0);
+        CHECA(vmc_conectar(&cli_v, "127.0.0.1",
+                           srv_host_porta_vm(host)) == 0);
+        CHECA(vm3_troca(&cli_v, host,
+                        "PLUGAR visao-host 0.1 VISAO 1 8 24 20 "
+                        "vermelho,contraste\n",
+                        resp, sizeof(resp)) == 0);
+        CHECA(strncmp(resp, "OK ", 3) == 0);
+        for (rodada = 0; rodada < 4; rodada++) {
+            char acao[64], linha[64];
+            int lidas = 0, iter, certa;
+            vmc_enviar_linha(&cli_v,
+                             "SINAL 0.85 vermelho=0.9 "
+                             "contraste=0.8\n");
+            vmc_enviar_linha(&cli_v,
+                             "CANDIDATO vermelho aproximar "
+                             "0.55\n");
+            vmc_enviar_linha(&cli_v,
+                             "CANDIDATO vermelho afastar 0.75\n");
+            for (iter = 0; iter < 300 && lidas < 3; iter++) {
+                srv_host_passo(host, 10);
+                while (vmc_receber_linha(&cli_v, resp,
+                                         sizeof(resp), 0) == 0)
+                    lidas++;
+            }
+            CHECA(lidas == 3);
+            CHECA(vm3_troca(&cli_a, host, "ACAO\n", resp,
+                            sizeof(resp)) == 0);
+            CHECA(sscanf(resp, "ACAO %63s", acao) == 1);
+            certa = strcmp(acao, "aproximar") == 0;
+            if (rodada == 0)
+                CHECA(strcmp(acao, "afastar") == 0);
+            if (rodada == 3)
+                CHECA(certa == 1);
+            snprintf(linha, sizeof(linha), "RECOMPENSA %s\n",
+                     certa ? "1" : "-1");
+            CHECA(vm3_troca(&cli_a, host, linha, resp,
+                            sizeof(resp)) == 0);
+            CHECA(strcmp(resp, "OK") == 0);
+        }
+        CHECA(vm_valor_acao(srv_host_vm(host), "vermelho",
+                            "aproximar") > 0.5);
+        CHECA(vm_associacao_peso(srv_host_vm(host), "vermelho",
+                                 "vermelho") > 0.3);
+
+        /* JSON ao vivo mostra tudo: plugins, orçamento,
+         * quarentena, sinais, associações, última ação. */
+        CHECA(vm3_http(host, "GET", "/api/vm", NULL, http,
+                       sizeof(http)) > 0);
+        CHECA(strstr(http, "atuador-host") != NULL);
+        CHECA(strstr(http, "visao-host") != NULL);
+        CHECA(strstr(http, "\"porta\":\"ACAO\"") != NULL);
+        CHECA(strstr(http, "\"orcamento\"") != NULL);
+        CHECA(strstr(http, "\"quarentena\":false") != NULL);
+        CHECA(strstr(http, "\"nome\":\"vermelho\"") != NULL);
+        CHECA(strstr(http, "\"de\":\"vermelho\"") != NULL);
+        CHECA(strstr(http, "\"acao\":\"aproximar\"") != NULL);
+        CHECA(strstr(http, "\"historico\"") != NULL);
+        CHECA(strstr(http, "\"recompensas_total\"") != NULL);
+
+        /* Atuador cai: desplugue automático, página continua. */
+        desp_antes =
+            srv_host_transporte(host)->desplugues_automaticos;
+        vmc_fechar(&cli_a);
+        vmc_fechar(&cli_v);
+        for (i = 0; i < 50; i++)
+            srv_host_passo(host, 10);
+        CHECA(srv_host_transporte(host)->desplugues_automaticos >
+              desp_antes);
+        CHECA(vm3_http(host, "GET", "/api/vm", NULL, http,
+                       sizeof(http)) > 0);
+        CHECA(strstr(http, "200 OK") != NULL);
+        srv_host_destruir(host);
+
+        /* Reabre com os mesmos arquivos: registro + hipocampo
+         * restauram plugins (desplugados) e o hábito. */
+        host = srv_host_criar(&op);
+        CHECA(host != NULL);
+        CHECA(vm_valor_acao(srv_host_vm(host), "vermelho",
+                            "aproximar") > 0.5);
+        CHECA(vm3_http(host, "GET", "/api/vm", NULL, http,
+                       sizeof(http)) > 0);
+        CHECA(strstr(http, "atuador-host") != NULL);
+        CHECA(strstr(http, "\"estado\":\"desplugado\"") != NULL);
+        srv_host_destruir(host);
+        remove("abr_teste_vm3_registro.txt");
+        remove("abr_teste_vm3_registro.txt.tmp");
+        remove("abr_teste_vm3_hipocampo.bin");
+        remove("abr_teste_vm3_memoria.txt");
+    }
+}
+
+
+/* ---------------- identidade + autobiografia + SGC ----------------
+ * Portados da v1.0.0 local (2026-12-13) e adaptados: identidade
+ * persistente no formato antigo, autobiografia sobre o hipocampo
+ * real (anel de 256 + episódios sensoriais da VM), SGC multi-frase
+ * sobre a geração atual (tabela palavras/caracteres e cérebro),
+ * via estrutural e via semântica. */
+
+/* VM fase 4: visão clássica em fluxo + movimento (sem modelo
+ * externo — regra do Sergio: não misturar modelos). */
+static VisaoImagem vm4_quadro(int x0, int y0)
+{
+    VisaoImagem img;
+    int x, y;
+    img.largura = 64;
+    img.altura = 64;
+    img.rgb = (unsigned char *)calloc(64 * 64, 3);
+    for (y = y0; y < y0 + 16 && y < 64; y++)
+        for (x = x0; x < x0 + 16 && x < 64; x++) {
+            unsigned char *px =
+                img.rgb + ((size_t)y * 64 + (size_t)x) * 3;
+            px[0] = px[1] = px[2] = 255;
+        }
+    return img;
+}
+
+static void teste_vm4(void)
+{
+    VisaoImagem a, b;
+    VisaoMovimento mov;
+    VmFeature feats[VM_MAX_FEATURES_SINAL];
+    double saliencia;
+    int n, i;
+
+    /* Características de movimento declaradas no manifesto. */
+    CHECA(visao_n_caracteristicas <= VM_MAX_FEATURES_SINAL);
+    {
+        static const char *const nomes_mov[] = {
+            "movimento", "apareceu", "sumiu",
+            "movimento-direita", "movimento-esquerda",
+            "movimento-baixo", "movimento-cima"
+        };
+        size_t k;
+        for (k = 0; k < sizeof(nomes_mov) / sizeof(nomes_mov[0]);
+             k++) {
+            size_t j;
+            int achou = 0;
+            for (j = 0; j < visao_n_caracteristicas; j++)
+                if (strcmp(visao_caracteristicas[j],
+                           nomes_mov[k]) == 0)
+                    achou = 1;
+            CHECA(achou == 1);
+        }
+    }
+
+    /* Quadro igual: movimento zero, limiar pula (anti-inundação). */
+    a = vm4_quadro(4, 24);
+    b = vm4_quadro(4, 24);
+    CHECA(visao_movimento(&a, &b, &mov) == 0);
+    CHECA(mov.movimento < 0.0001);
+    CHECA(mov.apareceu < 0.0001 && mov.sumiu < 0.0001);
+    CHECA(visao_movimento_vale_sinal(
+              &mov, VISAO_MOV_LIMIAR_PADRAO) == 0);
+    visao_liberar(&b);
+
+    /* Objeto anda para a direita: movimento alto, dx positivo. */
+    b = vm4_quadro(20, 24);
+    CHECA(visao_movimento(&a, &b, &mov) == 0);
+    CHECA(mov.movimento > 0.08 && mov.movimento < 0.20);
+    CHECA(mov.dx > 0.15);
+    CHECA(mov.dy > -0.05 && mov.dy < 0.05);
+    CHECA(mov.apareceu > 0.1 && mov.sumiu > 0.1);
+    CHECA(visao_movimento_vale_sinal(
+              &mov, VISAO_MOV_LIMIAR_PADRAO) == 1);
+    /* Limiar alto demais também pula (controle do usuário). */
+    CHECA(visao_movimento_vale_sinal(&mov, 0.5) == 0);
+    n = visao_extrair(&b, feats, VM_MAX_FEATURES_SINAL,
+                      &saliencia);
+    n = visao_movimento_features(&mov, feats, n,
+                                 VM_MAX_FEATURES_SINAL);
+    CHECA(vm2_feat(feats, n, "movimento") > 0.2);
+    CHECA(vm2_feat(feats, n, "movimento-direita") > 0.05);
+    CHECA(vm2_feat(feats, n, "movimento-esquerda") < 0.0);
+    CHECA(vm2_feat(feats, n, "apareceu") > 0.1);
+    CHECA(vm2_feat(feats, n, "sumiu") > 0.1);
+    for (i = 1; i < n; i++)
+        CHECA(feats[i - 1].intensidade >= feats[i].intensidade);
+    visao_liberar(&a);
+    a = b;
+
+    /* Volta para a esquerda: dx negativo. */
+    b = vm4_quadro(4, 24);
+    CHECA(visao_movimento(&a, &b, &mov) == 0);
+    CHECA(mov.dx < -0.15);
+    n = visao_movimento_features(&mov, feats, 0,
+                                 VM_MAX_FEATURES_SINAL);
+    CHECA(vm2_feat(feats, n, "movimento-esquerda") > 0.05);
+    CHECA(vm2_feat(feats, n, "movimento-direita") < 0.0);
+    visao_liberar(&a);
+    a = b;
+
+    /* Desce: dy positivo. */
+    b = vm4_quadro(4, 44);
+    CHECA(visao_movimento(&a, &b, &mov) == 0);
+    CHECA(mov.dy > 0.15);
+    n = visao_movimento_features(&mov, feats, 0,
+                                 VM_MAX_FEATURES_SINAL);
+    CHECA(vm2_feat(feats, n, "movimento-baixo") > 0.05);
+    CHECA(vm2_feat(feats, n, "movimento-cima") < 0.0);
+    visao_liberar(&a);
+    visao_liberar(&b);
+
+    /* Apareceu: preto -> objeto. Sumiu: objeto -> preto. */
+    a = vm4_quadro(-16, -16); /* fora da tela: tudo preto */
+    b = vm4_quadro(24, 24);
+    CHECA(visao_movimento(&a, &b, &mov) == 0);
+    CHECA(mov.apareceu > 0.1 && mov.sumiu < 0.0001);
+    CHECA(visao_movimento(&b, &a, &mov) == 0);
+    CHECA(mov.sumiu > 0.1 && mov.apareceu < 0.0001);
+    visao_liberar(&a);
+    visao_liberar(&b);
+
+    /* Dimensões diferentes: cena nova, movimento total. */
+    a = vm4_quadro(4, 24);
+    b = vm2_imagem(32, 32, 0, 255, 255, 255, 0, 0, 0);
+    CHECA(visao_movimento(&a, &b, &mov) == 0);
+    CHECA(mov.dimensoes_iguais == 0);
+    CHECA(mov.movimento == 1.0);
+    CHECA(visao_movimento_vale_sinal(
+              &mov, VISAO_MOV_LIMIAR_PADRAO) == 1);
+    visao_liberar(&a);
+    visao_liberar(&b);
+    CHECA(visao_movimento(NULL, NULL, &mov) == -1);
+
+    /* Fluxo de verdade: pasta de quadros + plugin em outro
+     * processo (fork) + cérebro hospedeiro no socket. Quadro
+     * repetido tem que ser pulado pelo limiar. */
+    {
+        static Vm vm;
+        static VmTransporte t;
+        Nucleo5 n5;
+        CerebroHumano ch;
+        VmManifesto m;
+        int lingua, iter, status;
+        pid_t filho;
+        char porta_txt[16];
+        const char *pasta = "abr_teste_quadros";
+        mkdir(pasta, 0777);
+        a = vm4_quadro(4, 24);
+        CHECA(visao_salvar_ppm("abr_teste_quadros/q001.ppm",
+                               &a) == 0);
+        CHECA(visao_salvar_ppm("abr_teste_quadros/q002.ppm",
+                               &a) == 0); /* repetido */
+        visao_liberar(&a);
+        a = vm4_quadro(20, 24);
+        CHECA(visao_salvar_ppm("abr_teste_quadros/q003.ppm",
+                               &a) == 0);
+        visao_liberar(&a);
+        a = vm4_quadro(36, 24);
+        CHECA(visao_salvar_ppm("abr_teste_quadros/q004.ppm",
+                               &a) == 0);
+        visao_liberar(&a);
+
+        n5_init(&n5);
+        CHECA(n5_semear(&n5, 2000) == 0);
+        ch_init(&ch);
+        vm_init(&vm, &n5, &ch);
+        CHECA(vmt_abrir(&t, 0) == 0);
+        memset(&m, 0, sizeof(m));
+        m.nome = "linguagem-vm4";
+        m.versao = "0.1";
+        m.porta = VM_LINGUAGEM;
+        m.esquema = VM_ESQUEMA;
+        lingua = vm_plugar(&vm, &m);
+        CHECA(lingua > 0);
+        vm_tick(&vm, NULL);
+        snprintf(porta_txt, sizeof(porta_txt), "%d",
+                 vmt_porta(&t));
+        fflush(stdout);
+        filho = fork();
+        if (filho == 0) {
+            char *args[] = { porta_txt, "--fluxo",
+                             (char *)pasta, "--uma-vez",
+                             "--saliencia", "0.85", NULL };
+            /* Silencia a saída do plugin no teste. */
+            if (!freopen("abr_teste_vm4_plugin.log", "w",
+                         stdout))
+                _exit(2);
+            _exit(visao_executar(6, args));
+        }
+        CHECA(filho > 0);
+        for (iter = 0; iter < 600; iter++) {
+            int aceitos = vmt_passo(&t, &vm, 25);
+            if (aceitos > 0 && t.tem_ultimo_sinal &&
+                t.ultimo_sinal.porta == VM_VISAO) {
+                int k, tem_mov = 0;
+                for (k = 0; k < t.ultimo_sinal.n_features; k++)
+                    if (strcmp(t.ultimo_sinal.features[k].nome,
+                               "movimento-direita") == 0)
+                        tem_mov = 1;
+                if (tem_mov) {
+                    VmFeature palavra =
+                        vm_feat("movimento", 1.0);
+                    vm_enviar(&vm, lingua, &palavra, 1, 0.5);
+                }
+            }
+            vm_tick(&vm, NULL);
+            if (filho > 0 &&
+                waitpid(filho, &status, WNOHANG) > 0)
+                break;
+        }
+        for (iter = 0; iter < 10; iter++) {
+            vmt_passo(&t, &vm, 10);
+            vm_tick(&vm, NULL);
+        }
+        /* 4 quadros, 1 repetido pulado: 3 sinais. */
+        CHECA(t.sinais_aceitos == 3);
+        CHECA(vm_associacao_peso(&vm, "movimento-direita",
+                                 "movimento") > 0.05);
+        CHECA(ch.hip.n >= 1); /* saliência alta virou episódio */
+        {
+            char nomes[8][VM_NOME_MAX];
+            double pesos[8];
+            int nr = vm_recordar(&vm, "movimento-direita",
+                                 nomes, pesos, 8);
+            CHECA(nr >= 1);
+            CHECA(strcmp(nomes[0], "movimento") == 0);
+        }
+        /* Compatibilidade: registro salva/recarrega com a
+         * associação de movimento (checkpoint antigo continua). */
+        CHECA(vm_salvar_registro(&vm, "abr_teste_vm4.txt") == 0);
+        {
+            static Vm vm2;
+            vm_init(&vm2, &n5, &ch);
+            CHECA(vm_carregar_registro(&vm2,
+                                       "abr_teste_vm4.txt") == 0);
+            CHECA(vm_associacao_peso(&vm2, "movimento-direita",
+                                     "movimento") > 0.05);
+        }
+        remove("abr_teste_vm4.txt");
+        remove("abr_teste_vm4.txt.tmp");
+        remove("abr_teste_vm4_plugin.log");
+        remove("abr_teste_quadros/q001.ppm");
+        remove("abr_teste_quadros/q002.ppm");
+        remove("abr_teste_quadros/q003.ppm");
+        remove("abr_teste_quadros/q004.ppm");
+        rmdir(pasta);
+        vmt_fechar(&t, &vm);
+        n5_free(&n5);
+    }
+
+    /* Script de câmera e documento existem e dizem o essencial
+     * (detecção de conversor, nunca falhar em silêncio). */
+    {
+        FILE *f = fopen("camera-termux.sh", "r");
+        static char buf[16384];
+        size_t lidos = 0;
+        CHECA(f != NULL);
+        if (f) {
+            lidos = fread(buf, 1, sizeof(buf) - 1, f);
+            buf[lidos] = '\0';
+            fclose(f);
+            CHECA(strstr(buf, "termux-camera-photo") != NULL);
+            CHECA(strstr(buf, "ffmpeg") != NULL);
+            CHECA(strstr(buf, "pkg install") != NULL);
+        }
+        f = fopen("CAMERA.md", "r");
+        CHECA(f != NULL);
+        if (f) {
+            lidos = fread(buf, 1, sizeof(buf) - 1, f);
+            buf[lidos] = '\0';
+            fclose(f);
+            CHECA(strstr(buf, "não misturar modelos") != NULL);
+            CHECA(strstr(buf, "ainda não foi testada") != NULL);
+        }
+    }
+}
+
+/* ---------------- ciclo de acerto de tags ---------------- */
+
+static void teste_tags_limpar_pasta(const char *pasta)
+{
+    DIR *d = opendir(pasta);
+    struct dirent *ent;
+    if (!d)
+        return;
+    while ((ent = readdir(d)) != NULL) {
+        char caminho[512];
+        if (strcmp(ent->d_name, ".") == 0 ||
+            strcmp(ent->d_name, "..") == 0)
+            continue;
+        snprintf(caminho, sizeof(caminho), "%s/%s", pasta,
+                 ent->d_name);
+        remove(caminho);
+    }
+    closedir(d);
+    rmdir(pasta);
+}
+
+static int teste_tags_recordou(Vm *vm, int visao,
+                               const TagsDataset *ds,
+                               const char *imagem, const char *tag)
+{
+    int i, j;
+    for (i = 0; i < ds->n; i++) {
+        TagsRecordada rec[TAGS_MAX_RECORDADAS];
+        int n_rec;
+        if (strcmp(ds->exemplos[i].imagem, imagem) != 0)
+            continue;
+        n_rec = tags_recordar(vm, visao, ds, &ds->exemplos[i],
+                              rec, TAGS_MAX_RECORDADAS);
+        for (j = 0; j < n_rec; j++)
+            if (rec[j].nota >= TAGS_LIMIAR_RECALL &&
+                strcmp(rec[j].nome, tag) == 0)
+                return 1;
+        return 0;
+    }
+    return 0;
+}
+
+static void teste_tags(void)
+{
+    static Vm vm, vm2;
+    static TagsDataset ds;
+    Nucleo5 n5, n5b;
+    CerebroHumano ch, ch2;
+    TagsMetricas curva_treino[20], curva_teste[20], m;
+    TagsTreinoResultado res;
+    const char *pasta = "abr_teste_tags";
+    int visao, lingua, visao2, lingua2, pontos, i;
+    int n_treino = 0, n_teste = 0, min_corr = 999, max_corr = 0;
+
+    /* Correção de associação: reforçar, enfraquecer, no-op. */
+    n5_init(&n5);
+    CHECA(n5_semear(&n5, 2000) == 0);
+    ch_init(&ch);
+    vm_init(&vm, &n5, &ch);
+    CHECA(vm_ajustar_associacao(&vm, VM_VISAO, "vermelho",
+                                "vermelho", 0.5) == 0);
+    CHECA(approx(vm_associacao_peso(&vm, "vermelho",
+                                    "vermelho"), 0.5));
+    CHECA(vm_ajustar_associacao(&vm, VM_VISAO, "vermelho",
+                                "vermelho", -0.2) == 0);
+    CHECA(approx(vm_associacao_peso(&vm, "vermelho",
+                                    "vermelho"), 0.3));
+    CHECA(vm_ajustar_associacao(&vm, VM_VISAO, "azul",
+                                "cinza", -0.5) == 0);
+    CHECA(vm_associacao_peso(&vm, "azul", "cinza") == 0.0);
+    CHECA(vm_ajustar_associacao(&vm, VM_LINGUAGEM, "vermelho",
+                                "vermelho", 0.5) == -1);
+    n5_free(&n5);
+
+    /* Dataset em arquivos: gera uma vez, nunca sobrescreve. */
+    teste_tags_limpar_pasta(pasta);
+    CHECA(tags_dataset_gerar_inicial(pasta) == 0);
+    CHECA(tags_dataset_gerar_inicial(pasta) == 1);
+    CHECA(tags_dataset_carregar(pasta, &ds) == 0);
+    CHECA(ds.n_manifestos == 2);
+    CHECA(ds.n == 34);
+    CHECA(ds.linhas_invalidas == 0);
+    for (i = 0; i < ds.n; i++)
+        if (ds.exemplos[i].conjunto == TAGS_TREINO)
+            n_treino++;
+        else
+            n_teste++;
+    CHECA(n_treino == 17 && n_teste == 17);
+    CHECA(ds.manifestos[0].hash != 0 &&
+          ds.manifestos[0].hash != ds.manifestos[1].hash);
+
+    /* Antes do ensino ele não acerta nada; ensino puro vota em
+     * tudo (precisão baixa); correção adaptativa conserta. */
+    n5_init(&n5);
+    CHECA(n5_semear(&n5, 2000) == 0);
+    ch_init(&ch);
+    vm_init(&vm, &n5, &ch);
+    CHECA(tags_plugar(&vm, &visao, &lingua) == 0);
+    CHECA(tags_avaliar(&vm, visao, &ds, TAGS_TESTE, -1, &m) == 0);
+    CHECA(m.precisao == 0.0 && m.revocacao == 0.0 &&
+          m.top1 == 0.0 && m.fn == 51);
+    pontos = tags_treinar_adaptativo(&vm, visao, lingua, &ds, -1,
+                                     1, 15, curva_treino,
+                                     curva_teste, 20, &res);
+    CHECA(pontos >= 5);
+    CHECA(curva_teste[0].f1 == 0.0);
+    CHECA(curva_teste[1].revocacao > 0.99);
+    CHECA(curva_teste[1].precisao < 0.25);
+    CHECA(res.ensinos_total == 17);
+    CHECA(res.correcoes_total > 100);
+    CHECA(res.exemplos_dominados >= 10);
+    CHECA(res.melhor_f1_treino > 0.90);
+    /* Adaptativo: ensina 1 vez cada; quem erra corrige mais. */
+    for (i = 0; i < ds.n; i++) {
+        if (ds.exemplos[i].conjunto != TAGS_TREINO)
+            continue;
+        CHECA(ds.exemplos[i].vezes_ensinado == 1);
+        if (ds.exemplos[i].correcoes < min_corr)
+            min_corr = ds.exemplos[i].correcoes;
+        if (ds.exemplos[i].correcoes > max_corr)
+            max_corr = ds.exemplos[i].correcoes;
+    }
+    CHECA(max_corr > min_corr + 3);
+    /* Generalização: variações de teste, acerto alto medido. */
+    CHECA(tags_avaliar(&vm, visao, &ds, TAGS_TESTE, -1, &m) == 0);
+    CHECA(m.precisao >= 0.85);
+    CHECA(m.revocacao >= 0.75);
+    CHECA(m.top1 >= 0.95);
+    CHECA(teste_tags_recordou(&vm, visao, &ds,
+                              "vermelho-var.ppm", "vermelho"));
+    CHECA(teste_tags_recordou(
+        &vm, visao, &ds, "movimento-direita-var-antes.ppm",
+        "movimento-direita"));
+    CHECA(!teste_tags_recordou(&vm, visao, &ds,
+                               "vermelho-var.ppm", "azul"));
+    /* Correção enfraqueceu associação espúria comum. */
+    CHECA(vm_associacao_peso(&vm, "vermelho", "cinza") < 0.2);
+
+    /* Checkpoint: registro salva/carrega e o acerto fica. */
+    CHECA(vm_salvar_registro(&vm, "abr_teste_tags_registro.txt")
+          == 0);
+    n5_init(&n5b);
+    CHECA(n5_semear(&n5b, 2000) == 0);
+    ch_init(&ch2);
+    vm_init(&vm2, &n5b, &ch2);
+    CHECA(vm_carregar_registro(&vm2,
+                               "abr_teste_tags_registro.txt")
+          == 0);
+    CHECA(approx(vm_associacao_peso(&vm2, "vermelho", "vermelho"),
+                 vm_associacao_peso(&vm, "vermelho",
+                                    "vermelho")));
+    CHECA(tags_plugar(&vm2, &visao2, &lingua2) == 0);
+    CHECA(tags_avaliar(&vm2, visao2, &ds, TAGS_TESTE, -1, &m)
+          == 0);
+    CHECA(m.precisao >= 0.85 && m.top1 >= 0.95);
+
+    /* Dedup de incorporação por hash. */
+    remove("abr_teste_tags_incorporados.txt");
+    CHECA(tags_ja_incorporado("abr_teste_tags_incorporados.txt",
+                              ds.manifestos[0].hash) == 0);
+    CHECA(tags_marcar_incorporado(
+              "abr_teste_tags_incorporados.txt",
+              &ds.manifestos[0]) == 0);
+    CHECA(tags_ja_incorporado("abr_teste_tags_incorporados.txt",
+                              ds.manifestos[0].hash) == 1);
+    CHECA(tags_marcar_incorporado(
+              "abr_teste_tags_incorporados.txt",
+              &ds.manifestos[0]) == 0);
+
+    /* Dataset novo na pasta: tag nova sem recompilar, com
+     * replay (não destrói o que já sabia). */
+    {
+        VisaoImagem img;
+        FILE *f;
+        int idx_minhas = -1, x, y;
+        img.largura = 64;
+        img.altura = 64;
+        img.rgb = (unsigned char *)malloc(64 * 64 * 3);
+        CHECA(img.rgb != NULL);
+        for (y = 0; y < 64; y++)
+            for (x = 0; x < 64; x++) {
+                unsigned char *px =
+                    img.rgb + ((size_t)y * 64 + (size_t)x) * 3;
+                px[0] = 30; px[1] = 200; px[2] = 210;
+            }
+        CHECA(visao_salvar_ppm("abr_teste_tags/ciano.ppm", &img)
+              == 0);
+        img.largura = 52;
+        img.altura = 52;
+        for (y = 0; y < 52; y++)
+            for (x = 0; x < 52; x++) {
+                unsigned char *px =
+                    img.rgb + ((size_t)y * 52 + (size_t)x) * 3;
+                px[0] = 45; px[1] = 185; px[2] = 195;
+            }
+        CHECA(visao_salvar_ppm("abr_teste_tags/ciano-var.ppm",
+                               &img) == 0);
+        visao_liberar(&img);
+        f = fopen("abr_teste_tags/minhas.tags.txt", "w");
+        CHECA(f != NULL);
+        if (f) {
+            fprintf(f, "# tag nova\n");
+            fprintf(f, "treino ciano.ppm ciano claro liso\n");
+            fprintf(f, "teste ciano-var.ppm ciano claro liso\n");
+            fprintf(f, "linha invalida aqui\n");
+            fprintf(f, "treino sem-tags.ppm\n");
+            fclose(f);
+        }
+        CHECA(tags_dataset_carregar(pasta, &ds) == 0);
+        CHECA(ds.n_manifestos == 3);
+        CHECA(ds.n == 36);
+        CHECA(ds.linhas_invalidas == 2);
+        for (i = 0; i < ds.n_manifestos; i++)
+            if (strcmp(ds.manifestos[i].nome,
+                       "minhas.tags.txt") == 0)
+                idx_minhas = i;
+        CHECA(idx_minhas >= 0);
+        CHECA(!teste_tags_recordou(&vm2, visao2, &ds,
+                                   "ciano-var.ppm", "ciano"));
+        pontos = tags_treinar_adaptativo(&vm2, visao2, lingua2,
+                                         &ds, idx_minhas, 3, 15,
+                                         NULL, NULL, 0, &res);
+        CHECA(pontos > 0);
+        /* Só o manifesto novo ensina (reforçado: 3x1 imagem). */
+        CHECA(res.ensinos_total == 3);
+        CHECA(teste_tags_recordou(&vm2, visao2, &ds,
+                                  "ciano-var.ppm", "ciano"));
+        /* Replay: o antigo continua acertando. */
+        CHECA(tags_avaliar(&vm2, visao2, &ds, TAGS_TESTE, -1,
+                           &m) == 0);
+        CHECA(m.precisao >= 0.80 && m.top1 >= 0.95);
+        CHECA(teste_tags_recordou(&vm2, visao2, &ds,
+                                  "vermelho-var.ppm",
+                                  "vermelho"));
+    }
+
+    n5_free(&n5);
+    n5_free(&n5b);
+    teste_tags_limpar_pasta(pasta);
+    remove("abr_teste_tags_registro.txt");
+    remove("abr_teste_tags_registro.txt.tmp");
+    remove("abr_teste_tags_incorporados.txt");
+}
+
+static void teste_integracao(void)
+{
+    printf("\n-- integração: identidade, autobiografia, SGC --\n");
+
+    /* --- identidade: padrão, resposta, descrição --- */
+    {
+        Identity id;
+        char resp[ID_ANSWER_MAX];
+        char desc[ID_DESCRIBE_MAX];
+        id_init_default(&id);
+        CHECA(strcmp(id.name, "ABR") == 0);
+        CHECA(strcmp(id.created_by, "Sergio") == 0);
+        CHECA(id.n_principles == 10);
+        CHECA(id_answer(&id, resp, sizeof(resp)) == 0);
+        CHECA(strstr(resp, "Eu sou o ABR") != NULL);
+        CHECA(strstr(resp, "criado pelo Sergio") != NULL);
+        CHECA(strstr(resp, "Meu propósito é aprender") != NULL);
+        CHECA(id_describe(&id, desc, sizeof(desc)) == 0);
+        CHECA(strstr(desc, "Nome: ABR") != NULL);
+        CHECA(strstr(desc, "Honestidade.") != NULL);
+        CHECA(strstr(desc, "História:") != NULL);
+        CHECA(id_answer(&id, resp, 8) == -1); /* não cabe */
+        CHECA(id_answer(NULL, resp, sizeof(resp)) == -1);
+    }
+
+    /* --- identidade: persistência e formato antigo --- */
+    {
+        Identity id, id2;
+        FILE *f;
+        id_init_default(&id);
+        remove("abr_teste_identidade.txt");
+        CHECA(id_save(&id, "abr_teste_identidade.txt") == 0);
+        CHECA(id_load(&id2, "abr_teste_identidade.txt") == 0);
+        CHECA(strcmp(id2.name, id.name) == 0);
+        CHECA(strcmp(id2.purpose, id.purpose) == 0);
+        CHECA(strcmp(id2.history, id.history) == 0);
+        CHECA(id2.n_principles == id.n_principles);
+        /* Salvar de novo produz o mesmo arquivo (idempotente). */
+        CHECA(id_save(&id2, "abr_teste_identidade2.txt") == 0);
+        {
+            char a[4096] = "", b[4096] = "";
+            f = fopen("abr_teste_identidade.txt", "rb");
+            CHECA(f != NULL);
+            if (f) { CHECA(fread(a, 1, sizeof(a) - 1, f) > 0); fclose(f); }
+            f = fopen("abr_teste_identidade2.txt", "rb");
+            CHECA(f != NULL);
+            if (f) { CHECA(fread(b, 1, sizeof(b) - 1, f) > 0); fclose(f); }
+            CHECA(strcmp(a, b) == 0);
+            CHECA(strncmp(a, "[IDENTIDADE ABR 1]", 18) == 0);
+        }
+        /* Arquivo no formato da v1.0.0 (escrito à mão, com campos
+         * fora de ordem e linha desconhecida) carrega igual. */
+        f = fopen("abr_teste_identidade.txt", "w");
+        CHECA(f != NULL);
+        if (f) {
+            fputs("[IDENTIDADE ABR 1]\n"
+                  "Nome: ABR\n"
+                  "Propósito: Aprender com o Sergio.\n"
+                  "CampoInventado: ignorar\n"
+                  "Criado por: Sergio\n"
+                  "Princípio: Honestidade.\n"
+                  "História: Nasci no Termux.\n", f);
+            fclose(f);
+        }
+        CHECA(id_load(&id2, "abr_teste_identidade.txt") == 0);
+        CHECA(strcmp(id2.purpose, "Aprender com o Sergio.") == 0);
+        CHECA(id2.n_principles == 1);
+        CHECA(strcmp(id2.history, "Nasci no Termux.") == 0);
+        /* Sem arquivo / arquivo inválido: padrão, sem falhar. */
+        remove("abr_teste_identidade.txt");
+        CHECA(id_load(&id2, "abr_teste_identidade.txt") == -1);
+        CHECA(id_load_or_default(&id2, "abr_teste_identidade.txt") == 0);
+        CHECA(strcmp(id2.name, "ABR") == 0);
+        f = fopen("abr_teste_identidade.txt", "w");
+        if (f) { fputs("lixo sem cabecalho\n", f); fclose(f); }
+        CHECA(id_load(&id2, "abr_teste_identidade.txt") == -1);
+        CHECA(id_load_or_default(&id2, "abr_teste_identidade.txt") == 0);
+        remove("abr_teste_identidade.txt");
+        remove("abr_teste_identidade2.txt");
+    }
+
+    /* --- via estrutural --- */
+    {
+        char out[STRUCT_SENTENCE_MAX];
+        char issues[512];
+        CHECA(struct_fix_sentence("o gato dorme no sofá", out,
+                                  sizeof(out)) == 0);
+        CHECA(strcmp(out, "O gato dorme no sofá.") == 0);
+        CHECA(struct_fix_sentence("olá , mundo!!", out,
+                                  sizeof(out)) == 0);
+        CHECA(strcmp(out, "Olá, mundo!") == 0);
+        CHECA(struct_fix_sentence("  o   gato  dorme . ", out,
+                                  sizeof(out)) == 0);
+        CHECA(strcmp(out, "O gato dorme.") == 0);
+        CHECA(struct_fix_sentence("", out, sizeof(out)) == -1);
+        CHECA(struct_fix_sentence("...", out, sizeof(out)) == -1);
+        CHECA(struct_sentence_count("oi!! tudo bem? sim.") == 3);
+        CHECA(struct_sentence_count("sem sinal") == 0);
+        CHECA(struct_nth_sentence("Um. Dois? Três!", 1, out,
+                                  sizeof(out)) == 0);
+        CHECA(strcmp(out, "Dois?") == 0);
+        CHECA(struct_nth_sentence("Um.", 5, out, sizeof(out)) == -1);
+        CHECA(struct_join_first("o gato dorme. o gato come. o gato brinca.",
+                                2, out, sizeof(out)) == 0);
+        CHECA(strcmp(out, "O gato dorme. O gato come.") == 0);
+        CHECA(struct_check("O gato dorme.", issues, sizeof(issues)) == 0);
+        CHECA(struct_check("olá , mundo", issues, sizeof(issues)) == 2);
+        CHECA(strstr(issues, "espaço antes da pontuação") != NULL);
+        CHECA(struct_check("o gato gato dorme.", issues,
+                           sizeof(issues)) >= 1);
+        CHECA(strstr(issues, "palavra repetida") != NULL);
+        CHECA(struct_pattern("O gato dorme no sofá.", out,
+                             sizeof(out)) == 0);
+        CHECA(strcmp(out, "o gato dorme") == 0);
+    }
+
+    /* --- base + motor para identidade/autobiografia/semântica --- */
+    {
+        static const char *texto_kb =
+            "[CONCEITO]\n"
+            "Nome: Gato\n"
+            "Categoria: Animal\n"
+            "Definição: O gato é um animal doméstico que dorme no sofá.\n"
+            "Propriedades: Pelo, bigode e rabo.\n"
+            "Relações: Sofá, casa, senhor.\n"
+            "[/CONCEITO]\n"
+            "\n"
+            "[CONCEITO]\n"
+            "Nome: Terra\n"
+            "Categoria: Planeta\n"
+            "Definição: A Terra é um planeta do Sistema Solar.\n"
+            "Propriedades: Água, atmosfera e solo.\n"
+            "Relações: Sol, Lua, vida e água.\n"
+            "[/CONCEITO]\n"
+            "\n"
+            "[CONCEITO]\n"
+            "Nome: Sol\n"
+            "Categoria: Estrela\n"
+            "Definição: O Sol é uma estrela no centro do Sistema Solar.\n"
+            "Propriedades: Luz, calor e energia.\n"
+            "Relações: Terra, Lua.\n"
+            "[/CONCEITO]\n";
+        KnowledgeBase kb;
+        Memory mem;
+        CogEngine eng;
+        Identity id;
+        ChatReply r;
+        MentResult sim;
+        SemResult sem;
+        AutoregressiveNet net;
+        Vocabulary v;
+        const Concept *gato;
+
+        kb_init(&kb);
+        CHECA(kb_parse(&kb, texto_kb) >= 0);
+        mem_init(&mem);
+        id_init_default(&id);
+        gato = kb_find(&kb, "Gato");
+        CHECA(gato != NULL);
+
+        /* Via semântica: conceito, fatos e associações. */
+        CHECA(cog_init(&eng, &kb, &mem, NULL, NULL) == 0);
+        CHECA(sem_ask(&eng, "o que é a Terra?", &sem) == 0);
+        CHECA(sem.found == 1);
+        CHECA(sem.concept && strcmp(sem.concept->name, "Terra") == 0);
+        CHECA(sem.n_fatos > 0);
+        CHECA(sem_ask(NULL, "o que é a Terra?", &sem) == -1);
+
+        /* Sem identidade anexada, "quem é você?" NÃO usa a
+         * identidade (caminho de antes preservado). */
+        CHECA(chat_reply(&eng, "quem é você?", &r) == 0);
+        CHECA(r.from_identity == 0);
+        CHECA(r.cog.identidade == 0);
+
+        /* Com identidade: conversa e ambiente mental. */
+        cog_attach_identity(&eng, &id);
+        CHECA(ment_reply(&eng, "quem é você?", &r, &sim) == 0);
+        CHECA(r.from_identity == 1);
+        CHECA(strstr(sim.answer, "Eu sou o ABR") != NULL);
+        CHECA(strstr(sim.answer, "criado pelo Sergio") != NULL);
+        CHECA(sim.rejeitou_tudo == 0);
+        CHECA(chat_reply(&eng, "o que é você?", &r) == 0);
+        CHECA(r.from_identity == 1);
+        /* Pergunta sobre outro conceito não vira identidade. */
+        CHECA(chat_reply(&eng, "o que é o gato?", &r) == 0);
+        CHECA(r.from_identity == 0);
+        CHECA(r.from_fact == 1);
+
+        /* Autobiografia sobre o hipocampo real: os episódios
+         * acima já entraram (chat_reply grava no hipocampo). */
+        {
+            BioResumo bio_r;
+            char texto[BIO_TEXTO_MAX];
+            char lembra[BIO_TEXTO_MAX];
+            size_t antes = eng.ch.hip.n;
+            CHECA(antes >= 3);
+            CHECA(bio_resumo(&eng.ch, NULL, &bio_r) == antes);
+            CHECA(bio_r.n_episodios == antes);
+            CHECA(bio_r.n_conversas == antes);
+            CHECA(bio_r.n_sensoriais == 0);
+            CHECA(bio_r.primeiro[0] != '\0');
+            CHECA(bio_r.ultimo[0] != '\0');
+            CHECA(bio_texto(&bio_r, texto, sizeof(texto)) == 0);
+            CHECA(strstr(texto, "hipocampo") != NULL);
+            CHECA(strstr(texto, "256") != NULL);
+            /* Episódio sensorial da VM entra na contagem. */
+            CHECA(ch_hip_registrar(&eng.ch, NULL,
+                                   "vi vermelho claro-direita",
+                                   "episodio de VISAO via plugin visao",
+                                   0.8) == 0);
+            bio_resumo(&eng.ch, NULL, &bio_r);
+            CHECA(bio_r.n_sensoriais == 1);
+            CHECA(bio_r.n_episodios == antes + 1);
+            CHECA(strstr(bio_r.ultimo, "vermelho") != NULL);
+            /* Associações da VM no resumo. */
+            bio_definir_vm(&bio_r, 2, "vermelho", "vermelho", 0.38);
+            CHECA(bio_texto(&bio_r, texto, sizeof(texto)) == 0);
+            CHECA(strstr(texto, "associação") != NULL);
+            CHECA(strstr(texto, "vermelho -> vermelho") != NULL);
+            /* Lembra de tema / tema ausente (honesto). */
+            CHECA(bio_lembra(&eng.ch, "gato", lembra,
+                             sizeof(lembra)) >= 1);
+            CHECA(strstr(lembra, "gato") != NULL);
+            CHECA(bio_lembra(&eng.ch, "dinossauro", lembra,
+                             sizeof(lembra)) == 0);
+            CHECA(strstr(lembra, "Não lembro") != NULL);
+            /* Log de conversas. */
+            {
+                FILE *f = fopen("abr_teste_bio_log.txt", "w");
+                CHECA(f != NULL);
+                if (f) {
+                    fputs("Senhor: oi\nABR: oi\nSenhor: tudo bem?\n", f);
+                    fclose(f);
+                }
+                CHECA(bio_contar_log("abr_teste_bio_log.txt") == 2);
+                bio_resumo(&eng.ch, "abr_teste_bio_log.txt", &bio_r);
+                CHECA(bio_r.log_lido == 1);
+                CHECA(bio_r.n_turnos_log == 2);
+                remove("abr_teste_bio_log.txt");
+            }
+            CHECA(bio_contar_log(NULL) == -1);
+            CHECA(bio_contar_log("abr_teste_nao_existe.txt") == -1);
+        }
+
+        /* Detecção da pergunta autobiográfica. */
+        {
+            char tema[BIO_TEMA_MAX];
+            CHECA(bio_eh_pergunta("o que você lembra de mim?",
+                                  tema, sizeof(tema)) == 2);
+            CHECA(bio_eh_pergunta("o que a gente já conversou?",
+                                  tema, sizeof(tema)) == 2);
+            CHECA(bio_eh_pergunta("o que você lembra do gato?",
+                                  tema, sizeof(tema)) == 1);
+            CHECA(strcmp(tema, "gato") == 0);
+            CHECA(bio_eh_pergunta("o que é o gato?",
+                                  tema, sizeof(tema)) == 0);
+        }
+
+        /* "o que você lembra de mim?" na conversa + mental. */
+        CHECA(ment_reply(&eng, "o que você lembra de mim?",
+                         &r, &sim) == 0);
+        CHECA(r.bio == 1);
+        CHECA(strstr(sim.answer, "hipocampo") != NULL);
+        CHECA(sim.rejeitou_tudo == 0);
+        CHECA(chat_reply(&eng, "o que você lembra do gato?", &r) == 0);
+        CHECA(r.bio == 1);
+        CHECA(strstr(r.answer, "gato") != NULL);
+
+        /* Hipocampo vazio: resumo honesto, sem inventar. */
+        {
+            CerebroHumano ch_vazio;
+            BioResumo bio_r;
+            char texto[BIO_TEXTO_MAX];
+            ch_init(&ch_vazio);
+            CHECA(bio_resumo(&ch_vazio, NULL, &bio_r) == 0);
+            CHECA(bio_texto(&bio_r, texto, sizeof(texto)) == 0);
+            CHECA(strstr(texto, "Não tenho episódios") != NULL);
+        }
+
+        /* --- SGC palavras: multi-frase coerente --- */
+        CHECA(ar_init(&net, 0, 0, 0) == 0);
+        CHECA(vocab_init(&v, 0) == 0);
+        CHECA(ar_train_text(&net, &v,
+            "o gato dorme no sofá. o gato é um animal doméstico. "
+            "o gato tem pelo e bigode. o gato brinca na casa. "
+            "o gato dorme no sofá. o gato é um animal doméstico. "
+            "o gato tem pelo e bigode. o gato brinca na casa. "
+            "o gato dorme no sofá. o gato é um animal doméstico. "
+            "o gato tem pelo e bigode. o gato brinca na casa. ",
+            500) > 0.0);
+        {
+            Sgc sgc;
+            char texto[2048];
+            int n;
+            sgc_init(&sgc, &net, &v, &kb, gato, "Gato");
+            n = sgc_generate(&sgc, "o gato dorme no sofá.", 3,
+                             texto, sizeof(texto));
+            CHECA(n == 3);
+            CHECA(sgc.n_sentences == 3);
+            CHECA(struct_sentence_count(texto) == 3);
+            /* Frases distintas (anti-repetição) e arrumadas. */
+            CHECA(strcmp(sgc.sentences[0], sgc.sentences[1]) != 0);
+            CHECA(strcmp(sgc.sentences[1], sgc.sentences[2]) != 0);
+            CHECA(sgc.sentences[0][0] >= 'A' &&
+                  sgc.sentences[0][0] <= 'Z');
+            CHECA(strstr(texto, "gato") != NULL);
+            /* Coerência: fato aceito, contradição rejeitada. */
+            CHECA(sgc_coerente(&kb, gato, "Gato",
+                               "o gato tem pelo e bigode.", 0.9) == 1);
+            CHECA(sgc_coerente(&kb, gato, "Gato",
+                               "o gato é uma estrela", 0.9) == 0);
+            CHECA(sgc_coerente(&kb, gato, "Gato", "", 0.9) == 0);
+            CHECA(sgc_coerente(NULL, NULL, NULL,
+                               "o gato dorme.", 0.1) == 1);
+            /* Prompt sem palavra conhecida: recusa. */
+            sgc_init(&sgc, &net, &v, &kb, gato, "Gato");
+            CHECA(sgc_generate(&sgc, "xyzzy plugh", 2,
+                               texto, sizeof(texto)) == -1);
+        }
+        /* Anti-repetição: modelo de uma frase só. */
+        {
+            AutoregressiveNet net2;
+            Vocabulary v2;
+            Sgc sgc;
+            char texto[2048];
+            int n;
+            CHECA(ar_init(&net2, 0, 0, 0) == 0);
+            CHECA(vocab_init(&v2, 0) == 0);
+            ar_train_text(&net2, &v2,
+                "o gato dorme no sofá. o gato dorme no sofá. "
+                "o gato dorme no sofá. o gato dorme no sofá. "
+                "o gato dorme no sofá. o gato dorme no sofá. ", 300);
+            sgc_init(&sgc, &net2, &v2, &kb, gato, "Gato");
+            n = sgc_generate(&sgc, "o gato dorme no sofá.", 3,
+                             texto, sizeof(texto));
+            CHECA(n == 1);
+            CHECA(sgc.n_repeated > 0);
+            ar_free(&net2);
+            vocab_free(&v2);
+        }
+        ar_free(&net);
+        vocab_free(&v);
+
+        /* --- SGC caracteres: tabela e cérebro --- */
+        {
+            AutoregressiveNet cnet;
+            Vocabulary cv;
+            Nucleo5 n5;
+            CerebroGen cg;
+            Sgc sgc;
+            char texto[2048];
+            int n;
+            CHECA(vocab_init(&cv, 0) == 0);
+            CHECA(ar_init(&cnet, AR_CHAR_CONTEXT, AR_CHAR_DIM, 0) == 0);
+            cnet.char_mode = 1;
+            CHECA(ar_train_text(&cnet, &cv,
+                "o gato dorme no sofa. o gato tem pelo. "
+                "o gato dorme no sofa. o gato tem pelo. "
+                "o gato dorme no sofa. o gato tem pelo. "
+                "o gato dorme no sofa. o gato tem pelo. ",
+                300) > 0.0);
+            CHECA(vocab_is_fixed(&cv) == 1);
+            sgc_init(&sgc, &cnet, &cv, NULL, NULL, NULL);
+            n = sgc_generate(&sgc, "o gato dorme no sofa.", 2,
+                             texto, sizeof(texto));
+            CHECA(n == 2);
+            CHECA(struct_sentence_count(texto) == 2);
+            /* Cérebro: importa e gera sem a tabela. */
+            n5_init(&n5);
+            CHECA(n5_semear(&n5, 2000) == 0);
+            /* Sem importar, o SGC cérebro recusa (honesto). */
+            memset(&cg, 0, sizeof(cg));
+            sgc_init_cerebro(&sgc, &cg, &cv, NULL, NULL, NULL);
+            CHECA(sgc_generate(&sgc, "o gato dorme no sofa.", 2,
+                               texto, sizeof(texto)) == -1);
+            CHECA(cg_importar(&cg, &n5, &cnet, &cv, 0.0, 0) == 0);
+            sgc_init_cerebro(&sgc, &cg, &cv, NULL, NULL, NULL);
+            n = sgc_generate(&sgc, "o gato dorme no sofa.", 2,
+                             texto, sizeof(texto));
+            CHECA(n >= 1);
+            CHECA(sgc.n_sentences >= 1);
+            CHECA(struct_sentence_count(texto) >= 1);
+            /* Fonte inválida: rede de palavras com vocab fixo. */
+            {
+                AutoregressiveNet wnet;
+                CHECA(ar_init(&wnet, 0, 0, 0) == 0);
+                sgc_init(&sgc, &wnet, &cv, NULL, NULL, NULL);
+                CHECA(sgc_generate(&sgc, "o gato dorme.", 2,
+                                   texto, sizeof(texto)) == -1);
+                ar_free(&wnet);
+            }
+            n5_free(&n5);
+            ar_free(&cnet);
+            vocab_free(&cv);
+        }
+
+        mem_free(&mem);
+        kb_free(&kb);
+    }
+
+    /* --- servir: identidade e autobiografia no chat web --- */
+    {
+        SrvHostOpcoes op;
+        SrvHost *host;
+        static char http[70000];
+        memset(&op, 0, sizeof(op));
+        op.porta_http = 0;
+        op.porta_vm = -1;
+        op.silencioso = 1;
+        host = srv_host_criar(&op);
+        CHECA(host != NULL);
+        if (host) {
+            CHECA(vm3_http(host, "POST", "/api/chat",
+                           "{\"mensagem\":\"quem é você?\"}",
+                           http, sizeof(http)) > 0);
+            CHECA(strstr(http, "Eu sou o ABR") != NULL);
+            CHECA(vm3_http(host, "POST", "/api/chat",
+                           "{\"mensagem\":\"/identidade\"}",
+                           http, sizeof(http)) > 0);
+            CHECA(strstr(http, "Nome: ABR") != NULL);
+            CHECA(vm3_http(host, "POST", "/api/chat",
+                           "{\"mensagem\":\"o que você lembra de mim?\"}",
+                           http, sizeof(http)) > 0);
+            CHECA(strstr(http, "hipocampo") != NULL);
+            CHECA(vm3_http(host, "POST", "/api/chat",
+                           "{\"mensagem\":\"/autobiografia\"}",
+                           http, sizeof(http)) > 0);
+            CHECA(strstr(http, "hipocampo") != NULL);
+            srv_host_destruir(host);
+        }
+    }
+}
+
+
 int main(void)
 {
     printf("ABR — testes da v0.9.3\n\n");
@@ -5603,6 +7938,12 @@ int main(void)
     teste_servidor();
     teste_autonomo();
     teste_cerebro_humano();
+    teste_vm();
+    teste_vm2();
+    teste_vm3();
+    teste_vm4();
+    teste_tags();
+    teste_integracao();
     limpa_temporarios_teste();
     printf("\n%d ok, %d falharam\n", checks_ok, checks_fail);
     if (checks_fail == 0) {

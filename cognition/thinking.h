@@ -36,6 +36,7 @@
 #include "knowledge/concept.h"
 #include "memory/memory.h"
 #include "network/autoregressive.h"
+#include "identity/identity.h"
 
 #define COG_MAX_THOUGHTS 64    /* pensamentos por resposta */
 #define COG_THOUGHT_MAX 512    /* maior pensamento, em bytes */
@@ -82,6 +83,15 @@ typedef struct {
                                      * calculada pela regra (v0.9.1,
                                      * MODELO.md §19.3), não um fato
                                      * da base nem geração */
+    int identidade;                 /* 1 = a resposta é a identidade
+                                     * formalizada (portada da v1.0.0
+                                     * local): "quem é você?" responde
+                                     * com a identidade, não com o
+                                     * corpus nem com a base */
+    int bio;                        /* 1 = a resposta é a memória
+                                     * autobiográfica sobre o
+                                     * hipocampo real: contagem e
+                                     * recuperação de episódios */
 } CogAnswer;
 
 /* O motor: base de conhecimento (obrigatória), memória (opcional),
@@ -106,6 +116,14 @@ typedef struct {
                                      * não-NULL = o modelo mora no
                                      * núcleo e a geração nasce dele
                                      * (só modo caracteres) */
+    const Identity *identity;       /* NULL = sem identidade
+                                     * formalizada ("quem é você?"
+                                     * segue o caminho de antes) */
+    const char *log_path;           /* NULL = sem log de conversas
+                                     * no resumo autobiográfico */
+    size_t bio_vm_associacoes;      /* associações da VM p/ o resumo */
+    char bio_vm_forte[160];         /* "de -> para" da mais forte */
+    double bio_vm_peso;             /* peso dela (0..1) */
 } CogEngine;
 
 /* Inicializa o motor (kb é obrigatório; os demais podem ser NULL).
@@ -127,6 +145,22 @@ void cog_usar_nucleo5(CogEngine *e, Nucleo5 *n);
  * gera com o núcleo (o modelo importado), não com a tabela. `cg`
  * NULL desliga (volta a tabela). O motor não é dono do gerador. */
 void cog_usar_cerebro(CogEngine *e, CerebroGen *cg);
+
+/* Anexa a identidade formalizada ao motor (NULL desanexa): com
+ * ela, "quem é você?" / "o que é você?" respondem com a
+ * identidade (identity/identity.h). O motor não é dono dela. */
+void cog_attach_identity(CogEngine *e, const Identity *id);
+
+/* Caminho do log de conversas para o resumo autobiográfico (NULL
+ * desanexa; sem log, o resumo usa só o hipocampo). */
+void cog_set_log_path(CogEngine *e, const char *log_path);
+
+/* Informa as associações aprendidas pela VM para o resumo
+ * autobiográfico (quem hospeda a VM atualiza antes de responder;
+ * sem isto, o resumo não menciona a VM). `de`/`para` podem ser
+ * NULL quando não há associação. */
+void cog_definir_bio_vm(CogEngine *e, size_t n_associacoes,
+                        const char *de, const char *para, double peso);
 
 /* Interpreta a pergunta: detecta o tipo e extrai o alvo (o texto
  * depois do prefixo, sem artigos e sem '?'). Escreve o alvo em

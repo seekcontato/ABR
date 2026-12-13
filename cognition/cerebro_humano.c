@@ -357,6 +357,21 @@ void ch_gan_atualizar(CerebroHumano *ch, const char *fala,
         v->sucessos++;
 }
 
+void ch_gan_definir(CerebroHumano *ch, const char *fala,
+                    const char *resposta, double valor)
+{
+    ChValor *v;
+    if (!ch || !fala || !resposta || !*resposta)
+        return;
+    if (valor > 1.0) valor = 1.0;
+    if (valor < -1.0) valor = -1.0;
+    v = gan_buscar(ch, chave_texto(fala), chave_texto(resposta), 1);
+    if (!v)
+        return;
+    snprintf(v->resposta, sizeof(v->resposta), "%s", resposta);
+    v->valor = valor;
+}
+
 int ch_gan_habito(const CerebroHumano *ch, const char *fala,
                   char *out, size_t out_size)
 {

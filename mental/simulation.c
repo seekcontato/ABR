@@ -415,6 +415,21 @@ int ment_ask(CogEngine *eng, const char *question, CogAnswer *cog,
         return 0;
     }
 
+    /* Identidade/autobiografia: resposta pronta do motor (dado
+     * formalizado / contagem do hipocampo), sem hipótese para
+     * testar — como a conta. */
+    if (cog->identidade || cog->bio) {
+        snprintf(res->answer, sizeof(res->answer), "%s", cog->answer);
+        res->confidence = cog->confidence;
+        res->chosen = -1;
+        res->rejeitou_tudo = 0;
+        res->state = MENT_CALMO;
+        snprintf(res->motivo, sizeof(res->motivo), "%s",
+                 cog->identidade ? "identidade formalizada"
+                                 : "memória autobiográfica (hipocampo)");
+        return 0;
+    }
+
     /* O encadeamento acontece antes da resposta: os pensamentos
      * do nível 2 entram na lista do motor. */
     append_chain_thoughts(eng, cog);
@@ -519,6 +534,20 @@ int ment_reply(CogEngine *eng, const char *fala, ChatReply *chat,
         res->state = MENT_CALMO;
         snprintf(res->motivo, sizeof(res->motivo),
                  "conta calculada pela regra");
+        return 0;
+    }
+
+    /* Identidade/autobiografia: resposta pronta do motor, sem
+     * hipótese para testar — como a conta. */
+    if (chat->from_identity || chat->bio) {
+        snprintf(res->answer, sizeof(res->answer), "%s", chat->answer);
+        res->confidence = chat->cog.confidence;
+        res->chosen = -1;
+        res->rejeitou_tudo = 0;
+        res->state = MENT_CALMO;
+        snprintf(res->motivo, sizeof(res->motivo), "%s",
+                 chat->from_identity ? "identidade formalizada"
+                                     : "memória autobiográfica (hipocampo)");
         return 0;
     }
 

@@ -16,6 +16,7 @@
 #include "calculo.h"
 #include "language/giria.h"
 #include "language/tokenizer.h"
+#include "identity/autobiografia.h"
 
 /* ---------------- dobra (minúsculas) ---------------- */
 
@@ -346,6 +347,32 @@ static int eh_skip_substring(const char *palavra)
     return 0;
 }
 
+/* 1 se o alvo da pergunta é o próprio ABR ("você") ou está vazio:
+ * não é um conceito para procurar na base — a resposta está na
+ * identidade formalizada (portada da v1.0.0 local), não no corpus
+ * de conversa. */
+static int alvo_eh_voce(const char *alvo)
+{
+    char *dobrado;
+    size_t len;
+    int eh;
+    if (!alvo)
+        return 1;
+    dobrado = lower_dup(alvo);
+    if (!dobrado)
+        return 0;
+    len = strlen(dobrado);
+    while (len > 0 && (dobrado[len - 1] == '?' || dobrado[len - 1] == ' ' ||
+                       dobrado[len - 1] == '.' || dobrado[len - 1] == '!'))
+        dobrado[--len] = '\0';
+    if (len == 0)
+        eh = 1;
+    else
+        eh = strcmp(dobrado, "você") == 0 || strcmp(dobrado, "voce") == 0;
+    free(dobrado);
+    return eh;
+}
+
 /* Identifica o conceito perguntado, nesta ordem: o alvo inteiro,
  * pares de palavras do alvo, palavras soltas e busca por palavra.
  * Retorna o conceito ou NULL. */
@@ -489,8 +516,39 @@ int cog_init(CogEngine *e, KnowledgeBase *kb, Memory *mem,
     e->brain = NULL;
     e->nucleo5 = NULL;
     e->cerebro = NULL;
+    e->identity = NULL;
+    e->log_path = NULL;
+    e->bio_vm_associacoes = 0;
+    e->bio_vm_forte[0] = '\0';
+    e->bio_vm_peso = 0.0;
     ch_init(&e->ch);
     return 0;
+}
+
+void cog_attach_identity(CogEngine *e, const Identity *id)
+{
+    if (e)
+        e->identity = id;
+}
+
+void cog_set_log_path(CogEngine *e, const char *log_path)
+{
+    if (e)
+        e->log_path = log_path;
+}
+
+void cog_definir_bio_vm(CogEngine *e, size_t n_associacoes,
+                        const char *de, const char *para, double peso)
+{
+    if (!e)
+        return;
+    e->bio_vm_associacoes = n_associacoes;
+    if (de && para)
+        snprintf(e->bio_vm_forte, sizeof(e->bio_vm_forte),
+                 "%s -> %s", de, para);
+    else
+        e->bio_vm_forte[0] = '\0';
+    e->bio_vm_peso = peso;
 }
 
 void cog_usar_nucleo(CogEngine *e, Brain *b)
@@ -580,6 +638,81 @@ int cog_ask(CogEngine *e, const char *question, CogAnswer *ans)
             }
             free(pergunta_exp);
             return 0;
+        }
+    }
+
+    /* Identidade e autobiografia (portadas da v1.0.0 local):
+     * perguntas sobre o próprio ABR não passam pela base — a
+     * resposta é a identidade formalizada ou o resumo dos
+     * episódios REAIS do hipocampo (anel de 256, incluindo os
+     * sensoriais da VM). Sem identidade anexada, "quem é você?"
+     * segue o caminho de antes (o corpus de conversa, via
+     * chat_reply). A pergunta já virou estímulo; o episódio da
+     * memória é registrado como nas outras respostas. */
+    if (e->identity && (ans->type == COG_QUEM || ans->type == COG_O_QUE) &&
+        alvo_eh_voce(ans->target)) {
+        char resposta[ID_ANSWER_MAX];
+        if (id_answer(e->identity, resposta, sizeof(resposta)) == 0) {
+            add_thought(ans, COG_PENS_FATO, 1.0,
+                        "identidade: respondo com a minha identidade formalizada.");
+            snprintf(ans->answer, sizeof(ans->answer), "%s", resposta);
+            ans->confidence = 1.0;
+            ans->identidade = 1;
+            if (e->mem) {
+                char episodio[1024];
+                snprintf(episodio, sizeof(episodio),
+                         "pergunta: %.1000s", question);
+                mem_episode(e->mem, episodio);
+            }
+            free(pergunta_exp);
+            return 0;
+        }
+    }
+    {
+        char tema[BIO_TEMA_MAX];
+        int bio_tipo = bio_eh_pergunta(question, tema, sizeof(tema));
+        if (bio_tipo > 0) {
+            char resumo[BIO_TEXTO_MAX];
+            int ok = 0;
+            if (bio_tipo == 2) {
+                BioResumo r;
+                bio_resumo(&e->ch, e->log_path, &r);
+                if (e->bio_vm_associacoes > 0) {
+                    char de[64] = "", para[64] = "";
+                    /* bio_vm_forte guarda "de -> para". */
+                    if (sscanf(e->bio_vm_forte, "%63s -> %63s",
+                               de, para) == 2)
+                        bio_definir_vm(&r, e->bio_vm_associacoes,
+                                       de, para, e->bio_vm_peso);
+                    else
+                        bio_definir_vm(&r, e->bio_vm_associacoes,
+                                       NULL, NULL, 0.0);
+                }
+                ok = bio_texto(&r, resumo, sizeof(resumo)) == 0;
+            } else {
+                ok = bio_lembra(&e->ch, tema, resumo,
+                                sizeof(resumo)) >= 0;
+            }
+            if (ok) {
+                size_t alen;
+                add_thought(ans, COG_PENS_MEMORIA, 1.0,
+                            "memória autobiográfica: respondo com os episódios do hipocampo.");
+                alen = strlen(resumo);
+                if (alen >= sizeof(ans->answer))
+                    alen = sizeof(ans->answer) - 1;
+                memcpy(ans->answer, resumo, alen);
+                ans->answer[alen] = '\0';
+                ans->confidence = 1.0;
+                ans->bio = 1;
+                if (e->mem) {
+                    char episodio[1024];
+                    snprintf(episodio, sizeof(episodio),
+                             "pergunta: %.1000s", question);
+                    mem_episode(e->mem, episodio);
+                }
+                free(pergunta_exp);
+                return 0;
+            }
         }
     }
 

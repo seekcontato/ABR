@@ -1,5 +1,415 @@
 # MELHORIAS-ABR.md — Histórico do ABR
 
+## Acerto de tags adaptativo (dataset em arquivos) — 2026-12-13 (local, não publicado; versão continua 0.9.3)
+
+Pedido do Sergio ("O abr acertar tags", aprovado com
+"Aceita kkk"), com o acréscimo dele: **"Tipo nos arquivos
+datasets seja adaptativo"**. O cérebro olha uma imagem e
+nomeia o que vê, só com sinal visual + associações
+aprendidas — nenhum modelo externo (regra dele: o próprio
+ABR é o modelo), só o órgão de visão clássico + VM.
+
+- **Dataset em arquivos** (`visao/tags.c/.h`, pasta
+  `data/tags/`): manifestos editáveis `*.tags.txt` ligando
+  imagem PPM/PGM às tags certas, uma por linha
+  (`treino vermelho.ppm vermelho escuro liso`,
+  `teste vermelho-var.ppm ...`, par
+  `antes.ppm>depois.ppm` para movimento; `#` comenta;
+  linha inválida é pulada e contada, nunca derruba).
+  Formato documentado em `data/tags/README.md` para o
+  Sergio criar/editar dataset ele mesmo. O demo gera o
+  dataset inicial nesses arquivos (17 cenas de treino +
+  17 variações de teste não idênticas — outro tom,
+  tamanho, posição, escala: cores, claro/escuro,
+  xadrez/listras, metade clara em 4 lados, movimento em
+  4 direções) e **nunca sobrescreve** dataset já editado.
+- **Ensino e prova honestos**: ensino = imagem + tags
+  certas no mesmo tick (co-ocorrência sensorial×palavra
+  que a VM já tinha); prova = visão sozinha, sem palavra,
+  recordação agregando intensidade×peso das associações,
+  tag recordada = nota ≥ 0,80 (limiar fixo documentado).
+  Medição de verdade: precisão, revocação, top-1 e F1
+  contra o gabarito, em treino e teste, por rodada. O
+  teste é só medido — parada e melhor ponto são decididos
+  pelo F1 de treino, sem gabarito vazando.
+- **Adaptativo no treino** (correção focada no erro, nova
+  `vm_ajustar_associacao` na VM): ensino puro vota em
+  quase tudo (teste: precisão 0,140, revocação 1,000 —
+  característica comum vota em muitas tags). Rodadas de
+  correção provam o treino e só mexem em imagem errada:
+  tag errada recordada enfraquece as associações das
+  características presentes, tag certa esquecida reforça
+  (taxa 0,15×intensidade; correção marca
+  dopamina/saliência no cerebro_humano). Imagem dominada
+  não é reensinada nem corrigida; quem erra volta toda
+  rodada (correções por imagem de 1 a 12 no demo).
+  Parada: 0 erros ou 3 rodadas sem melhorar o F1 de
+  treino, restaurando o melhor ponto (correção demais
+  oscila). Curva do demo (teste): antes 0/0/0 → ensino
+  P 0,140 R 1,000 top-1 1,000 → correção 1 P 0,683
+  R 0,804 → correção 7 P 0,911 R 0,804 → final restaurado
+  (12 rodadas, 335 erros corrigidos, 12/17 dominadas):
+  **teste P 0,932 R 0,804 top-1 1,000 F1 0,863**
+  (TP 41 FP 3 FN 10); **treino P 0,958 R 0,902 top-1
+  1,000 F1 0,929** (TP 46 FP 2 FN 5). Erros restantes são
+  os difíceis honestos: preto-var não recorda nada acima
+  do limiar, direção da metade clara some na variação.
+- **Adaptativo a dataset novo** (`abr tags-treinar
+  [pasta] [rodadas] [registro]`, `abr tags-provar`):
+  manifesto novo/editado na pasta é incorporado sem
+  recompilar — dedup por hash FNV-1a do manifesto + bytes
+  das imagens referenciadas (editar imagem também
+  reincorpora), registro em
+  `<registro>.tags-incorporados.txt`; o já incorporado
+  não retreina, manifesto só-de-teste é marcado sem
+  ensinar. Só o manifesto novo ensina (reforçado, 3
+  apresentações, em cérebro já treinado — novidade pede
+  atenção; do zero, 1, igual ao demo), mas a
+  prova/correção é sobre **todo o treino da pasta**
+  (replay anti-esquecimento: sem isso, aprender tag nova
+  destruía o antigo — medido P 0,652 antes do replay;
+  com replay, tag nova ciano aprendida e teste geral
+  P 0,898 R 0,815 top-1 1,000). Manter os manifestos
+  antigos na pasta para o replay ter o que provar.
+  Associações persistem no registro da VM
+  (`vm-plugins.txt`); `tags-provar` recarrega e prova.
+- **Demo** `abr demo-tags [pasta]`: gera o dataset se
+  preciso, curva completa por rodada (treino e teste),
+  resumo adaptativo, ensinos/correções por imagem, prova
+  final imagem a imagem (certas × recordadas com nota) e
+  como ensinar tag nova.
+- Testes 3289 → **3370 ok, 0 falharam** (+81 em
+  `teste_tags()`: reforçar/enfraquecer/no-op da correção,
+  gerar sem sobrescrever, carregar 2 manifestos 17+17,
+  linhas inválidas contadas, antes 0, ensino precisão
+  baixa, correção sobe acerto, generalização nas
+  variações, dominada não reensina e correção desigual
+  por imagem, associação espúria enfraquecida, registro
+  salva/recarrega mantendo acerto, dedup por hash, tag
+  nova ciano aprendida só do manifesto novo com replay
+  preservando o antigo). Build do zero 0 erros,
+  0 warnings; `./abr --version` continua ABR 0.9.3. Sem
+  `/tmp/` em código/testes. Compatibilidade:
+  `nucleo.bin`, `hipocampo.bin`, `conversa.bin` v1–v5,
+  `vm-plugins.txt` e `identidade.txt` intactos (formato
+  do registro não mudou).
+- **Limites honestos**: as tags são do vocabulário
+  clássico do órgão (cor, brilho, borda, movimento) —
+  acertar tag não é reconhecer objeto ("gato" continua
+  fora, e sem modelo externo por regra do Sergio);
+  imagens geradas são mais limpas que foto de câmera
+  (luz/ruído do mundo real vão derrubar o acerto);
+  acerto medido aqui não é acerto garantido no telefone.
+  As imagens/manifestos gerados em `data/tags/` são
+  regeneráveis pelo demo (PPM binário não entra em
+  snapshot de publicação; só o README do formato fica).
+
+## VM fase 4: visão clássica em fluxo + câmera Termux — 2026-12-13 (local, não publicado; versão continua 0.9.3)
+
+Pedido do Sergio ("Câmera/modelo de visão na porta VISAO"),
+com a correção dele no meio do caminho: **"Não misture
+modelos"** — nenhum modelo externo (GGUF/LLM/modelo de visão
+pronto) pluga no ABR; o próprio ABR é o modelo. A ponte de
+modelo de visão foi cancelada antes de existir código dela;
+a visão que pluga é código próprio, características
+clássicas calculadas dos pixels.
+
+- **Movimento entre quadros** (`visao/movimento.c/.h`):
+  diferença de luminância pixel a pixel (amostragem em imagem
+  grande) → `movimento` (fração que mudou), `apareceu`/`sumiu`
+  (massa que clareou/escureceu) e direção
+  (`movimento-direita/esquerda/baixo/cima`, do deslocamento do
+  centro de massa da mudança). Dimensões diferentes = cena
+  nova. Limite: luz mudando conta como movimento; não é
+  rastreamento de objeto nem reconhecimento.
+- **Visão em fluxo** (`abr visao <porta> --fluxo <pasta>
+  [--intervalo-ms N] [--limiar X] [--max-quadros N]
+  [--uma-vez]`): observa quadros PPM/PGM novos da pasta (ordem
+  de nome, arquivo ainda sendo escrito espera), manda um sinal
+  por quadro com clássicas + movimento, e **pula quadro sem
+  mudança suficiente** (limiar padrão 0,01) sem atualizar a
+  referência — mudança lenta acumula até passar. Sequência de
+  imagens no modo antigo também ganhou movimento entre elas.
+- **Câmera no telefone** (`camera-termux.sh` + `CAMERA.md`):
+  laço `termux-camera-photo` → conversão JPEG→PPM detectando o
+  conversor (ffmpeg, ImageMagick, Python+Pillow; sem nenhum,
+  para dizendo o que instalar) → `quadros/qNNNNNN.ppm` com
+  rename atômico. Passo a passo do aparelho no CAMERA.md
+  (app Termux:API da mesma fonte, permissão de câmera,
+  comandos dos três processos). **Não testado no telefone** —
+  aqui só quadros gerados; foto em laço não é vídeo 30fps
+  (cadência de segundos).
+- **Demo** `abr demo-vm4`: quadrado branco andando para a
+  direita em 4 quadros (1 repetido) → plugin em outro processo
+  manda 3 sinais, repetido pulado pelo limiar,
+  associação movimento-direita→movimento 0,18, 3 episódios no
+  hipocampo.
+- Testes 3212 → **3289 ok, 0 falharam** (+77 em
+  `teste_vm4()`: movimento/direção/apareceu/sumiu em sequências
+  sintéticas, limiar anti-inundação, fluxo de verdade com
+  plugin em outro processo e quadro repetido pulado,
+  associação/recordação/episódio, registro salva/recarrega,
+  script e CAMERA.md presentes). Build do zero 0 erros,
+  0 warnings. Sem `/tmp/` em código/testes.
+
+## Identidade/autobiografia + SGC da v1.0.0 local — 2026-12-13 (local, não publicado; versão continua 0.9.3)
+
+Porte pedido pelo Sergio ("Porta identidade e SGC da v1.0.0"):
+a identidade/autobiografia e o SGC da v1.0.0 local
+(`~/workspace/abr/`, só leitura) adaptados à base sincronizada
+(VM fases 1–3), sem duplicar o que a base já cobre.
+Comandos novos: `abr identidade`, `abr autobiografia` e
+`abr demo-integracao` (+ `/identidade` e `/autobiografia` no
+conversar e no chat web do servir).
+
+- **Identidade persistente** (`identity/identity.c/.h`):
+  `identidade.txt` no mesmo formato da v1.0.0
+  (`[IDENTIDADE ABR 1]`, nome/criador/propósito/10
+  princípios/história) — arquivo antigo carrega sem migração,
+  salvar duas vezes produz o mesmo texto. Anexada ao motor
+  (`cog_attach_identity`): "quem é você?" / "o que é você?" no
+  conversar, servir, perguntar e pensar respondem com a
+  identidade formalizada, não com o corpus; sem identidade
+  anexada, o caminho de antes continua (teste cobre os dois).
+  `abr identidade` sem arquivo mostra a padrão e a salva para
+  editar. Identidade é dado persistente, não consciência.
+- **Autobiografia sobre o hipocampo real**
+  (`identity/autobiografia.c/.h`, reescrita na adaptação): o
+  resumo lê os episódios REAIS do hipocampo atual (anel de
+  256, `hipocampo.bin`, ordenados por tick), separando conversa
+  de episódios sensoriais da VM ("vi vermelho" / "episodio de
+  VISAO..."), com primeiro/último episódio, temas recorrentes,
+  contagem do log (`data/conversas.txt`) e associações da VM
+  (no servir, ao vivo; no comando, do `vm-plugins.txt`).
+  "O que você lembra de mim?", "o que a gente já conversou?" e
+  "o que você lembra do gato?" respondem do resumo/recuperação.
+  Contagem e recuperação, não memória vivida; o anel só guarda
+  os 256 mais recentes e o texto diz isso.
+- **SGC multi-frase sobre a geração atual**
+  (`language/sgc.c/.h`): estado entre frases (janela avança
+  inclusive nas rejeitadas), coerência pelo ambiente mental
+  (`ment_eval_hypothesis`: "o gato é uma estrela" rejeitada,
+  "o gato tem pelo e bigode." aceita), anti-repetição de frase
+  e de padrão (3 primeiras palavras) e via estrutural na
+  saída. Adaptado às três fontes da base: tabela em palavras,
+  tabela em caracteres e geração no cérebro (`sgc_init_cerebro`
+  + `cg_gerar`, sem consultar a tabela); fonte inválida
+  (cérebro sem importar, vocabulário que não casa com o modo)
+  recusa com -1. Sem planejamento de conteúdo: coerência é
+  checagem frase a frase, não plano.
+- **Duas vias da linguagem**: `language/structural.c/.h` (forma:
+  maiúscula inicial, pontuação, espaçamento, corte de frases,
+  padrão — regras de superfície, não gramática) e
+  `language/semantic.c/.h` (significado: tipo/alvo/conceito/
+  fatos/associações sobre o motor cognitivo, agora também com
+  as flags de identidade/autobiografia).
+- **Descartado da origem**: a autobiografia sobre a memória
+  antiga (substituída pelo hipocampo real); a seção de
+  desenvolvimento/modulação do demo-integração da v1.0.0 (a
+  base já cobre reciclagem/poda no núcleo compacto e no sono,
+  neuromoduladores no cerebro_humano e cirurgia na VM);
+  `development/`, `runtime/modes|modulation|oscillation|
+  resources` e `integration/chatdev` não vieram (fora do
+  escopo pedido; a base cobre os equivalentes de outro jeito).
+- **Compatibilidade**: `nucleo.bin`, `hipocampo.bin`,
+  `conversa.bin` (v1–v5), `vm-plugins.txt` e `identidade.txt`
+  antigos continuam carregando (formatos não mudaram); suíte
+  inteira anterior passando.
+- **Demo** `abr demo-integracao`: via semântica (Terra, 5
+  fatos, 2 associações) e estrutural ("olá , mundo!!" ->
+  "Olá, mundo!"); SGC palavras 3 frases coerentes em 3
+  tentativas, contradição rejeitada, anti-repetição com modelo
+  de uma frase só (pediu 3, saiu 1, 15 repetições
+  descartadas); SGC caracteres tabela 2 frases e cérebro 2
+  frases (letras imperfeitas no corpus minúsculo — limite do
+  modelo, dito no demo); identidade salva/recarregada com
+  propósito igual; autobiografia com 3 episódios (2 conversa +
+  1 sensorial da VM, associação vermelho->vermelho 0,38, log
+  com 2 falas); conversa respondendo "quem é você?" com a
+  identidade e "o que você lembra de mim?" com o resumo do
+  hipocampo (4 episódios após a primeira resposta).
+- Testes: 3049 → **3212 ok, 0 falharam** (+163: identidade
+  padrão/persistência/formato antigo/inválido, via estrutural,
+  via semântica, "quem é você?" com e sem identidade anexada,
+  autobiografia a partir de episódios reais + sensorial VM +
+  log + tema ausente honesto, SGC multi-frase coerente +
+  rejeição de contradição + anti-repetição + caracteres +
+  cérebro + recusas honestas, identidade/autobiografia no
+  chat web); build do zero 0 erros/0 warnings,
+  `./abr --version` → ABR 0.9.3.
+- Limites honestos: identidade é registro de dados, não
+  consciência; autobiografia é contagem/recuperação dos 256
+  episódios mais recentes; SGC não planeja conteúdo e, no
+  cérebro com corpus minúsculo, as letras saem imperfeitas;
+  via estrutural são regras de superfície, não gramática.
+  Próximo: publicar tudo (decisão do Sergio), câmera/modelo de
+  visão plugado, bump de versão.
+
+## VM fase 3 — 2026-12-13 (local, não publicado; versão continua 0.9.3)
+
+Página da cirurgia no `servir` + porta ACAO com gânglios da
+base, pedido do Sergio ("Fase 3: página da cirurgia + porta
+ACAO"). Comando novo: `abr demo-vm3`.
+
+- **Servir hospeda a VM**: o mesmo processo intercala, sem
+  threads, passo do transporte de plugins + tick da VM + um
+  cliente HTTP por vez. Plugins em 127.0.0.1:(porta+1)
+  (padrão 8081); chat em `/`, página da cirurgia em
+  GET /cirurgia (polling de 1 s) e JSON em GET /api/vm:
+  plugins (nome, porta, estado, orçamento usado/limite,
+  quarentena), sinais recentes (características + intensidade),
+  associações aprendidas, candidatos/última ação/histórico e
+  estado interno (neuromoduladores, homeostase, portão do
+  tálamo, RAM). Sinal sensorial ensina as palavras das
+  características mais fortes no mesmo tick (plugin interno
+  `linguagem-servir`, co-ocorrência como no demo-vm2).
+  Registro (`vm-plugins.txt`), hipocampo/gânglios
+  (`hipocampo.bin`) e núcleo (`nucleo.bin`) são os mesmos
+  arquivos do `conversar`; checkpoint antigo continua
+  carregando.
+- **Porta ACAO com gânglios**: candidatos (contexto, ação,
+  impulso) propostos por plugins, pelo hospedeiro ou pelo
+  impulso interno da associação sensorial mais forte
+  ("olhar-<palavra>", só quando não há proposta explícita no
+  contexto). Seleção competitiva no tick: nota = impulso +
+  valor aprendido por erro de previsão (`ch_gan_atualizar`,
+  valor += 0,3·erro) + bônus de associação. A vencedora vai
+  para a fila ACAO; a recompensa volta e atualiza o valor e a
+  dopamina. Orçamento de candidatos por tick é o
+  `sinais_por_tick` do manifesto (excedente = violação →
+  quarentena). Protocolo ganhou `CANDIDATO contexto acao
+  impulso` e `RECOMPENSA valor [contexto acao]` (sem
+  contexto/ação, vale para a última ação entregue àquele
+  plugin); a linha `ACAO <comando>` da fase 2 não mudou.
+  Biblioteca do cliente ganhou `vmc_propor_acao` e
+  `vmc_recompensar`. Valores de ação persistem no registro
+  (linhas `acao-valor`, ignoradas por leitor antigo) e nos
+  gânglios do `hipocampo.bin`.
+- **Correção de corrida**: sinal aceito e `DESPLUGAR` no mesmo
+  passo não perde mais o sinal — o desplugue vale no fim do
+  tick, depois de processar a fila aceita enquanto o plugin
+  estava ativo.
+- **Demo** `abr demo-vm3`: hospedeiro do servir em portas
+  efêmeras, visão de verdade em outro processo (associação
+  vermelho→vermelho 0,38), atuador falso na ACAO; rodadas com
+  impulso aproximar 0,55 × afastar 0,75 e recompensa +1/−1:
+  afastar vence a 1ª, aproximar vence da 2ª em diante —
+  **11/12 no total, 10/10 nas últimas 10**; valores finais
+  aproximar 0,98, afastar −0,30. GET /cirurgia, /api/vm e /
+  (chat) todos 200; atuador caindo sem desplugar →
+  desplugue automático e página continua servindo.
+- Testes: 2820 → **3049 ok, 0 falharam** (+229: seleção/
+  recompensa/convergência, impulso interno, orçamento/
+  quarentena de candidatos, registro com valores de ação +
+  formato antigo, checkpoint do núcleo, CANDIDATO/RECOMPENSA
+  por socket, cliente em processo filho, atuador morto,
+  hospedeiro do servir com página/JSON/chat ao vivo e
+  persistência entre sessões); build do zero 0 erros/0
+  warnings, `./abr --version` → ABR 0.9.3.
+- Limites honestos: servidor sequencial sem streaming
+  (página por polling/recarregar); seleção por valor
+  aprendido, não planejamento; atuador falso, sem hardware
+  real; socket e página só em 127.0.0.1, sem autenticação;
+  cérebro cheio (~507 MiB) + plugins disputam RAM no
+  telefone; o núcleo só salva ao encerrar o hospedeiro
+  (registro e hipocampo salvam a cada atividade da VM).
+  Próximo: câmera/modelo de visão plugado, identidade/SGC da
+  v1.0.0 local, publicar (decisão do Sergio).
+
+## VM fase 2 — 2026-12-12 (local, não publicado; versão continua 0.9.3)
+
+Transporte por socket + plugin de visão de verdade, pedido do
+Sergio ("Fase 2: socket + visão de verdade"). Plugins agora rodam
+FORA do processo do cérebro. Módulos novos: `vm/transporte.c`/`.h`
+(lado do cérebro), `vm/cliente.c`/`.h` (biblioteca do plugin) e
+`visao/visao.c`/`.h` (visão clássica). Comandos novos:
+`abr demo-vm2` e `abr visao [host] <porta> <imagem.ppm|pgm> [...]`.
+
+- **Transporte**: socket TCP só em 127.0.0.1 (mesmo espírito do
+  `servir`: local, sem autenticação), protocolo de linhas de texto
+  (`PLUGAR`/`SINAL`/`DESPLUGAR`/`REPLUGAR`/`ESTADO`/`ACAO`/`PING`),
+  um plugin por conexão. O transporte só traduz linha →
+  `vm_plugar`/`vm_enviar`/`vm_desplugar`: toda a validação da
+  fase 1 continua valendo (orçamento, quarentena, portão do
+  tálamo, energia, guarda de 512 MiB) e o plugin continua sem
+  receber ponteiro nem índice cru de neurônio. Números aceitam
+  vírgula decimal.
+- **Isolamento de verdade**: leitura não-bloqueante com `poll()` e
+  teto de linhas por passo (plugin lento não trava o tick, sem
+  threads); linha malformada é descartada e contada (excesso fecha
+  a conexão; linha gigante sem `\n` também); conexão morta
+  (EOF/erro/kill do plugin) é desplugue automático na fronteira
+  do tick, sem apagar o aprendido.
+- **Visão de verdade** (`abr visao`, mesmo binário em processo
+  separado — isolamento do sistema operacional, sem alvo novo no
+  Makefile): lê PPM/PGM (P6/P3/P5/P2, sem biblioteca externa) e
+  extrai características REAIS dos pixels — cores dominantes
+  (vermelho/verde/azul/amarelo/ciano/magenta/cinza), claro/escuro,
+  contraste, bordas e orientação, metades claras, proporção,
+  liso — com intensidades calculadas e saliência de
+  contraste/bordas/saturação. Nada de roteiro: a saída muda com a
+  imagem. `--segurar` mantém a conexão aberta (testar matar o
+  plugin no meio).
+- **Demo** `abr demo-vm2`: sobe o cérebro com a porta VISAO no
+  socket, o plugin de visão em outro processo manda as
+  características de uma imagem vermelho/branco
+  (claro-direita:1,00, contraste:0,79, vermelho:0,75...), o
+  hospedeiro ensina as palavras no mesmo tick (associação
+  vermelho→vermelho 0,38), episódio no hipocampo recuperado por
+  pista, replugar + recordação só pela visão, matar o plugin com
+  SIGKILL no meio (desplugue automático, cérebro continua) e lixo
+  no socket (ERRO -9 contado).
+- Testes: 2675 → **2820 ok, 0 falharam** (+145: extração em
+  imagens sintéticas de propriedades conhecidas, PPM/PGM,
+  protocolo/orçamento/quarentena via socket, malformado, linha
+  gigante, plugin morto, cliente síncrono em processo filho,
+  registro compatível); build 0 erros/0 warnings.
+- Limites honestos: visão clássica por características não
+  reconhece objetos ("gato" depende de um modelo de visão plugado
+  depois, na mesma porta); entrada é arquivo de imagem, ainda não
+  é câmera; socket só em 127.0.0.1, sem autenticação; cérebro
+  cheio (~507 MiB) + plugin disputam RAM no telefone. Próximo:
+  câmera/modelo de visão plugado, porta ACAO com gânglios, página
+  do `servir` mostrando a cirurgia (fase 3 do desenho).
+
+## VM fase 1 — 2026-12-12 (local, não publicado; versão continua 0.9.3)
+
+Máquina virtual do cérebro, fase 1 (dentro do processo), pedido
+do Sergio: um cérebro funcional que aceita "cirurgia" — plugar
+projetos externos (ex.: visão) que mandam sinais para o cérebro,
+e desplugar sem parar o núcleo. Desenho em `VM-CEREBRO.md`
+(workspace). Módulo novo `vm/` (`vm.c`/`vm.h` +
+`visao_falsa.c`/`.h`), comando `abr demo-vm`.
+
+- **Portas por região**: VISAO/AUDICAO (sub-faixas da Ativação),
+  LINGUAGEM (região Tokens, a porta de palavras que já existia),
+  MEMORIA (episódio direto no hipocampo), ACAO e ESTADO (saídas).
+- **Protocolo de sinal esparso**: características NOMEADAS com
+  intensidade saturante; plugin nunca recebe ponteiro nem índice
+  cru de neurônio — a VM traduz característica→neurônio (hash na
+  sub-faixa da porta, mapa persistido) e injeta por `n5_injetar`.
+- **Cirurgia**: manifesto validado (porta, esquema, orçamento),
+  plugar/desplugar na fronteira do tick sem parar o núcleo;
+  desplugar não apaga o aprendido; replugar retoma. Registro em
+  `vm-plugins.txt`, fora do `nucleo.bin` (checkpoint antigo
+  continua carregando; plugins voltam desplugados ao recarregar).
+- **Orçamento/isolamento**: sinais/tick e características/sinal
+  por plugin, excedente descartado e contado, quarentena após 3
+  violações (reabre com `vm_reabrir`), guarda global de 512 MiB,
+  portão do tálamo e energia baixa valendo para plugins.
+- **Aprendizado**: co-ocorrência sensorial×palavra no mesmo tick
+  cria associação (recordação ordenada por peso); sinal saliente
+  vira episódio no hipocampo.
+- **Plugin falso de visão** prova o ciclo completo no
+  `abr demo-vm`: plugar → {gato:0,9, sofá:0,6} → associação
+  gato→gato 0,45 → episódio recuperado pela pista "gato sofá" →
+  desplugar → núcleo continua respondendo.
+- Testes: 2570 → **2675 ok, 0 falharam**; build 0 erros/0
+  warnings. Limites honestos: fase 1 é dentro do processo
+  (plugin que trava pode atrasar o tick); sinal é ativação
+  nomeada, não pixel — a qualidade é a do plugin. Fase 2:
+  transporte por socket local + visão de verdade.
+
 ## v0.9.3 — 2026-12-07
 
 Treino autônomo — o que o Sergio pediu ("uma forma de treinar o

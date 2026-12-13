@@ -766,6 +766,19 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
         }
     }
 
+    /* Identidade/autobiografia (portadas da v1.0.0 local): a
+     * resposta já veio pronta do motor — identidade formalizada
+     * ou resumo do hipocampo —, não é fato da base nem geração. */
+    if (out->cog.identidade || out->cog.bio) {
+        out->from_fact = 1;
+        out->from_identity = out->cog.identidade;
+        out->bio = out->cog.bio;
+        snprintf(out->answer, sizeof(out->answer), "%s",
+                 out->cog.answer);
+        out->n_steps = 0;
+        goto fim;
+    }
+
     /* Conta calculada pela regra: a resposta é o cálculo, não um
      * fato da base nem geração (MODELO.md §19.3). */
     if (out->cog.conta) {
