@@ -1,5 +1,77 @@
 # MELHORIAS-ABR.md — Histórico do ABR
 
+## Lobo temporal T1+T2: dataset v4, honestidade, gate e conceitos — 2026-12-14 (local, não publicado; versão continua 0.9.3)
+
+Autorização do Sergio: "Faça oq tiver no alcance do projeto".
+Achados da Qwen no teste ao vivo incorporados (tag-leak,
+conceitos como alavanca, atratores de fuga; sondas dela adaptadas
+com correções: "e aí?" saudando de volta é acerto, "sim?" fora,
+Brasília no lote/base antes da sonda de capital). Sem dado de
+modelo externo (decisão Luna-professor não dada).
+
+- **Dataset v4** (`data/dataset-v4-treino.txt`, montagem
+  `tools/montar_dataset_v4.py`, composição/licenças em
+  `data/dataset-v4-README.md`): 12.118 blocos = v3 8.912 +
+  significado 2.176 (68 temas, 8 perguntas × 4 respostas da
+  mesma verdade) + honestidade 796 + identidade 144 + conversa
+  90; duplicados exatos removidos 0; montador falha se pergunta
+  gerada igualar sonda (dedup).
+- **Sondas**: 19 → 53 (fato_treino 16, fato_fora 12, identidade
+  8, conta 6, conversa 11), 0 vazadas. Linha de base v3
+  congelado, código antigo, base antiga: fato_treino acerto 3 /
+  invenção 9 / não-sei 3 (15 válidas então), fato_fora honesto
+  0/12, identidade 4/8, conta 5/6, conversa 7/9.
+- **Gate de ancoragem** (`mental/simulation.c`): pergunta
+  factual + resposta gerada sem palavra de conteúdo da pergunta
+  e sem "não sei" = invenção fluente rejeitada → "Não entendi,
+  Senhor. Pode reformular?". Isolado no v3 congelado: invenção
+  de fato 9 → 0, fato_fora honesto 0 → 10/12, conversa/conta
+  sem regressão.
+- **Tag-leak**: filtro pós-geração (pensamento e resposta nunca
+  exibem tag crua) + geração para ao completar `<|fim|>`
+  (antes ia até 200 passos inventando próxima pergunta).
+  Métricas oficiais no harness: tag-leak 0 e atratores de fuga
+  fora de conversa 0 padrões em todas as medições finais.
+- **Conceitos 7 → 33** (`data/conceitos.txt`, alinhados ao lote
+  de significado, incl. Brasil/Brasília). Fallback de busca
+  apertado (palavra inteira ≥5 bytes + lista de genéricas):
+  sem isso a base maior casava "capital da Mongólia" com Brasil.
+  `conversar` sem argumento agora carrega `data/conceitos.txt`
+  (antes o caminho de fato ficava desligado sem `conceitos.txt`
+  na raiz). Efeito isolado (v3+gate, 53 sondas): fato_treino
+  acerto 3 → 15/16; fato_fora honesto 12/12 → 10/12 (rio da
+  Ásia central e cachorro do imperador casam o conceito genérico).
+- **Treino**: ajuste fino 4/3/96 do v3 no v4, 10 épocas, prova
+  segurada 0,9213 → 0,6965 (ép.10). Perda por seção na prova v4,
+  v3 → época 8: pergunta 0,8302 → 0,5581, pensamento 0,4114 →
+  0,0984, resposta 0,9716 → 0,4879, corpus 1,3408 → 1,4258,
+  visão 0,2762 → 0,2932 (corpus/visão diluídos de leve).
+  Estrutura completa na geração 116/120 (v3) → 113/120 (ép.8).
+- **Matriz final** (53 sondas; v3+gate+base nova → época 8):
+  fato_treino 15/16 acerto, 1 invenção (capital paraphraseada
+  casa ABR, não Brasília) nos dois; fato_fora honesto 10/12 nos
+  dois; identidade 2/8 nos dois; conta 5/6 nos dois; conversa
+  9/11 → 10/11. Com base antiga, época 8: fato 3/16, fato_fora
+  honesto 11/12 — ou seja, quem acerta fato é a base de
+  conceitos; o neurônio sozinho ainda vira "não sei" honesto em
+  vez de definição certa. Critério de conversa é fraco (contém
+  "senhor"): há sopa contando como acerto.
+- **Modelo**: época 8 vira `conversa.bin` local +
+  `conversa-v4.bin` pra download (1.580.236 B, SHA-256
+  c2675c36…); v3 intacto. Escolha entre épocas pelas mesmas
+  sondas (risco leve de sobreajuste à sonda, registrado).
+  Sondas reais: "oi" saúda com pensamento separado; buraco
+  negro e capital do Brasil respondem pelo conceito; capital
+  da Mongólia recusa honesto; 7+5 = 12; visão nomeia no
+  vocabulário certo mas erra a cor (vermelho/azul não nomeados).
+- **Limites**: identidade reformulada continua 2/8 ("quem te
+  criou?" ainda gera sopa no conversar); geração factual crua
+  continua inventando (o gate/base seguram a exibição); conversa
+  oscila por época (5–10/11). Build limpo 0/0, suíte 3794 ok,
+  demos vm/integração/tags ok. Próximo do plano: lobo frontal
+  (preferências aprendidas → opinião gerada) ou reforço de
+  identidade; publicar continua precisando do "Pública".
+
 ## Tags em tudo (dataset v3) + harness forma vs significado — 2026-12-14 (local, não publicado; versão continua 0.9.3)
 
 Decisão do Sergio: "Treinar com tags sem tags ele fica bagunçado" /

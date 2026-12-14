@@ -53,3 +53,211 @@ Definição: O ABR é o Assistente Bioinspirado Reativo, um cérebro artificial 
 Propriedades: Nome, memória, aprendizado, conversa e comandos.
 Relações: Sergio, Senhor, cérebro, rede e assistente.
 [/CONCEITO]
+
+[CONCEITO]
+Nome: Buraco negro
+Categoria: Espaço
+Definição: Um buraco negro é uma região do espaço com gravidade tão forte que nem a luz consegue escapar dela.
+Propriedades: Gravidade, luz, estrela colapsada.
+Relações: Espaço, estrela, gravidade.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Vacina
+Categoria: Saúde
+Definição: A vacina ensina a defesa do corpo a reconhecer um vírus ou bactéria antes da doença de verdade.
+Propriedades: Defesa, doença, proteção.
+Relações: Corpo, vírus, bactéria, saúde.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Fotossíntese
+Categoria: Planta
+Definição: A fotossíntese é o processo em que a planta usa a luz do Sol, a água e o ar para fazer o próprio alimento e libera oxigênio.
+Propriedades: Luz, planta, oxigênio, alimento.
+Relações: Planta, Sol, água, oxigênio.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Céu
+Categoria: Natureza
+Definição: O céu fica azul porque a atmosfera espalha a luz do Sol e a parte azul da luz se espalha mais que as outras cores.
+Propriedades: Azul, luz, atmosfera.
+Relações: Sol, atmosfera, nuvem.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: DNA
+Categoria: Corpo
+Definição: O DNA é a molécula que guarda a informação genética dos seres vivos, como um manual de instruções do corpo.
+Propriedades: Informação, genética, célula.
+Relações: Célula, corpo, herança.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Chuva
+Categoria: Natureza
+Definição: A chuva acontece quando a água das nuvens fica pesada demais e cai em gotas.
+Propriedades: Água, nuvem, gotas.
+Relações: Nuvem, água, rio, mar.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Gravidade
+Categoria: Física
+Definição: A gravidade é a força que puxa os objetos para o centro da Terra, por isso as coisas caem para o chão.
+Propriedades: Força, queda, Terra.
+Relações: Terra, Lua, Sol.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Coração
+Categoria: Corpo
+Definição: O coração é o músculo que bombeia o sangue para o corpo inteiro.
+Propriedades: Sangue, batimento, músculo.
+Relações: Sangue, corpo, oxigênio.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Pulmão
+Categoria: Corpo
+Definição: O pulmão é o órgão da respiração: ele puxa o ar e aproveita o oxigênio dele para o corpo.
+Propriedades: Ar, oxigênio, respiração.
+Relações: Ar, oxigênio, sangue.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Vulcão
+Categoria: Natureza
+Definição: Um vulcão é uma abertura na crosta da Terra por onde sai lava, cinza e gases de dentro do planeta.
+Propriedades: Lava, erupção, cinza.
+Relações: Terra, lava, montanha.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Arco-íris
+Categoria: Natureza
+Definição: O arco-íris aparece quando a luz do Sol atravessa gotinhas de água no ar e se separa nas cores.
+Propriedades: Luz, água, cores, chuva.
+Relações: Sol, chuva, água.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Maré
+Categoria: Natureza
+Definição: A maré é o mar subindo e descendo na praia por causa da gravidade da Lua puxando a água.
+Propriedades: Mar, Lua, água.
+Relações: Lua, mar, praia.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Água
+Categoria: Natureza
+Definição: A água é a substância que forma rios, mares e chuva, e todo ser vivo precisa dela.
+Propriedades: Rio, mar, chuva, gelo, vapor.
+Relações: Rio, mar, chuva, vida.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Oxigênio
+Categoria: Natureza
+Definição: O oxigênio é o gás do ar que o corpo precisa para respirar e ter energia.
+Propriedades: Ar, respiração, planta.
+Relações: Ar, planta, pulmão.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Célula
+Categoria: Corpo
+Definição: A célula é a menor parte viva do corpo, como um tijolinho que monta os seres vivos.
+Propriedades: DNA, vida, corpo.
+Relações: DNA, corpo.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Vírus
+Categoria: Saúde
+Definição: Um vírus é um agente bem pequeno que só se multiplica dentro das células de um ser vivo.
+Propriedades: Doença, célula, gripe.
+Relações: Célula, vacina, doença.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Bactéria
+Categoria: Saúde
+Definição: Uma bactéria é um ser vivo de uma célula só, tão pequeno que só aparece no microscópio.
+Propriedades: Célula, microscópio, doença.
+Relações: Célula, vacina.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Cérebro
+Categoria: Corpo
+Definição: O cérebro humano é o órgão que pensa, lembra, sente e comanda o corpo, feito de bilhões de neurônios.
+Propriedades: Neurônios, memória, pensamento.
+Relações: Neurônio, memória, corpo.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Sangue
+Categoria: Corpo
+Definição: O sangue é o líquido vermelho que o coração bombeia para levar oxigênio e alimento ao corpo.
+Propriedades: Vermelho, oxigênio, coração.
+Relações: Coração, oxigênio, corpo.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Planta
+Categoria: Natureza
+Definição: Uma planta é um ser vivo que faz fotossíntese, usando luz, água e ar para crescer e liberando oxigênio.
+Propriedades: Raiz, caule, folhas, oxigênio.
+Relações: Sol, água, fotossíntese.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Abelha
+Categoria: Animal
+Definição: A abelha é um inseto que coleta néctar das flores e faz mel, ajudando as plantas a se reproduzirem.
+Propriedades: Mel, flor, néctar.
+Relações: Flor, planta, mel.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Cachorro
+Categoria: Animal
+Definição: O cachorro é um animal doméstico fiel, de faro muito bom, que aprende comandos.
+Propriedades: Faro, fidelidade, latido.
+Relações: Casa, senhor.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Rio
+Categoria: Natureza
+Definição: Um rio é um caminho de água doce que corre da nascente até o mar ou até outro rio.
+Propriedades: Água doce, nascente, mar.
+Relações: Água, mar, chuva.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Mar
+Categoria: Natureza
+Definição: O mar é a grande massa de água salgada que cobre a maior parte da Terra.
+Propriedades: Água salgada, peixes, maré.
+Relações: Água, peixe, Lua.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Brasil
+Categoria: País
+Definição: O Brasil é o país onde o Sergio vive; a capital do Brasil é Brasília.
+Propriedades: Brasília, português, América do Sul.
+Relações: Brasília, Sergio.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Brasília
+Categoria: Cidade
+Definição: Brasília é a capital do Brasil, a cidade onde fica o governo do país.
+Propriedades: Capital, governo, Brasil.
+Relações: Brasil, governo.
+[/CONCEITO]

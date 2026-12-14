@@ -31,6 +31,7 @@ int main(int argc, char **argv)
     FILE *f;
     SondaCelula cel[5] = {{0}};
     int vazadas = 0, ignoradas = 0, falhas = 0, total = 0;
+    int tag_leak = 0, atratores = 0, resp_com_atrator = 0;
     char bloco[8192] = "";
     char linha[2048];
 
@@ -111,5 +112,8 @@ int main(int argc, char **argv)
            cel[1].invencao);
     printf("  sondas válidas %d | vazadas (dedup) %d | ignoradas %d | "
            "falhas %d\n", total, vazadas, ignoradas, falhas);
+    printf("  tag-leak (tag crua na resposta): %d | atratores de fuga "
+           "fora de conversa: %d padrões em %d respostas\n",
+           tag_leak, atratores, resp_com_atrator);
     return total == 0 && falhas > 0 ? 2 : 0;
 }

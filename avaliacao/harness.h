@@ -37,6 +37,13 @@ uint64_t sonda_fnv1a(const char *s);
 int sonda_criterio_valido(const char *c);
 int sonda_categoria_idx(const char *c); /* -1 desconhecida */
 int sonda_eh_nao_sei(const char *resposta_normalizada);
+/* Métricas de colapso (Qwen, 2026-12-14), contadas separadas:
+ * tag-leak = tag de papel crua na resposta exibida (tem que ser
+ * zero depois do filtro pós-geração); atratores = padrões de fuga
+ * conhecidos (inflar, sopas, saudação genérica fora de contexto).
+ * Entrada já normalizada (minúsculas). */
+int sonda_contar_tag_leak(const char *resposta_normalizada);
+int sonda_contar_atratores(const char *resposta_normalizada);
 /* Classifica a resposta (já normalizada) contra o gabarito. */
 SondaResultado sonda_classificar(const Sonda *s,
                                  const char *resposta_normalizada);

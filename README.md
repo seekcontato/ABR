@@ -311,6 +311,26 @@ runtime e a integração geral — isso vem nas próximas versões
   `tools/montar_dataset_v3.py`. Treino 4/3/96: prova segurada
   **0,8889** (tokens diferentes do v2 — tags são previsíveis;
   comparação decisiva é sonda/harness, não o número cru).
+- **Dataset v4 significado e honestidade** (`data/dataset-v4-treino.txt`,
+  2026-12-14, lobo temporal T1+T2 do plano por lobos; local, não
+  publicado): 12.118 blocos = v3 inteiro + significado 2.176
+  (68 temas de fato simples e verificável, 8 formulações de
+  pergunta × 4 de resposta da mesma verdade, incl. Brasília) +
+  honestidade 796 ("não sei/não conheço X, Senhor" para tema
+  fora do conhecimento, com capitais conhecidas como contraste)
+  + identidade 144 + conversa 90. Sem dado de modelo externo.
+  Composição em `data/dataset-v4-README.md`; montagem por
+  `tools/montar_dataset_v4.py` (falha se pergunta gerada igualar
+  sonda). Junto: gate de ancoragem factual (pergunta factual cuja
+  resposta gerada não ancora em palavra da pergunta vira "não
+  sei"), filtro de tag crua no pensamento/resposta + geração
+  para no `<|fim|>`, base de conceitos 7 → 33 e `conversar` sem
+  argumento passa a carregar `data/conceitos.txt`. Sondas
+  ampliadas para 53 (`data/sondas.txt`); harness mede também
+  tag-leak e atratores de fuga (ambos 0). Matriz antes/depois e
+  limites em `MELHORIAS-ABR.md`. Modelo local `conversa.bin` =
+  época 8 do ajuste fino no v4 (prova 0,7082; época 10 teve
+  prova menor, 0,6965, mas conversa pior nas sondas).
 - **Treino sem marcadores** (`data/dataset-v1-treino.txt`):
   convertido por `tools/converter_dataset.py` para linhas
   alternadas pergunta/resposta, sem marcadores. Com K=4,

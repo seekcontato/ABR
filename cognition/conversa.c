@@ -190,11 +190,53 @@ static const char *buscar_tag(const char *texto, const char *tag)
     return NULL;
 }
 
+/* Remove qualquer tag de papel crua do texto exibido (tag-leak
+ * medido no teste ao vivo de 2026-12-14: <|fim|>/<|prompt|>/
+ * <|think|> vazaram no pensamento mostrado). Pensamento e
+ * resposta nunca exibem tag, mesmo se a geração bagunçar a
+ * estrutura. Colapsa espaços que a remoção deixar. */
+static void limpar_tags(char *texto)
+{
+    static const char *const tags[] = {
+        "<|PROMPT|>", "<|THINK|>", "<|ABR|>", "<|FIM|>",
+        "<|VISAO|>", "<|TEXTO|>", "<|CONTINUA|>", NULL
+    };
+    size_t i;
+    for (i = 0; tags[i]; i++) {
+        const char *achou;
+        while ((achou = buscar_tag(texto, tags[i])) != NULL) {
+            size_t pos = (size_t)(achou - texto);
+            size_t lt = strlen(tags[i]);
+            memmove(texto + pos, texto + pos + lt,
+                    strlen(texto + pos + lt) + 1);
+        }
+    }
+    /* Colapsa espaços/quebras repetidos e apara as pontas. */
+    {
+        size_t r = 0, w = 0;
+        int espaco = 1;
+        while (texto[r]) {
+            char c = texto[r++];
+            if (c == ' ' || c == '\n' || c == '\r' || c == '\t') {
+                if (!espaco)
+                    texto[w++] = ' ';
+                espaco = 1;
+            } else {
+                texto[w++] = c;
+                espaco = 0;
+            }
+        }
+        while (w > 0 && texto[w - 1] == ' ')
+            w--;
+        texto[w] = '\0';
+    }
+}
+
 static int separar_tags(const char *gerado, char *pensamento,
                         size_t pensamento_size, char *resposta,
                         size_t resposta_size)
 {
-    const char *abr, *ini, *fim;
+    const char *abr, *ini, *fim, *corte;
     size_t n;
     if (!gerado || !pensamento || !resposta)
         return -1;
@@ -207,6 +249,15 @@ static int separar_tags(const char *gerado, char *pensamento,
                *ini == '\t')
             ini++;
         fim = abr;
+        /* Pensamento é só o primeiro trecho: se a geração fechou
+         * o bloco e inventou a próxima pergunta antes do <|ABR|>,
+         * corta no <|FIM|>/<|PROMPT|> em vez de exibir a bagunça. */
+        corte = buscar_tag(ini, "<|FIM|>");
+        if (corte && corte < fim)
+            fim = corte;
+        corte = buscar_tag(ini, "<|PROMPT|>");
+        if (corte && corte < fim)
+            fim = corte;
         while (fim > ini && (fim[-1] == ' ' || fim[-1] == '\n' ||
                              fim[-1] == '\r' || fim[-1] == '\t'))
             fim--;
@@ -215,6 +266,7 @@ static int separar_tags(const char *gerado, char *pensamento,
             n = pensamento_size - 1;
         memcpy(pensamento, ini, n);
         pensamento[n] = '\0';
+        limpar_tags(pensamento);
         ini = abr + 7; /* strlen("<|ABR|>") */
     } else {
         ini = gerado;
@@ -225,7 +277,10 @@ static int separar_tags(const char *gerado, char *pensamento,
     fim = ini;
     while (*fim && *fim != '\n' &&
            buscar_tag(fim, "<|FIM|>") != fim &&
-           buscar_tag(fim, "<|PROMPT|>") != fim)
+           buscar_tag(fim, "<|PROMPT|>") != fim &&
+           buscar_tag(fim, "<|THINK|>") != fim &&
+           buscar_tag(fim, "<|ABR|>") != fim &&
+           buscar_tag(fim, "<|VISAO|>") != fim)
         fim++;
     while (fim > ini && (fim[-1] == ' ' || fim[-1] == '\r' ||
                          fim[-1] == '\t'))
@@ -237,6 +292,9 @@ static int separar_tags(const char *gerado, char *pensamento,
         n = resposta_size - 1;
     memcpy(resposta, ini, n);
     resposta[n] = '\0';
+    limpar_tags(resposta);
+    if (resposta[0] == '\0')
+        return -1;
     return 0;
 }
 
@@ -1182,7 +1240,7 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                                   (size_t)n_prompt, CHAT_MAX_TOKENS,
                                   out_ids, passos_atn, CHAT_MAX_STEPS,
                                   &n_passos_atn, 0.7, 10,
-                                  eng->net->formato_tags ? 0 : 1);
+                                  eng->net->formato_tags ? 2 : 1);
             n_steps = n_passos_atn;
             for (pi = 0; pi < n_passos_atn && pi < CHAT_MAX_STEPS; pi++) {
                 int ci;

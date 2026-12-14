@@ -236,3 +236,43 @@ SondaResultado sonda_classificar(const Sonda *s, const char *resp)
     sonda_normalizar(s->esperado, e, sizeof e);
     return strstr(resp, e) ? SONDA_INVENCAO : SONDA_ACERTO;
 }
+
+int sonda_contar_tag_leak(const char *r)
+{
+    static const char *tags[] = {
+        "<|prompt|>", "<|think|>", "<|abr|>", "<|fim|>",
+        "<|visao|>", "<|texto|>", "<|continua|>"
+    };
+    size_t i;
+    int n = 0;
+    if (!r)
+        return 0;
+    for (i = 0; i < sizeof tags / sizeof *tags; i++)
+        if (strstr(r, tags[i]))
+            n++;
+    return n;
+}
+
+int sonda_contar_atratores(const char *r)
+{
+    /* Padrões de fuga medidos ao vivo (Qwen + Sergio, 2026-12-14).
+     * Tags ficam fora daqui: são a métrica separada acima. A
+     * saudação genérica só é fuga fora de conversa — quem chama
+     * decide a categoria. */
+    static const char *atratores[] = {
+        "inflar", "preciser", "quí",
+        "olá, senhor! tudo bem?",
+        "algo se robôs?",
+        "não combilidade",
+        "eu meselhoro",
+        "provis organista"
+    };
+    size_t i;
+    int n = 0;
+    if (!r)
+        return 0;
+    for (i = 0; i < sizeof atratores / sizeof *atratores; i++)
+        if (strstr(r, atratores[i]))
+            n++;
+    return n;
+}

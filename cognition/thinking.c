@@ -334,6 +334,17 @@ static const char *COG_SUBSTRING_SKIP[] = {
     "você", "voce", "eu", "ele", "ela", "não", "nao", "sim",
     "seu", "sua", "seus", "suas", "meu", "minha", "meus", "minhas",
     "teu", "tua", "nosso", "nossa", "dele", "dela", "deles", "delas",
+    /* Genéricas de pergunta factual: aparecem em definição de
+     * qualquer conceito e geravam falso positivo com a base
+     * expandida (2026-12-14: "capital da Mongólia" -> Brasil,
+     * "quadro mais famoso" -> Céu pelo "mais"). */
+    "mais", "nome", "capital", "cidade", "quadro", "famoso",
+    "famosa", "fundada", "ganhou", "venceu", "habitantes",
+    "população", "populacao", "atual", "hoje", "ano", "anos",
+    "tudo", "bem", "logo", "agora", "muito", "muita", "pouco",
+    "grande", "pequeno", "pequena", "primeiro", "segundo",
+    "terceiro", "quarto", "quinto", "longo", "longa", "alta",
+    "alto", "outra", "outro", "mesmo", "mesma", "coisa",
     NULL
 };
 
@@ -647,6 +658,38 @@ static int extrair_entidade_conhece(const char *dobrada,
     return entidade[0] != '\0';
 }
 
+/* 1 se `palavra` (já dobrada) aparece como palavra inteira em
+ * `texto` (dobra o texto antes de comparar). */
+static int palavra_inteira_em(const char *texto, const char *palavra)
+{
+    char *dobrado;
+    const char *p;
+    size_t lp;
+    int achou = 0;
+    if (!texto || !palavra || !*palavra)
+        return 0;
+    dobrado = lower_dup(texto);
+    if (!dobrado)
+        return 0;
+    lp = strlen(palavra);
+    p = dobrado;
+    while ((p = strstr(p, palavra)) != NULL) {
+        unsigned char antes = p == dobrado ? ' ' : (unsigned char)p[-1];
+        unsigned char depois = (unsigned char)p[lp];
+        int antes_palavra = (antes >= 'a' && antes <= 'z') ||
+                            antes >= 0x80;
+        int depois_palavra = (depois >= 'a' && depois <= 'z') ||
+                             depois >= 0x80;
+        if (!antes_palavra && !depois_palavra) {
+            achou = 1;
+            break;
+        }
+        p++;
+    }
+    free(dobrado);
+    return achou;
+}
+
 /* Identifica o conceito perguntado, nesta ordem: o alvo inteiro,
  * pares de palavras do alvo, palavras soltas e busca por palavra.
  * Retorna o conceito ou NULL. */
@@ -674,25 +717,46 @@ static const Concept *identify_concept(KnowledgeBase *kb,
         if (kb_find(kb, words[i]))
             return kb_find(kb, words[i]);
     }
-    /* Busca por palavra (substring na definição/propriedades):
-     * só palavras com 3 ou mais bytes — palavra curta demais casa
-     * dentro de qualquer outra ("oi" casa com "noite", e "oi, tudo
-     * bem?" virava a Lua). Enchimento ("que", "por", "você") não
-     * identifica conceito: ele aparece em quase toda definição. */
+    /* Busca por palavra na definição/propriedades: só palavra
+     * inteira com 5 ou mais bytes, fora do enchimento/genéricas.
+     * Substring solta com base grande vira falso positivo em
+     * massa (medido 2026-12-14: fato_fora honesto 10 -> 5 e
+     * conversa 9 -> 7 só de expandir conceitos.txt). Nome de
+     * conceito já casou acima (alvo inteiro/pares/soltas). */
     for (i = 0; i < n_words; i++) {
         char *dobrada;
         int pula;
-        if (strlen(words[i]) < 3)
+        size_t achados, j;
+        if (strlen(words[i]) < 5)
             continue;
         dobrada = lower_dup(words[i]);
         if (!dobrada)
             continue;
         pula = eh_skip_substring(dobrada);
-        free(dobrada);
-        if (pula)
+        if (pula) {
+            free(dobrada);
             continue;
-        if (kb_search(kb, words[i], found, 8) > 0)
-            return found[0];
+        }
+        achados = kb_search(kb, words[i], found, 8);
+        for (j = 0; j < achados; j++) {
+            const Concept *c = found[j];
+            if (palavra_inteira_em(c->name, dobrada) ||
+                (c->definition &&
+                 palavra_inteira_em(c->definition, dobrada))) {
+                free(dobrada);
+                return c;
+            }
+            {
+                size_t k;
+                for (k = 0; k < c->n_properties; k++) {
+                    if (palavra_inteira_em(c->properties[k], dobrada)) {
+                        free(dobrada);
+                        return c;
+                    }
+                }
+            }
+        }
+        free(dobrada);
     }
     return NULL;
 }
