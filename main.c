@@ -1516,7 +1516,7 @@ static int cmd_gerar(const char *prompt, int n_tokens,
             n_gerados = atn_gerar(net.attn, prompt_ids,
                                   (size_t)n_prompt, n_tokens, out_ids,
                                   pa, GEN_MAX_STEPS, &n_steps,
-                                  0.8, 10, 0);
+                                  0.8, 10, net.formato_tags ? 2 : 0);
             for (pi = 0; pi < n_steps; pi++) {
                 int ci;
                 const char *w = vocab_word(&v, pa[pi].token);
@@ -2099,6 +2099,15 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
         if (f) {
             fclose(f);
             kb_path = "conceitos.txt";
+        } else {
+            /* Sem base do usuário, usa a base do projeto: sem ela o
+             * caminho de conceitos (fato conhecido) ficava desligado
+             * no conversar, diferente do servir/harness. */
+            f = fopen("data/conceitos.txt", "rb");
+            if (f) {
+                fclose(f);
+                kb_path = "data/conceitos.txt";
+            }
         }
     }
     kb_init(&kb);
@@ -4580,7 +4589,7 @@ static int cmd_visao_nomear(const char *imagem, const char *modelo)
     if (n_prompt <= 0)
         goto fim;
     n_gerados = atn_gerar(net.attn, prompt_ids, (size_t)n_prompt,
-                          200, out_ids, NULL, 0, NULL, 0.7, 10, 0);
+                          200, out_ids, NULL, 0, NULL, 0.7, 10, 2);
     if (n_gerados <= 0 ||
         tokenizer_decode_char(&v, out_ids, (size_t)n_gerados,
                               gerado, sizeof(gerado)) != 0)

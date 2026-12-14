@@ -5015,6 +5015,18 @@ static void teste_mental(void)
         CHECA(sim.state == MENT_CONFUSO);
         CHECA(strstr(sim.answer, "Não sei") != NULL);
 
+        /* Gate de ancoragem factual (T2): pergunta de fato fora do
+         * conhecimento não vira invenção fluente — a geração sem
+         * palavra da pergunta é rejeitada e a resposta é honesta.
+         * Pergunta sobre o próprio ABR é conversa, não fato. */
+        CHECA(ment_reply(&eng2, "qual é a capital da mongólia?",
+                         &r, &sim) == 0);
+        CHECA(strstr(sim.answer, "Não") != NULL);
+        CHECA(sim.rejeitou_tudo == 1 || r.nao_sei == 1);
+        CHECA(ment_reply(&eng2, "como você está?", &r, &sim) == 0);
+        CHECA(sim.answer[0] != '\0');
+        CHECA(strstr(sim.answer, "sem ancoragem") == NULL);
+
         /* v0.9.1 — ment_reply com conta: a simulação aceita direto,
          * sem hipótese para testar, em estado calmo. */
         CHECA(ment_reply(&eng2, "2+2", &r, &sim) == 0);
@@ -8561,6 +8573,14 @@ static void teste_harness_sondas(void)
     sonda_corpus_liberar(corpus);
     remove("harness-corpus-teste.txt");
     CHECA(sonda_corpus_carregar("nao-existe-harness.txt") == NULL);
+
+    /* Colapso (Qwen): tag-leak contado separado dos atratores. */
+    CHECA(sonda_contar_tag_leak("oi, senhor!") == 0);
+    CHECA(sonda_contar_tag_leak("oi <|fim|> <|prompt|> x") == 2);
+    CHECA(sonda_contar_atratores("oi, senhor!") == 0);
+    CHECA(sonda_contar_atratores("tudo bem, inflar que eu conversa") == 1);
+    CHECA(sonda_contar_atratores("olá, senhor! tudo bem?") == 1);
+    CHECA(sonda_contar_atratores("resposta <|fim|> limpa") == 0);
 }
 
 int main(void)

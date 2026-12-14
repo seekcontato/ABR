@@ -1448,8 +1448,19 @@ int atn_gerar(AtencaoNet *net, const int *prompt_ids, size_t n_prompt,
         if (escolhido == 1) /* <fim> */
             break;
         out_ids[gerados++] = escolhido;
-        if (parar_nova_linha && escolhido == id_nova_linha)
+        if (parar_nova_linha == 1 && escolhido == id_nova_linha)
             break;
+        if (parar_nova_linha == 2 && gerados >= 7) {
+            /* "<|fim|>" no alfabeto fixo de 129 (tokenizer.c):
+             * '<'=78, '|'=82, 'f'=30, 'i'=33, 'm'=37, '>'=79. */
+            static const int tag_fim[7] = {78, 82, 30, 33, 37, 82, 79};
+            int igual = 1, k2;
+            for (k2 = 0; k2 < 7; k2++)
+                if (out_ids[gerados - 7 + k2] != tag_fim[k2])
+                    igual = 0;
+            if (igual)
+                break;
+        }
         if (t + 1 >= max_tokens)
             break;
         if (c.pos >= net->contexto) {

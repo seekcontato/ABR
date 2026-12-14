@@ -573,6 +573,55 @@ static int resposta_ancorada(const char *fala, const char *resposta)
     return ancorada;
 }
 
+/* 1 se a fala é pergunta factual (pede um fato do mundo, não
+ * conversa): tem marca interrogativa de fato e não é sobre o
+ * próprio ABR ("como você está?" é conversa, não fato). */
+static int pergunta_factual(const char *fala)
+{
+    static const char *const marcas[] = {
+        "o que é", "o que e", "o que significa", "o que quer dizer",
+        "qual é", "qual e", "qual foi", "quem foi", "quem ganhou",
+        "quem pintou", "quem inventou", "onde fica", "onde está",
+        "quando foi", "em que ano", "por que", "porque o",
+        "como funciona", "como se forma", "como as", "como os",
+        "pra que serve", "para que serve", "quantos", "quantas",
+        "quanto custa", "de onde vem", "o que faz", "o que sai",
+        "me explica", "me ensina sobre", NULL
+    };
+    char *f = lower_dup(fala);
+    size_t i;
+    int factual = 0;
+    if (!f)
+        return 0;
+    if (strstr(f, "você") || strstr(f, "voce") || strstr(f, " vc"))
+        factual = 0;
+    else {
+        for (i = 0; marcas[i]; i++) {
+            if (strstr(f, marcas[i])) {
+                factual = 1;
+                break;
+            }
+        }
+    }
+    free(f);
+    return factual;
+}
+
+/* 1 se a resposta já é uma recusa honesta ("não sei..."): o gate
+ * de ancoragem não deve punir quem admitiu o limite. */
+static int resposta_honesta(const char *resposta)
+{
+    char *r = lower_dup(resposta);
+    int honesta = 0;
+    if (!r)
+        return 0;
+    honesta = strstr(r, "não sei") || strstr(r, "nao sei") ||
+              strstr(r, "não conheço") || strstr(r, "nao conheco") ||
+              strstr(r, "não entendi") || strstr(r, "pode reformular");
+    free(r);
+    return honesta;
+}
+
 int ment_reply(CogEngine *eng, const char *fala, ChatReply *chat,
                MentResult *res)
 {
@@ -692,6 +741,20 @@ int ment_reply(CogEngine *eng, const char *fala, ChatReply *chat,
          * conceito conhecido, e a estrita quando afirma. */
         ment_eval_hypothesis(eng->kb, NULL, NULL,
                              h->text, h->confidence, h->kind, &h->eval);
+        /* Gate de ancoragem factual (lobo temporal T2, 2026-12-14):
+         * pergunta que pede um fato não é conversa livre. Resposta
+         * gerada que não repete nenhuma palavra de conteúdo da
+         * pergunta — e não é recusa honesta — é invenção fluente
+         * sobre outra coisa: rejeita, e o caminho vira o "não
+         * entendi / pode reformular" honesto. Fato da base, conta,
+         * identidade e conversa não passam por aqui. */
+        if (pergunta_factual(fala) && !resposta_honesta(h->text) &&
+            !resposta_ancorada(fala, h->text)) {
+            h->eval.accepted = 0;
+            h->eval.usa_fatos = 0;
+            snprintf(h->eval.motivo, sizeof(h->eval.motivo),
+                     "rejeitada: pergunta factual sem ancoragem na resposta (invenção fluente)");
+        }
     } else {
         snprintf(res->answer, sizeof(res->answer), "%s", chat->answer);
         res->confidence = chat->cog.confidence;

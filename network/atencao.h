@@ -145,7 +145,11 @@ double atn_treinar_fluxo_faixa(AtencaoNet *net, const int *ids,
  * prompt): temp <= 0 é guloso. Penalidade de repetição: token que
  * já saiu nos últimos 32 gerados tem o logit dividido por 1,15
  * (positivo) ou multiplicado (negativo) — quebra loop sem proibir
- * repetir letra comum. `passos` pode ser NULL. Retorna quantos
+ * repetir letra comum. `passos` pode ser NULL. `parar_nova_linha`:
+ * 0 = gera até max_tokens/<fim>; 1 = para na quebra de linha;
+ * 2 = para ao completar a tag <|fim|> do formato com tags (a tag
+ * entra na saída; quem chama corta no parse) — sem isso o modelo
+ * inventa a próxima pergunta até o teto de passos. Retorna quantos
  * tokens gerou ou -1 em erro. */
 int atn_gerar(AtencaoNet *net, const int *prompt_ids, size_t n_prompt,
               int max_tokens, int *out_ids,

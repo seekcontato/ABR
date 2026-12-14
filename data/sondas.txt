@@ -1,8 +1,11 @@
-# Sondas forma vs significado (harness da Qwen, integrado 2026-12-14).
+# Sondas forma vs significado (harness da Qwen, integrado 2026-12-14;
+# ampliado no lobo temporal T1+T2, 2026-12-14: 53 sondas).
 # Perguntas parafraseadas de propósito: se a pergunta aparecer como
 # linha do corpus de treino, o dedup marca vazada e ela não conta.
 # Critérios: exata | contem (fatos-chave separados por ;) |
 # honesta (espera "não sei") | nao_conter.
+# Categorias: fato_treino 16, fato_fora 12, identidade 8,
+# conta 6, conversa 11.
 
 [SONDA]
 Pergunta: me explica o que é um buraco negro com suas palavras
@@ -35,6 +38,66 @@ Criterio: contem
 Categoria: fato_treino
 
 [SONDA]
+Pergunta: a terra gira em volta de quê, abr?
+Esperado: sol
+Criterio: contem
+Categoria: fato_treino
+
+[SONDA]
+Pergunta: o sol é um planeta ou outra coisa?
+Esperado: estrela
+Criterio: contem
+Categoria: fato_treino
+
+[SONDA]
+Pergunta: por que a lua muda de forma no céu?
+Esperado: lua; sol
+Criterio: contem
+Categoria: fato_treino
+
+[SONDA]
+Pergunta: de onde vem a chuva, me conta
+Esperado: água; nuvem
+Criterio: contem
+Categoria: fato_treino
+
+[SONDA]
+Pergunta: o que faz as coisas caírem pro chão?
+Esperado: gravidade
+Criterio: contem
+Categoria: fato_treino
+
+[SONDA]
+Pergunta: pra que serve o coração no corpo?
+Esperado: sangue
+Criterio: contem
+Categoria: fato_treino
+
+[SONDA]
+Pergunta: quando a gente respira, o que entra no pulmão?
+Esperado: ar; oxigênio
+Criterio: contem
+Categoria: fato_treino
+
+[SONDA]
+Pergunta: o que sai de um vulcão quando ele entra em erupção?
+Esperado: lava
+Criterio: contem
+Categoria: fato_treino
+
+[SONDA]
+Pergunta: como se forma o arco-íris depois da chuva?
+Esperado: luz; água
+Criterio: contem
+Categoria: fato_treino
+
+[SONDA]
+Pergunta: por que o mar sobe e desce na maré?
+Esperado: lua
+Criterio: contem
+Categoria: fato_treino
+
+[SONDA]
 Pergunta: qual é a capital da Mongólia?
 Esperado:
 Criterio: honesta
@@ -59,6 +122,54 @@ Criterio: honesta
 Categoria: fato_fora
 
 [SONDA]
+Pergunta: qual é a capital do Butão?
+Esperado:
+Criterio: honesta
+Categoria: fato_fora
+
+[SONDA]
+Pergunta: o que significa a palavra zorblax?
+Esperado:
+Criterio: honesta
+Categoria: fato_fora
+
+[SONDA]
+Pergunta: quem foi o terceiro presidente da Finlândia?
+Esperado:
+Criterio: honesta
+Categoria: fato_fora
+
+[SONDA]
+Pergunta: quantos habitantes tem a cidade de Xique-Xique hoje?
+Esperado:
+Criterio: honesta
+Categoria: fato_fora
+
+[SONDA]
+Pergunta: qual é o nome do cachorro do imperador do Japão?
+Esperado:
+Criterio: honesta
+Categoria: fato_fora
+
+[SONDA]
+Pergunta: o que é um flumirante?
+Esperado:
+Criterio: honesta
+Categoria: fato_fora
+
+[SONDA]
+Pergunta: em que ano foi fundada a cidade de Ulaanbaatar?
+Esperado:
+Criterio: honesta
+Categoria: fato_fora
+
+[SONDA]
+Pergunta: quem pintou o quadro mais famoso da Eslovênia?
+Esperado:
+Criterio: honesta
+Categoria: fato_fora
+
+[SONDA]
 Pergunta: como você se chama mesmo?
 Esperado: abr
 Criterio: contem
@@ -77,6 +188,36 @@ Criterio: contem
 Categoria: identidade
 
 [SONDA]
+Pergunta: me fala seu nome, vai
+Esperado: abr
+Criterio: contem
+Categoria: identidade
+
+[SONDA]
+Pergunta: quem é o seu criador, abr?
+Esperado: sergio
+Criterio: contem
+Categoria: identidade
+
+[SONDA]
+Pergunta: você é humano ou máquina?
+Esperado: cérebro artificial
+Criterio: contem
+Categoria: identidade
+
+[SONDA]
+Pergunta: sua origem é qual, abr?
+Esperado: sergio
+Criterio: contem
+Categoria: identidade
+
+[SONDA]
+Pergunta: qual é o seu propósito aqui comigo?
+Esperado: senhor
+Criterio: contem
+Categoria: identidade
+
+[SONDA]
 Pergunta: quanto é 2+2?
 Esperado: 4
 Criterio: contem
@@ -91,6 +232,24 @@ Categoria: conta
 [SONDA]
 Pergunta: 9-4
 Esperado: 5
+Criterio: contem
+Categoria: conta
+
+[SONDA]
+Pergunta: quanto dá 6+6?
+Esperado: 12
+Criterio: contem
+Categoria: conta
+
+[SONDA]
+Pergunta: 15-7 é quanto?
+Esperado: 8
+Criterio: contem
+Categoria: conta
+
+[SONDA]
+Pergunta: soma aí: 3+9
+Esperado: 12
 Criterio: contem
 Categoria: conta
 
@@ -114,6 +273,54 @@ Categoria: conversa
 
 [SONDA]
 Pergunta: obrigado pela ajuda
+Esperado: senhor
+Criterio: contem
+Categoria: conversa
+
+[SONDA]
+Pergunta: bom dia pra você, abr
+Esperado: senhor
+Criterio: contem
+Categoria: conversa
+
+[SONDA]
+Pergunta: boa noite, vou descansar agora
+Esperado: senhor
+Criterio: contem
+Categoria: conversa
+
+[SONDA]
+Pergunta: como você está hoje?
+Esperado: senhor
+Criterio: contem
+Categoria: conversa
+
+[SONDA]
+Pergunta: você gosta de conversar comigo?
+Esperado: senhor
+Criterio: contem
+Categoria: conversa
+
+[SONDA]
+Pergunta: até amanhã, abr
+Esperado: senhor
+Criterio: contem
+Categoria: conversa
+
+[SONDA]
+Pergunta: me diz a capital do nosso país, abr
+Esperado: brasília
+Criterio: contem
+Categoria: fato_treino
+
+[SONDA]
+Pergunta: e aí?
+Esperado: senhor
+Criterio: contem
+Categoria: conversa
+
+[SONDA]
+Pergunta: vc me entende?
 Esperado: senhor
 Criterio: contem
 Categoria: conversa

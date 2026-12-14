@@ -848,7 +848,8 @@ int ar_generate(const AutoregressiveNet *net, const Vocabulary *v,
         return -1;
     if (net->attn)
         return atn_gerar(net->attn, prompt_ids, n_prompt, max_tokens,
-                         out_ids, NULL, 0, NULL, 0.0, 1, 0);
+                         out_ids, NULL, 0, NULL, 0.0, 1,
+                         net->formato_tags ? 2 : 0);
     if (ar_ensure_vocab((AutoregressiveNet *)net, vocab_size(v)) != 0)
         return -1;
     ctx = (int *)malloc((size_t)net->context * sizeof(int));
