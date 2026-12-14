@@ -2930,7 +2930,13 @@ static void teste_conversa(void)
             "o que você está fazendo? estou conversando com o senhor. "
             "quem é você? sou o abr, senhor, um cérebro artificial. "
             "quem é você? sou o abr, senhor, um cérebro artificial. "
-            "quem é você? sou o abr, senhor, um cérebro artificial. ",
+            "quem é você? sou o abr, senhor, um cérebro artificial. "
+            "oi! olá, senhor! tudo bem por aqui. "
+            "oi! olá, senhor! tudo bem por aqui. "
+            "oi! olá, senhor! tudo bem por aqui. "
+            "oi! olá, senhor! tudo bem por aqui. "
+            "oi! olá, senhor! tudo bem por aqui. "
+            "oi! olá, senhor! tudo bem por aqui. ",
             500);
         CHECA(perda2 > 0.0);
         CHECA(cog_init(&eng2, &kb, &mem2, &net2, &v2) == 0);
@@ -2949,6 +2955,16 @@ static void teste_conversa(void)
         CHECA(chat_reply(&eng2, "eai como vai", &r2) == 0);
         CHECA(r2.nao_sei == 0);
         CHECA(strstr(r2.answer, "vou bem") != NULL);
+
+        /* "oi" sozinho ganha "!" no prompt (saudação), não ".":
+         * com "." o modelo caía no padrão de fim de frase e
+         * gerava pergunta ("o que é um anúncio?") — dataset v2,
+         * 2026-12-13. A resposta tem que ser saudação. */
+        CHECA(chat_reply(&eng2, "oi", &r2) == 0);
+        CHECA(r2.nao_sei == 0);
+        CHECA(strstr(r2.answer, "olá") != NULL ||
+              strstr(r2.answer, "senhor") != NULL);
+        CHECA(strstr(r2.answer, "o que é") == NULL);
 
         /* "o que você está fazendo?" não cai no "não sei" do
          * O_QUE: sem o verbo, não é pergunta de definição. */
@@ -7804,6 +7820,36 @@ static void teste_integracao(void)
         CHECA(r.from_identity == 1);
         CHECA(chat_reply(&eng, "seu nome", &r) == 0);
         CHECA(r.from_identity == 1);
+        /* Identidade com erro de digitação e sem acento (bug do
+         * telefone, 2026-12-13): "qual e o swu nome" caiu num
+         * fato velho envenenado "seu nome = abr" da base e o ABR
+         * respondeu só "abr". Com o fato envenenado na base, a
+         * identidade tem que ganhar mesmo com a grafia errada. */
+        CHECA(kb_parse(&kb,
+                       "[CONCEITO]\n"
+                       "Nome: seu nome\n"
+                       "Definição: abr\n"
+                       "[/CONCEITO]\n") == 1);
+        CHECA(chat_reply(&eng, "qual e o swu nome", &r) == 0);
+        CHECA(r.from_identity == 1);
+        CHECA(strstr(r.answer, "Eu sou o ABR") != NULL);
+        CHECA(chat_reply(&eng, "qual e qual e o swu nome", &r) == 0);
+        CHECA(r.from_identity == 1);
+        CHECA(chat_reply(&eng, "qual e seu nome", &r) == 0);
+        CHECA(r.from_identity == 1);
+        CHECA(chat_reply(&eng, "qual eh o seu nome?", &r) == 0);
+        CHECA(r.from_identity == 1);
+        /* "vc" expande para "você" na gíria antes de entender. */
+        CHECA(chat_reply(&eng, "como vc se chama", &r) == 0);
+        CHECA(r.from_identity == 1);
+        CHECA(chat_reply(&eng, "quem e voce", &r) == 0);
+        CHECA(r.from_identity == 1);
+        /* Negativos: o nome pedido é do gato, não do ABR — palavra
+         * fora do conjunto ("gato", "do") derruba o casamento. */
+        CHECA(chat_reply(&eng, "como se chama o seu gato", &r) == 0);
+        CHECA(r.from_identity == 0);
+        CHECA(chat_reply(&eng, "qual é o nome do gato", &r) == 0);
+        CHECA(r.from_identity == 0);
         /* Conhece entidade desconhecida: honesto, sem gerar. */
         CHECA(chat_reply(&eng, "vc conhece o deepseek", &r) == 0);
         CHECA(r.nao_sei == 1);
