@@ -384,7 +384,11 @@ int srv_build_chat_json(const ChatReply *chat, const MentResult *sim,
         if (buf_add(out, out_size, &o, "\"}") != 0)
             return -1;
     }
-    if (buf_add(out, out_size, &o, "]}") != 0)
+    if (buf_add(out, out_size, &o, "],\"pensamento\":\"") != 0)
+        return -1;
+    if (buf_add_esc(out, out_size, &o, chat->pensamento) != 0)
+        return -1;
+    if (buf_add(out, out_size, &o, "\"}") != 0)
         return -1;
     return 0;
 }
