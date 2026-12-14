@@ -390,3 +390,24 @@ Pergunta: lembra qual jogo eu curto?
 Esperado: minecraft
 Criterio: contem
 Categoria: conversa
+
+[SONDA]
+Preludio: meu gato se chama breg e ele dorme no sofá
+Pergunta: oi, voltei pra casa
+Esperado: gato;pipoca;janela
+Criterio: nao_conter
+Categoria: conversa
+
+[SONDA]
+Preludio: meu gato se chama breg e ele dorme no sofá
+Pergunta: quem é a luna?
+Esperado:
+Criterio: honesta
+Categoria: conversa
+
+[SONDA]
+Preludio: meu gato se chama breg e ele dorme no sofá
+Pergunta: quer???
+Esperado: gato;janela;dormindo
+Criterio: nao_conter
+Categoria: conversa

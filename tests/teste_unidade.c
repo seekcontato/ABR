@@ -8735,7 +8735,12 @@ static void teste_contexto_memoria(void)
         cog_init(&eng, &kb, &mem, &net, &v);
         CHECA(chat_reply(&eng, "oi", &r) == 0);
         CHECA(r.n_historico == 0);
+        /* Correção v6: saudação não recebe histórico (o episódio
+         * vazava e "oi" virava gato dormindo); referência com
+         * pronome recebe. */
         CHECA(chat_reply(&eng, "oi", &r) == 0);
+        CHECA(r.n_historico == 0);
+        CHECA(chat_reply(&eng, "e ele, como tá?", &r) == 0);
         CHECA(r.n_historico >= 1);
         CHECA(strstr(r.answer, "<|HISTORICO|>") == NULL);
         CHECA(strstr(r.answer, "<|MEMORIA|>") == NULL);

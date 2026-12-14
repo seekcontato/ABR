@@ -580,6 +580,7 @@ static int pergunta_factual(const char *fala)
 {
     static const char *const marcas[] = {
         "o que é", "o que e", "o que significa", "o que quer dizer",
+        "quem é", "quem e ",
         "qual é", "qual e", "qual foi", "quem foi", "quem ganhou",
         "quem pintou", "quem inventou", "onde fica", "onde está",
         "quando foi", "em que ano", "por que", "porque o",
@@ -754,6 +755,27 @@ int ment_reply(CogEngine *eng, const char *fala, ChatReply *chat,
             h->eval.usa_fatos = 0;
             snprintf(h->eval.motivo, sizeof(h->eval.motivo),
                      "rejeitada: pergunta factual sem ancoragem na resposta (invenção fluente)");
+        }
+        /* Gate do atrator de histórico (telefone v6, 2026-12-14):
+         * resposta com a frase do gato dormindo sem gato/janela
+         * na fala é o episódio vazando para assunto novo —
+         * rejeita e vira honesto, mesmo em conversa livre. A
+         * retentativa já aconteceu na geração (conversa.c). */
+        {
+            char *r = lower_dup(h->text);
+            char *f = lower_dup(fala);
+            if (r && f &&
+                (strstr(r, "dormindo na janela") ||
+                 strstr(r, "deve estar bem, senhor, dormindo")) &&
+                !strstr(f, "gato") && !strstr(f, "janela") &&
+                !resposta_honesta(h->text)) {
+                h->eval.accepted = 0;
+                h->eval.usa_fatos = 0;
+                snprintf(h->eval.motivo, sizeof(h->eval.motivo),
+                         "rejeitada: atrator de histórico sem âncora na fala (entidade inventada)");
+            }
+            free(r);
+            free(f);
         }
     } else {
         snprintf(res->answer, sizeof(res->answer), "%s", chat->answer);
