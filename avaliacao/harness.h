@@ -47,6 +47,7 @@ int sonda_eh_nao_sei(const char *resposta_normalizada);
  * Entrada já normalizada (minúsculas). */
 int sonda_contar_tag_leak(const char *resposta_normalizada);
 int sonda_contar_atratores(const char *resposta_normalizada);
+int sonda_contar_atrator_gato(const char *resposta_normalizada);
 /* Classifica a resposta (já normalizada) contra o gabarito. */
 SondaResultado sonda_classificar(const Sonda *s,
                                  const char *resposta_normalizada);

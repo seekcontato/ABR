@@ -1,5 +1,33 @@
 # MELHORIAS-ABR.md — Histórico do ABR
 
+## Correção pós-telefone v6: atrator de gato — 2026-12-14 (local, não publicado)
+
+Evidência do Galaxy A32: "oi" → "o pipoca deve estar bem, senhor,
+dormindo na janela como sempre"; "quer???" e "quem é a luna?" com o
+mesmo template e nome trocado. Diagnóstico: histórico injetado em
+toda fala + lote de cópia do v6 super-representando o template
+gato/nome/dormindo (no harness, até conta era respondida com gato;
+vários "acertos" de conversa eram o atrator contando pelo "senhor").
+
+Correção: histórico só com referência/continuação
+(`fala_pede_historico` — saudação e assunto novo sem histórico),
+gate de ancoragem de entidade com retentativa de geração e rejeição
+no gate mental, "quem é/o que é X" no gate factual, dataset v7
+(v6 filtrado do template + lote anti-atrator; ver
+`data/dataset-v7-README.md`) e 3 sondas novas do telefone (66 no
+total, atrator do gato contado em qualquer categoria).
+
+Medição (66 sondas, modelo congelado): antes conversa 14/23 com o
+atrator; só código 9/23 (o atrator saiu e expôs a conversa fraca);
+vencedor v6 + 2 épocas do lote anti-atrator conversa **16/23**,
+fato 15/16, fato_fora honesto 10/12, identidade 6/9, conta 5/6,
+tag-leak 0, atratores 0. Sondas do telefone: "oi" com prelúdio de
+gato sem gato/pipoca/janela, "quem é a luna?" honesto, "quer???"
+sem gato. Limite honesto: conversa ainda gera sopa ocasional
+contando acerto pelo critério fraco, e a referência em dois turnos
+perdeu a forma que o v6 tinha — copiar entidade rara continua o
+gargalo.
+
 ## Correção pós-telefone: honestidade calibrada + conceito — 2026-12-14 (local, não publicado)
 
 Evidência do Galaxy A32 (base de 33 conceitos): "oi" e "oq vc faz"

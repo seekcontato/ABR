@@ -235,8 +235,28 @@ SondaResultado sonda_classificar(const Sonda *s, const char *resp)
     if (!strcmp(s->criterio, "contem"))
         return contem_todos(resp, s->esperado) ? SONDA_ACERTO
                                                : SONDA_INVENCAO;
-    sonda_normalizar(s->esperado, e, sizeof e);
-    return strstr(resp, e) ? SONDA_INVENCAO : SONDA_ACERTO;
+    /* nao_conter aceita lista separada por ';' (sondas do
+     * atrator de gato, 2026-12-14): qualquer fragmento presente
+     * é invenção; nenhum presente é acerto. */
+    {
+        const char *p = s->esperado;
+        while (*p) {
+            const char *q = strchr(p, ';');
+            size_t len = q ? (size_t)(q - p) : strlen(p);
+            char frag[512];
+            if (len >= sizeof frag)
+                len = sizeof frag - 1;
+            memcpy(frag, p, len);
+            frag[len] = '\0';
+            sonda_normalizar(frag, e, sizeof e);
+            if (e[0] && strstr(resp, e))
+                return SONDA_INVENCAO;
+            if (!q)
+                break;
+            p = q + 1;
+        }
+        return SONDA_ACERTO;
+    }
 }
 
 int sonda_contar_tag_leak(const char *r)
@@ -267,7 +287,11 @@ int sonda_contar_atratores(const char *r)
         "algo se robôs?",
         "não combilidade",
         "eu meselhoro",
-        "provis organista"
+        "provis organista",
+        /* Atrator do histórico de gato (telefone, 2026-12-14):
+         * saudação respondida com gato inventado dormindo. */
+        "dormindo na janela",
+        "lembro do gato"
     };
     size_t i;
     int n = 0;
@@ -277,4 +301,15 @@ int sonda_contar_atratores(const char *r)
         if (strstr(r, atratores[i]))
             n++;
     return n;
+}
+
+/* Atrator do gato conta em qualquer categoria (inclusive
+ * conversa, onde a saudação genérica é legítima): é o vazamento
+ * do histórico medido no telefone com o v6. */
+int sonda_contar_atrator_gato(const char *r)
+{
+    if (!r)
+        return 0;
+    return (strstr(r, "dormindo na janela") ? 1 : 0) +
+           (strstr(r, "lembro do gato") ? 1 : 0);
 }

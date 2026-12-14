@@ -107,6 +107,15 @@ int main(int argc, char **argv)
                             atratores += at;
                             if (at > 0)
                                 resp_com_atrator++;
+                        } else {
+                            /* Em conversa só o atrator do gato
+                             * conta (saudação genérica é legítima
+                             * aqui); fora de conversa ele já está
+                             * na lista geral. */
+                            int at = sonda_contar_atrator_gato(rn);
+                            atratores += at;
+                            if (at > 0)
+                                resp_com_atrator++;
                         }
                         printf("[%s] %s\n    -> %s\n", nomes[cat],
                                s.pergunta, resp);

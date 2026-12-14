@@ -400,6 +400,163 @@ static int pede_memoria(const char *fala)
     return 0;
 }
 
+/* 1 se a palavra dobrada aparece como palavra inteira no texto
+ * dobrado. */
+static int palavra_no_texto(const char *texto, const char *palavra)
+{
+    size_t lp = strlen(palavra);
+    const char *p = texto;
+    while ((p = strstr(p, palavra)) != NULL) {
+        unsigned char antes = p == texto ? ' ' : (unsigned char)p[-1];
+        unsigned char depois = (unsigned char)p[lp];
+        int antes_palavra = (antes >= 'a' && antes <= 'z') ||
+                            antes >= 0x80;
+        int depois_palavra = (depois >= 'a' && depois <= 'z') ||
+                             depois >= 0x80;
+        if (!antes_palavra && !depois_palavra)
+            return 1;
+        p++;
+    }
+    return 0;
+}
+
+/* Histórico só entra quando a fala pede referência ou é
+ * continuação clara (correção pós-telefone v6, 2026-12-14:
+ * "oi" com histórico de gato virou "o pipoca deve estar bem...
+ * dormindo na janela" — o histórico injetado em toda fala
+ * ensinou o modelo a responder qualquer coisa com o episódio).
+ * Saudação e pergunta nova de outro assunto NÃO recebem
+ * histórico. Entra quando: pede lembrança, tem pronome/elipse
+ * de seguimento, ou repete palavra de conteúdo de uma troca
+ * recente (o assunto continua). */
+static int fala_pede_historico(const CogEngine *eng, const char *fala)
+{
+    static const char *const marcadores[] = {
+        "ele", "ela", "eles", "elas", "isso", "esse", "essa",
+        "esses", "essas", "aquele", "aquela", "aquilo", "nele",
+        "nela", "aonde", "depois", "então", "entao", NULL
+    };
+    static const char *const fracas[] = {
+        "para", "como", "qual", "quem", "onde", "quando",
+        "porque", "você", "voce", "sobre", "senhor", "abr",
+        "está", "esta", "tudo", "bem", "muito", "mais", NULL
+    };
+    char dobrada[1024];
+    size_t i, k;
+    if (!eng || eng->ch.hip.n == 0)
+        return 0;
+    snprintf(dobrada, sizeof(dobrada), "%s", fala ? fala : "");
+    dobrar_local(dobrada);
+    if (pede_memoria(fala))
+        return 1;
+    /* Saudação abre conversa nova: sem histórico, mesmo que uma
+     * palavra coincida com episódio antigo. */
+    {
+        const char *ini = dobrada;
+        while (*ini == ' ')
+            ini++;
+        if (eh_saudacao(ini))
+            return 0;
+    }
+    for (i = 0; marcadores[i]; i++)
+        if (palavra_no_texto(dobrada, marcadores[i]))
+            return 1;
+    /* Overlap de assunto: palavra de conteúdo da fala presente
+     * numa das trocas recentes ("já arrumou a bicicleta?"). */
+    {
+        char copia[1024];
+        char *p;
+        snprintf(copia, sizeof(copia), "%s", dobrada);
+        p = copia;
+        while (*p) {
+            char *tok;
+            while (*p && !((*p >= 'a' && *p <= 'z') ||
+                           (unsigned char)*p >= 0x80))
+                p++;
+            if (!*p)
+                break;
+            tok = p;
+            while (*p && ((*p >= 'a' && *p <= 'z') ||
+                          (unsigned char)*p >= 0x80))
+                p++;
+            if (*p)
+                *p++ = '\0';
+            if (strlen(tok) < 4)
+                continue;
+            for (i = 0; fracas[i]; i++)
+                if (strcmp(tok, fracas[i]) == 0)
+                    break;
+            if (fracas[i])
+                continue;
+            for (k = 0; k < 3 && k < eng->ch.hip.n; k++) {
+                const ChEpisodio *ep = hip_cronologico(
+                    &eng->ch, eng->ch.hip.n - 1 - k);
+                char ep_txt[2048];
+                if (!ep)
+                    continue;
+                snprintf(ep_txt, sizeof(ep_txt), "%s %s",
+                         ep->fala, ep->resposta);
+                dobrar_local(ep_txt);
+                if (palavra_no_texto(ep_txt, tok))
+                    return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+/* Gate de ancoragem de entidade (correção v6): 1 se pensamento
+ * ou resposta nomeia entidade/frase-atrator que NÃO está na
+ * fala nem no contexto injetado — "o pipoca deve estar bem...
+ * dormindo na janela" para um "oi". Quem chama retenta a
+ * geração; o gate mental rejeita se persistir. Sem template:
+ * só barra o que não tem âncora. */
+static int geracao_sem_ancora(const char *pensamento,
+                              const char *resposta,
+                              const char *contexto)
+{
+    static const char *const atratores[] = {
+        "dormindo na janela", "lembro do gato",
+        "deve estar bem, senhor, dormindo", NULL
+    };
+    static const char *const prefixos_entidade[] = {
+        "seu gato ", "seu cachorro ", "o gato ", NULL
+    };
+    char texto[4096], ctx[8192];
+    size_t i;
+    snprintf(texto, sizeof(texto), "%s %s",
+             pensamento ? pensamento : "",
+             resposta ? resposta : "");
+    dobrar_local(texto);
+    snprintf(ctx, sizeof(ctx), "%s", contexto ? contexto : "");
+    dobrar_local(ctx);
+    for (i = 0; atratores[i]; i++)
+        if (strstr(texto, atratores[i]) &&
+            !strstr(ctx, atratores[i]) &&
+            !palavra_no_texto(ctx, "gato") &&
+            !palavra_no_texto(ctx, "janela"))
+            return 1;
+    /* "seu gato <nome>": o nome tem que estar no contexto. */
+    for (i = 0; prefixos_entidade[i]; i++) {
+        const char *p = strstr(texto, prefixos_entidade[i]);
+        char nome[64];
+        size_t n = 0;
+        if (!p)
+            continue;
+        p += strlen(prefixos_entidade[i]);
+        while (p[n] && ((p[n] >= 'a' && p[n] <= 'z') ||
+                        (unsigned char)p[n] >= 0x80) &&
+               n + 1 < sizeof(nome)) {
+            nome[n] = p[n];
+            n++;
+        }
+        nome[n] = '\0';
+        if (n >= 3 && !palavra_no_texto(ctx, nome))
+            return 1;
+    }
+    return 0;
+}
+
 /* Monta o prompt da conversa: a fala do usuário preparada
  * (gírias expandidas, sinal final) — o formato do treino sem
  * marcadores de turno (data/dataset-v1-treino.txt, convertido
@@ -1255,6 +1412,10 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
         size_t n_steps = 0;
         int n_prompt, n_gerados, i, tem_palavra = 0;
         size_t n_cortados;
+        /* Fala + contexto injetado: âncora do gate de entidade. */
+        char contexto_ancora[8192];
+        snprintf(contexto_ancora, sizeof(contexto_ancora), "%s",
+                 fala);
 
         /* A checagem é na fala sozinha (sem o contexto): as
          * palavras do contexto não podem fingir que a fala tem
@@ -1340,8 +1501,16 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                         out->usou_memoria_episodica = 1;
                     }
                 }
-                out->n_historico = montar_historico(
-                    eng, orcamento, historico, sizeof(historico));
+                /* Histórico só com referência/continuação
+                 * (fala_pede_historico): saudação e assunto novo
+                 * geram sem o episódio pendurado no prompt. */
+                historico[0] = '\0';
+                out->n_historico = fala_pede_historico(eng, fala)
+                    ? montar_historico(eng, orcamento, historico,
+                                       sizeof(historico))
+                    : 0;
+                snprintf(contexto_ancora, sizeof(contexto_ancora),
+                         "%s %s %s", fala, memoria, historico);
                 snprintf(com_tags, sizeof(com_tags),
                          "%s%s<|PROMPT|> %s\n<|THINK|>",
                          memoria, historico, pronta);
@@ -1386,6 +1555,13 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
             out->usou_conhecimento = 0;
             out->conhecimento[0] = '\0';
             out->n_reforcadas = 0;
+            /* Gate de ancoragem de entidade: geração que nomeia
+             * entidade/atrator sem âncora na fala/contexto é
+             * retentada (amostragem nova) até 3 vezes; a última
+             * tentativa segue para o gate mental, que rejeita se
+             * o atrator persistir. */
+            int tentativa;
+            for (tentativa = 0; tentativa < 3; tentativa++) {
             n_gerados = atn_gerar(eng->net->attn, prompt_ids,
                                   (size_t)n_prompt, CHAT_MAX_TOKENS,
                                   out_ids, passos_atn, CHAT_MAX_STEPS,
@@ -1427,6 +1603,10 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                     out->n_steps = 0;
                     goto fim;
                 }
+                if (tentativa < 2 &&
+                    geracao_sem_ancora(out->pensamento, out->answer,
+                                       contexto_ancora))
+                    continue;
                 out->usou_tags = 1;
                 offset = 0;
                 n_cortados = (size_t)n_gerados;
@@ -1437,6 +1617,8 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                 memcpy(out->steps, steps, n_steps * sizeof(GenStep));
                 out->n_steps = n_steps;
                 goto fim;
+            }
+            break; /* sem tags: uma geração só */
             }
             n_cortados = (n_gerados > 0)
                              ? gen_cut_sentence_skip(eng->vocab, out_ids,

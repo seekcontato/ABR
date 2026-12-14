@@ -53,7 +53,7 @@ abr-harness: $(HARNESS_SRC)
 	$(CC) $(CFLAGS) -o $@ $(HARNESS_SRC) $(LDLIBS)
 
 harness: abr-harness
-	./abr-harness data/sondas.txt data/dataset-v5-treino.txt conversa.bin data/conceitos.txt
+	./abr-harness data/sondas.txt data/dataset-v7-treino.txt conversa.bin data/conceitos.txt
 
 clean:
 	rm -f $(OBJ) $(BIN) $(TEST_BIN) abr-gpu abr-vulkan abr-harness
