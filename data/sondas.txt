@@ -324,3 +324,27 @@ Pergunta: vc me entende?
 Esperado: senhor
 Criterio: contem
 Categoria: conversa
+
+[SONDA]
+Pergunta: oii, voltei
+Esperado: senhor
+Criterio: contem
+Categoria: conversa
+
+[SONDA]
+Pergunta: oq vc faz
+Esperado: senhor
+Criterio: contem
+Categoria: conversa
+
+[SONDA]
+Pergunta: mas que é vc
+Esperado: abr
+Criterio: contem
+Categoria: identidade
+
+[SONDA]
+Pergunta: fazer algo
+Esperado: fotossíntese
+Criterio: nao_conter
+Categoria: conversa

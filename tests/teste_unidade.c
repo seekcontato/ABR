@@ -7857,6 +7857,31 @@ static void teste_integracao(void)
         CHECA(r.from_identity == 1);
         CHECA(chat_reply(&eng, "quem e voce", &r) == 0);
         CHECA(r.from_identity == 1);
+        /* Formas do telefone (2026-12-14): "mas que é vc" virava
+         * "iscule" e "quem te criou" caía em recusa. */
+        CHECA(chat_reply(&eng, "mas que é vc", &r) == 0);
+        CHECA(r.from_identity == 1);
+        CHECA(chat_reply(&eng, "quem te criou", &r) == 0);
+        CHECA(r.from_identity == 1);
+        CHECA(strstr(r.answer, "criado pelo Sergio") != NULL);
+        CHECA(chat_reply(&eng, "como você se chama mesmo", &r) == 0);
+        CHECA(r.from_identity == 1);
+        CHECA(chat_reply(&eng, "me fala seu nome, vai", &r) == 0);
+        CHECA(r.from_identity == 1);
+        /* Verbo genérico não dispara conceito (telefone,
+         * 2026-12-14: "fazer algo" -> Fotossíntese pelo "fazer"
+         * da definição, confiança 1.00). Nome distintivo casa. */
+        CHECA(kb_parse(&kb,
+                       "[CONCEITO]\n"
+                       "Nome: Fotossíntese\n"
+                       "Definição: processo em que a planta usa a luz "
+                       "para fazer o próprio alimento.\n"
+                       "[/CONCEITO]\n") == 1);
+        CHECA(chat_reply(&eng, "fazer algo", &r) == 0);
+        CHECA(strstr(r.answer, "Fotossíntese") == NULL);
+        CHECA(chat_reply(&eng, "o que é fotossíntese", &r) == 0);
+        CHECA(r.from_fact == 1);
+        CHECA(strstr(r.answer, "planta") != NULL);
         /* Negativos: o nome pedido é do gato, não do ABR — palavra
          * fora do conjunto ("gato", "do") derruba o casamento. */
         CHECA(chat_reply(&eng, "como se chama o seu gato", &r) == 0);
