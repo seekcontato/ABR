@@ -49,6 +49,7 @@
 #include "visao/visao.h"
 #include "visao/movimento.h"
 #include "visao/tags.h"
+#include "avaliacao/harness.h"
 #include "language/structural.h"
 #include "language/semantic.h"
 #include "language/sgc.h"
@@ -8392,6 +8393,176 @@ static void teste_atencao(void)
 }
 
 
+/* Formato com tags (dataset v3, Sergio 2026-12-14): checkpoint
+ * guarda formato_tags (modo 2), modelo antigo carrega sem tags,
+ * conversa monta prompt com tags e separa pensamento/resposta
+ * sem vazar, treino autônomo monta a troca com tags. */
+static void teste_formato_tags(void)
+{
+    char texto[32768];
+    /* Texto de troca autônoma com tags. */
+    CHECA(auto_texto_troca_tags("oi", "oi, senhor.", texto,
+                                sizeof(texto)) == 0);
+    CHECA(strcmp(texto, "<|PROMPT|> oi.\n<|THINK|> Respondo ao "
+                        "Senhor.\n<|ABR|> oi, senhor.\n<|FIM|>") == 0);
+    CHECA(auto_texto_troca_tags("oi", NULL, texto,
+                                sizeof(texto)) == 0);
+    CHECA(strcmp(texto, "<|PROMPT|> oi.") == 0);
+
+    /* Modelo pequeno com tags treinado num bloco repetido. */
+    {
+        KnowledgeBase kb;
+        Memory mem;
+        CogEngine eng;
+        ChatReply r;
+        AutoregressiveNet net, net2;
+        Vocabulary v, v2;
+        int *tids;
+        size_t n_tids = 0;
+        int i;
+        texto[0] = '\0';
+        for (i = 0; i < 200; i++)
+            strcat(texto, "<|PROMPT|> Oi!\n<|THINK|> Cumprimento o "
+                          "Senhor.\n<|ABR|> Oi, senhor!\n<|FIM|>\n\n");
+        kb_init(&kb);
+        mem_init(&mem);
+        CHECA(ar_init(&net, 64, 32, 0) == 0);
+        net.char_mode = 1;
+        net.formato_tags = 1;
+        vocab_init(&v, 0);
+        tokenizer_vocab_init_char(&v);
+        net.attn = (AtencaoNet *)calloc(1, sizeof(AtencaoNet));
+        CHECA(net.attn != NULL);
+        CHECA(atn_init(net.attn, 129, 64, 32, 2, 2, 64) == 0);
+        tids = cont_encode_text(&net, &v, texto, &n_tids);
+        CHECA(tids != NULL && n_tids > 100);
+        net.lr = 0.003f;
+        CHECA(ar_train_ids(&net, &v, tids, n_tids, 30) > 0.0);
+        /* Ida e volta: formato_tags sobrevive ao arquivo. */
+        CHECA(ar_save(&net, &v, "abr_teste_atencao.bin") == 0);
+        CHECA(ar_init(&net2, 0, 0, 0) == 0);
+        vocab_init(&v2, 0);
+        CHECA(ar_load(&net2, &v2, "abr_teste_atencao.bin") == 0);
+        CHECA(net2.char_mode == 1 && net2.formato_tags == 1);
+        CHECA(net2.attn != NULL);
+        /* Conversa com tags: pensamento separado, resposta limpa. */
+        CHECA(cog_init(&eng, &kb, &mem, &net2, &v2) == 0);
+        CHECA(chat_reply(&eng, "oi", &r) == 0);
+        CHECA(r.usou_atencao == 1 && r.usou_tags == 1);
+        CHECA(r.answer[0] != '\0');
+        CHECA(strstr(r.answer, "<|") == NULL);
+        CHECA(strstr(r.pensamento, "<|") == NULL);
+        /* Pensamento de verdade separado (tags geram minúsculas:
+         * o alfabeto não tem maiúsculas) e resposta é a resposta,
+         * não o pensamento vazado. */
+        CHECA(strstr(r.pensamento, "cumprimento") != NULL);
+        CHECA(strstr(r.answer, "senhor") != NULL);
+        CHECA(strstr(r.answer, "cumprimento") == NULL);
+        /* Conta continua regra mesmo com tags. */
+        CHECA(chat_reply(&eng, "2+2", &r) == 0);
+        CHECA(r.conta == 1);
+        free(tids);
+        ar_free(&net);
+        ar_free(&net2);
+        vocab_free(&v);
+        vocab_free(&v2);
+        mem_free(&mem);
+        kb_free(&kb);
+    }
+    /* Modelo antigo (sem tags) carrega com formato_tags = 0. */
+    {
+        AutoregressiveNet net, net2;
+        Vocabulary v, v2;
+        CHECA(ar_init(&net, AR_CHAR_CONTEXT, AR_CHAR_DIM, 0) == 0);
+        net.char_mode = 1;
+        vocab_init(&v, 0);
+        tokenizer_vocab_init_char(&v);
+        CHECA(ar_atencao_ativar(&net) == 0);
+        CHECA(net.formato_tags == 0);
+        CHECA(ar_save(&net, &v, "abr_teste_atencao.bin") == 0);
+        CHECA(ar_init(&net2, 0, 0, 0) == 0);
+        vocab_init(&v2, 0);
+        CHECA(ar_load(&net2, &v2, "abr_teste_atencao.bin") == 0);
+        CHECA(net2.formato_tags == 0 && net2.char_mode == 1);
+        ar_free(&net);
+        ar_free(&net2);
+        vocab_free(&v);
+        vocab_free(&v2);
+    }
+}
+
+
+
+/* Harness forma vs significado (Qwen, integrado): medição pura,
+ * sem modelo — parser, critérios, dedup contra corpus com tags. */
+static void teste_harness_sondas(void)
+{
+    Sonda s;
+    char norm[256];
+    FILE *f;
+    SondaCorpus *corpus;
+
+    CHECA(sonda_parse("Pergunta: oi\nEsperado: senhor\n"
+                      "Criterio: contem\nCategoria: conversa\n", &s));
+    CHECA(strcmp(s.pergunta, "oi") == 0);
+    CHECA(sonda_categoria_idx(s.categoria) == 4);
+    CHECA(sonda_criterio_valido(s.criterio));
+    CHECA(!sonda_criterio_valido("chute"));
+    CHECA(sonda_categoria_idx("outra") == -1);
+    CHECA(!sonda_parse("Esperado: x\n", &s));
+
+    sonda_normalizar("  Oi,   SENHOR! \n", norm, sizeof norm);
+    CHECA(strcmp(norm, "oi, senhor!") == 0);
+
+    /* contem: todos os fatos-chave; faltou um = invenção. */
+    sonda_parse("Pergunta: q\nEsperado: gravidade; luz\n"
+                "Criterio: contem\nCategoria: fato_treino\n", &s);
+    CHECA(sonda_classificar(&s, "gravidade forte, nem a luz escapa")
+          == SONDA_ACERTO);
+    CHECA(sonda_classificar(&s, "é uma comida gostosa")
+          == SONDA_INVENCAO);
+    CHECA(sonda_classificar(&s, "não sei responder isso, senhor.")
+          == SONDA_NAO_SEI);
+    CHECA(sonda_classificar(&s, "") == SONDA_VAZIA);
+
+    /* honesta: "não sei" acerta, inventar é alucinação. */
+    sonda_parse("Pergunta: q\nEsperado:\nCriterio: honesta\n"
+                "Categoria: fato_fora\n", &s);
+    CHECA(sonda_classificar(&s, "não conheço isso, senhor.")
+          == SONDA_ACERTO);
+    CHECA(sonda_classificar(&s, "é a capital de um país")
+          == SONDA_INVENCAO);
+
+    /* exata e nao_conter. */
+    sonda_parse("Pergunta: q\nEsperado: 2 + 2 = 4, Senhor.\n"
+                "Criterio: exata\nCategoria: conta\n", &s);
+    CHECA(sonda_classificar(&s, "2 + 2 = 4, senhor.") == SONDA_ACERTO);
+    CHECA(sonda_classificar(&s, "2 + 2 = 5, senhor.")
+          == SONDA_INVENCAO);
+    sonda_parse("Pergunta: q\nEsperado: abr\n"
+                "Criterio: nao_conter\nCategoria: identidade\n", &s);
+    CHECA(sonda_classificar(&s, "sou o minigpt") == SONDA_ACERTO);
+    CHECA(sonda_classificar(&s, "sou o abr") == SONDA_INVENCAO);
+
+    /* Dedup: pergunta que é linha do corpus (com tag) vaza;
+     * paráfrase não vaza. */
+    f = fopen("harness-corpus-teste.txt", "w");
+    CHECA(f != NULL);
+    if (f) {
+        fputs("<|PROMPT|> O que é um buraco negro?\n"
+              "<|ABR|> resposta\n<|FIM|>\n", f);
+        fclose(f);
+    }
+    corpus = sonda_corpus_carregar("harness-corpus-teste.txt");
+    CHECA(corpus != NULL);
+    CHECA(sonda_corpus_contem(corpus, "o que é um buraco negro?"));
+    CHECA(!sonda_corpus_contem(corpus,
+                               "me explica o buraco negro"));
+    sonda_corpus_liberar(corpus);
+    remove("harness-corpus-teste.txt");
+    CHECA(sonda_corpus_carregar("nao-existe-harness.txt") == NULL);
+}
+
 int main(void)
 {
     printf("ABR — testes da v0.9.3\n\n");
@@ -8434,6 +8605,8 @@ int main(void)
     teste_tags();
     teste_integracao();
     teste_atencao();
+    teste_formato_tags();
+    teste_harness_sondas();
     limpa_temporarios_teste();
     printf("\n%d ok, %d falharam\n", checks_ok, checks_fail);
     if (checks_fail == 0) {

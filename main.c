@@ -292,6 +292,7 @@ static int aplicar_mlp(AutoregressiveNet *net, int mlp_req,
  * valida o que foi pedido. */
 typedef struct {
     int ativa;
+    int tags;   /* --tags: formato com tags (dataset v3) */
     int contexto;
     int dim;
     int cabecas;
@@ -327,7 +328,10 @@ static PedidoAtencao extrair_pedido_atencao(int *argc, char **argv)
     int a;
     memset(&pedido, 0, sizeof(pedido));
     for (a = 2; a < *argc; a++) {
-        if (strcmp(argv[a], "--atencao") == 0) {
+        if (strcmp(argv[a], "--atencao") == 0 ||
+            strcmp(argv[a], "--tags") == 0) {
+            if (strcmp(argv[a], "--tags") == 0)
+                pedido.tags = 1;
             int b;
             pedido.ativa = 1;
             for (b = a; b + 1 < *argc; b++)
@@ -387,6 +391,8 @@ static int aplicar_atencao(AutoregressiveNet *net,
                    a->contexto, a->ff);
             return 1;
         }
+        if (pedido->tags)
+            net->formato_tags = 1;
         return 0;
     }
     if (ar_atencao_ativar_config(net, pedido->contexto, pedido->dim,
@@ -396,6 +402,8 @@ static int aplicar_atencao(AutoregressiveNet *net,
                modelo);
         return 1;
     }
+    if (pedido->tags)
+        net->formato_tags = 1;
     printf("atenção causal ativada: %d cabeças, dim %d, %d camadas, contexto %d, ff %d, %zu parâmetros (%.2f MiB de pesos, cache KV %.2f MiB) — formato v6\n",
            net->attn->cabecas, net->attn->dim, net->attn->camadas,
            net->attn->contexto, net->attn->ff,
@@ -474,6 +482,8 @@ static void usage(const char *prog)
     printf("  --char  modo caracteres: gera letra por letra com alfabeto fixo de 127 caracteres (acentos, símbolos, matemática, emojis) (ver MODO-CARACTERES.md); em treinar, cria o modelo; nos demais, só valida o modo do arquivo\n");
     printf("  --mlp[=H]  camada escondida MLP (tanh) sobre a média de contexto, formato v5 (ver MODELO.md §13.5d e CEREBRO-GERACAO.md); sem número, H = dimensão do modelo e a inicialização é identidade (parte da função atual); num modelo que já tem MLP, só valida o tamanho; o cérebro realiza a camada como grupos de neurônios com limiares diferentes\n");
     printf("  --atencao  atenção causal de verdade (transformer pequeno do zero, formato v6, implica --char): a ordem do contexto entra no cálculo, em vez da média que apaga a ordem; só cria em modelo novo — modelo já treinado sem atenção não é convertido em silêncio (ver ATENCAO.md)\n");
+    printf("  --tags  formato com tags de papel (<|PROMPT|>/<|THINK|>/<|ABR|>/<|FIM|>, <|VISAO|>, <|TEXTO|>/<|CONTINUA|>, dataset v3; implica --atencao --char): treinar com tags, sem tags ele fica bagunçado (Sergio, 2026-12-14); o conversar monta o prompt com tags e separa pensamento de resposta\n");
+    printf("  %s visao-nomear <imagem.ppm|pgm> [modelo.bin]  o órgão de visão extrai as características e o cérebro de linguagem (modelo com tags) nomeia o que vê\n", prog);
     printf("  --cabecas=N --camadas=N --contexto=N --ff=N  configuração da atenção ao criar o modelo (padrão: 4 cabeças, 3 camadas, contexto 224, ff = 4*dim; sem --dim, a dim sobe para cabecas*8 quando 96 não divide — 20 cabeças -> dim 160); num modelo que já tem atenção, só valida\n");
     printf("  --dim=N  dimensão dos embeddings ao criar o modelo em treinar (padrão: 16 palavras, 64 caracteres); nos demais comandos a dimensão vem do arquivo\n");
     printf("  --cerebro  geração no cérebro (só com --char): o modelo é importado para dentro do núcleo e a geração nasce da ativação dos neurônios, sem consultar a tabela (ver CEREBRO-GERACAO.md); modo temporal por padrão, ABR_CEREBRO_MODO=uniforme alterna para o uniforme; ABR_CEREBRO_SOFTMAX_T=<T> calibra as probs (padrão 4,0, medido); ABR_CEREBRO_TEMP=<T> amostra entre as 3 maiores (padrão 1,0 = argmax)\n");
@@ -1280,6 +1290,9 @@ static int cmd_info(const char *model_path)
                net.attn->contexto, atn_n_params(net.attn),
                (double)atn_bytes_pesos(net.attn) / 1048576.0,
                (double)atn_bytes_cache_kv(net.attn) / 1048576.0);
+    printf("formato: %s\n", net.formato_tags
+               ? "com tags de papel (dataset v3)"
+               : "sem tags (linhas alternadas)");
     printf("vocabulario: %d %s\n", (int)vocab_size(&v),
            net.char_mode ? "caractere(s) (fixo)" : "palavra(s)");
     printf("epocas treinadas: %llu | tokens treinados: %llu\n",
@@ -1426,6 +1439,17 @@ static int cmd_gerar(const char *prompt, int n_tokens,
         ar_free(&net);
         vocab_free(&v);
         return 1;
+    }
+    /* Modelo com tags: prompt cru ganha as tags de papel (quem
+     * já passa o prompt com tags, começando com '<', usa como
+     * está — ex.: "<|VISAO|> vermelho, claro"). */
+    {
+        static char prompt_tags[8192];
+        if (net.formato_tags && prompt[0] != '<') {
+            snprintf(prompt_tags, sizeof(prompt_tags),
+                     "<|PROMPT|> %s\n<|THINK|>", prompt);
+            prompt = prompt_tags;
+        }
     }
     /* O prompt pode ter, no pior caso, 1 token por byte. */
     cap = strlen(prompt) + 1;
@@ -2429,6 +2453,9 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
                    r.cog.thoughts[i].confidence, UI_RESET,
                    r.cog.thoughts[i].text);
         }
+        if (r.pensamento[0] != '\0')
+            printf("  %s│  pensamento gerado: %s%s\n", UI_DIM,
+                   r.pensamento, UI_RESET);
         print_simulacao(&sim);
         /* Sistemas do cérebro humano, sempre visíveis:
          * neuromoduladores, saliência e a força com que esta
@@ -4493,6 +4520,94 @@ static int cmd_tags_treinar(const char *pasta, int rodadas,
     return 0;
 }
 
+
+/* visao-nomear: o órgão de visão clássica extrai as
+ * características reais da imagem e o cérebro de linguagem
+ * treinado com tags (dataset v3) nomeia o que vê, pelo prompt
+ * "<|VISAO|> tag, tag\n<|THINK|>". Sem modelo externo: visão e
+ * linguagem são código do ABR (regra: não misturar modelos). */
+static int cmd_visao_nomear(const char *imagem, const char *modelo)
+{
+    VisaoImagem img;
+    VmFeature feats[16];
+    double saliencia = 0.0;
+    int n, i, rc = 1;
+    Vocabulary v;
+    AutoregressiveNet net;
+    char lista[512] = "";
+    char prompt[1024];
+    int prompt_ids[512], out_ids[200];
+    int n_prompt, n_gerados;
+    char gerado[2048];
+    const char *abr_tag, *ini, *fim;
+
+    if (visao_carregar(imagem, &img) != 0) {
+        printf("erro: nao consegui ler a imagem '%s' (PPM/PGM)\n",
+               imagem);
+        return 1;
+    }
+    n = visao_extrair(&img, feats, 16, &saliencia);
+    visao_liberar(&img);
+    if (n <= 0) {
+        printf("ABR %s — visao-nomear: nenhuma característica "
+               "acima do limiar em '%s'\n", ABR_VERSION, imagem);
+        return 0;
+    }
+    if (n > 5)
+        n = 5; /* as 5 mais fortes, como no ensino da VM */
+    for (i = 0; i < n; i++) {
+        size_t usado = strlen(lista);
+        snprintf(lista + usado, sizeof(lista) - usado, "%s%.60s",
+                 i > 0 ? ", " : "", feats[i].nome);
+    }
+    printf("ABR %s — visao-nomear '%s'\n", ABR_VERSION, imagem);
+    printf("características do órgão de visão: %s (saliência %.2f)\n",
+           lista, saliencia);
+    if (vocab_init(&v, 0) != 0 || ar_init(&net, 0, 0, 0) != 0)
+        return 1;
+    if (ar_load(&net, &v, modelo) != 0) {
+        printf("erro: nao consegui carregar o modelo '%s'\n", modelo);
+        goto fim;
+    }
+    if (!net.attn || !net.formato_tags) {
+        printf("erro: o modelo '%s' não foi treinado com tags "
+               "(dataset v3); nomeie com um modelo --tags\n", modelo);
+        goto fim;
+    }
+    snprintf(prompt, sizeof(prompt), "<|VISAO|> %s\n<|THINK|>",
+             lista);
+    n_prompt = tokenizer_encode_char(prompt, prompt_ids, 512);
+    if (n_prompt <= 0)
+        goto fim;
+    n_gerados = atn_gerar(net.attn, prompt_ids, (size_t)n_prompt,
+                          200, out_ids, NULL, 0, NULL, 0.7, 10, 0);
+    if (n_gerados <= 0 ||
+        tokenizer_decode_char(&v, out_ids, (size_t)n_gerados,
+                              gerado, sizeof(gerado)) != 0)
+        goto fim;
+    /* Tags geram em minúsculas (alfabeto sem maiúsculas). */
+    abr_tag = strstr(gerado, "<|abr|>");
+    if (!abr_tag)
+        abr_tag = strstr(gerado, "<|ABR|>");
+    ini = abr_tag ? abr_tag + 7 : gerado;
+    while (*ini == ' ' || *ini == '\n')
+        ini++;
+    fim = ini;
+    while (*fim && *fim != '\n' &&
+           strncmp(fim, "<|fim|>", 7) != 0 &&
+           strncmp(fim, "<|FIM|>", 7) != 0)
+        fim++;
+    if (abr_tag && abr_tag > gerado)
+        printf("pensamento gerado: %.*s\n",
+               (int)(abr_tag - gerado), gerado);
+    printf("ABR nomeia: %.*s\n", (int)(fim - ini), ini);
+    rc = 0;
+fim:
+    ar_free(&net);
+    vocab_free(&v);
+    return rc;
+}
+
 static int cmd_tags_provar(const char *pasta, const char *registro)
 {
     static Vm vm;
@@ -4862,6 +4977,15 @@ int main(int argc, char **argv)
         return cmd_demo_vm4(argv[0]);
     if (strcmp(argv[1], "visao") == 0)
         return visao_executar(argc - 2, argv + 2);
+    if (strcmp(argv[1], "visao-nomear") == 0) {
+        if (argc < 3) {
+            printf("Uso: %s visao-nomear <imagem.ppm|pgm> [modelo.bin]\n",
+                   argv[0]);
+            return 1;
+        }
+        return cmd_visao_nomear(argv[2],
+                                argc >= 4 ? argv[3] : "conversa.bin");
+    }
     if (strcmp(argv[1], "demo-tags") == 0)
         return cmd_demo_tags(argc >= 3 ? argv[2]
                                        : TAGS_PASTA_PADRAO);

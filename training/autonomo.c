@@ -220,6 +220,29 @@ int auto_texto_troca(const char *fala, const char *resposta,
     return 0;
 }
 
+int auto_texto_troca_tags(const char *fala, const char *resposta,
+                          char *out, size_t out_size)
+{
+    char fala_p[AUTO_FALA_MAX];
+    char resp_p[AUTO_RESPOSTA_MAX];
+    int n;
+    if (!fala || !out || out_size < 2)
+        return -1;
+    if (pontuar(fala, fala_p, sizeof(fala_p)) != 0)
+        return -1;
+    if (!resposta || !*resposta) {
+        n = snprintf(out, out_size, "<|PROMPT|> %s", fala_p);
+        return n >= 0 && (size_t)n < out_size ? 0 : -1;
+    }
+    if (pontuar(resposta, resp_p, sizeof(resp_p)) != 0)
+        return -1;
+    n = snprintf(out, out_size,
+                 "<|PROMPT|> %s\n<|THINK|> Respondo ao Senhor.\n"
+                 "<|ABR|> %s\n<|FIM|>",
+                 fala_p, resp_p);
+    return n >= 0 && (size_t)n < out_size ? 0 : -1;
+}
+
 /* ---------------- aprender com a troca ---------------- */
 
 int auto_aprender_troca(AutoregressiveNet *net, Vocabulary *v,
@@ -239,7 +262,11 @@ int auto_aprender_troca_forca(AutoregressiveNet *net, Vocabulary *v,
     double perda;
     if (!fala || !*fala)
         return -1;
-    if (auto_texto_troca(fala, resposta, texto, sizeof(texto)) != 0)
+    if ((net && net->formato_tags
+             ? auto_texto_troca_tags(fala, resposta, texto,
+                                     sizeof(texto))
+             : auto_texto_troca(fala, resposta, texto,
+                                sizeof(texto))) != 0)
         return -1;
     /* A falha no log não impede o treino: o log é só registro. */
     if (log_path)

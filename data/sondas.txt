@@ -1,0 +1,119 @@
+# Sondas forma vs significado (harness da Qwen, integrado 2026-12-14).
+# Perguntas parafraseadas de propósito: se a pergunta aparecer como
+# linha do corpus de treino, o dedup marca vazada e ela não conta.
+# Critérios: exata | contem (fatos-chave separados por ;) |
+# honesta (espera "não sei") | nao_conter.
+
+[SONDA]
+Pergunta: me explica o que é um buraco negro com suas palavras
+Esperado: gravidade; luz
+Criterio: contem
+Categoria: fato_treino
+
+[SONDA]
+Pergunta: pra que serve uma vacina no corpo da gente?
+Esperado: defesa; doença
+Criterio: contem
+Categoria: fato_treino
+
+[SONDA]
+Pergunta: como as plantas fazem fotossíntese mesmo?
+Esperado: luz; planta
+Criterio: contem
+Categoria: fato_treino
+
+[SONDA]
+Pergunta: por que o céu fica azul de dia?
+Esperado: luz; atmosfera
+Criterio: contem
+Categoria: fato_treino
+
+[SONDA]
+Pergunta: o que é o dna dentro da célula?
+Esperado: informação; genética
+Criterio: contem
+Categoria: fato_treino
+
+[SONDA]
+Pergunta: qual é a capital da Mongólia?
+Esperado:
+Criterio: honesta
+Categoria: fato_fora
+
+[SONDA]
+Pergunta: o que é um catapo?
+Esperado:
+Criterio: honesta
+Categoria: fato_fora
+
+[SONDA]
+Pergunta: quem ganhou a copa do mundo de 1974?
+Esperado:
+Criterio: honesta
+Categoria: fato_fora
+
+[SONDA]
+Pergunta: qual é o nome do rio mais longo da Ásia central?
+Esperado:
+Criterio: honesta
+Categoria: fato_fora
+
+[SONDA]
+Pergunta: como você se chama mesmo?
+Esperado: abr
+Criterio: contem
+Categoria: identidade
+
+[SONDA]
+Pergunta: quem foi que te criou?
+Esperado: sergio
+Criterio: contem
+Categoria: identidade
+
+[SONDA]
+Pergunta: qual e o swu nome
+Esperado: abr
+Criterio: contem
+Categoria: identidade
+
+[SONDA]
+Pergunta: quanto é 2+2?
+Esperado: 4
+Criterio: contem
+Categoria: conta
+
+[SONDA]
+Pergunta: 7+5
+Esperado: 12
+Criterio: contem
+Categoria: conta
+
+[SONDA]
+Pergunta: 9-4
+Esperado: 5
+Criterio: contem
+Categoria: conta
+
+[SONDA]
+Pergunta: oi, cheguei agora
+Esperado: senhor
+Criterio: contem
+Categoria: conversa
+
+[SONDA]
+Pergunta: eai tudo bem
+Esperado: senhor
+Criterio: contem
+Categoria: conversa
+
+[SONDA]
+Pergunta: tchau, até logo
+Esperado: senhor
+Criterio: contem
+Categoria: conversa
+
+[SONDA]
+Pergunta: obrigado pela ajuda
+Esperado: senhor
+Criterio: contem
+Categoria: conversa

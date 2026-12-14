@@ -82,6 +82,7 @@ int ar_init(AutoregressiveNet *net, int context, int dim, float lr)
     net->dim = dim > 0 ? dim : AR_DIM;
     net->lr = lr > 0.0f ? lr : AR_LR_DEFAULT;
     net->char_mode = 0;
+    net->formato_tags = 0;
     net->vocab_cap = 0;
     net->emb = NULL;
     net->w = NULL;
@@ -1010,8 +1011,10 @@ int ar_save(const AutoregressiveNet *net, const Vocabulary *v, const char *path)
         rc = -1;
     if (rc == 0 && write_f32(f, net->lr) != 0)
         rc = -1;
-    /* Modo (v3): 0 = palavras, 1 = caracteres. */
-    if (rc == 0 && write_u32(f, (uint32_t)(net->char_mode ? 1 : 0)) != 0)
+    /* Modo (v3): 0 = palavras, 1 = caracteres, 2 = caracteres
+     * treinado com tags (dataset v3). */
+    if (rc == 0 && write_u32(f, (uint32_t)(net->char_mode
+                              ? (net->formato_tags ? 2 : 1) : 0)) != 0)
         rc = -1;
     /* Pesos posicionais (v4): um float por posição da janela. */
     if (rc == 0) {
@@ -1140,9 +1143,9 @@ int ar_load(AutoregressiveNet *net, Vocabulary *v, const char *path)
     if (rc == 0 && version >= 3) {
         if (read_u32(f, &mode) != 0)
             rc = -1;
-        else if (mode > 1)
+        else if (mode > 2)
             rc = -1;
-        else if (mode == 1 && vs != TOKENIZER_CHAR_VOCAB &&
+        else if (mode >= 1 && vs != TOKENIZER_CHAR_VOCAB &&
                  vs != TOKENIZER_CHAR_VOCAB_ANTIGO)
             rc = -1;
     }
@@ -1157,7 +1160,8 @@ int ar_load(AutoregressiveNet *net, Vocabulary *v, const char *path)
         fclose(f);
         return -1;
     }
-    net->char_mode = (int)mode;
+    net->char_mode = mode >= 1 ? 1 : 0;
+    net->formato_tags = mode == 2 ? 1 : 0;
     if (vocab_init(v, 0) != 0) {
         fclose(f);
         ar_free(net);
@@ -1228,7 +1232,7 @@ int ar_load(AutoregressiveNet *net, Vocabulary *v, const char *path)
      * (129 atual ou 64 antigo), na ordem certa — senão o arquivo
      * não é um modelo de caracteres íntegro. E trava o
      * vocabulário, como no treino. */
-    if (rc == 0 && mode == 1) {
+    if (rc == 0 && mode >= 1) {
         const char *w0 = vocab_word(v, 0);
         const char *w1 = vocab_word(v, 1);
         if (!w0 || strcmp(w0, "<bos>") != 0 ||

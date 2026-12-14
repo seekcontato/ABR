@@ -103,6 +103,14 @@ int auto_log_troca(const char *log_path, const char *fala,
 int auto_texto_troca(const char *fala, const char *resposta,
                      char *out, size_t out_size);
 
+/* Igual, no formato com tags do dataset v3:
+ * "<|PROMPT|> fala\n<|THINK|> Respondo ao Senhor.\n<|ABR|>
+ * resposta\n<|FIM|>". É o formato de treino de um modelo com
+ * formato_tags — treinar sem tags num modelo com tags bagunça
+ * a estrutura que ele aprendeu (Sergio, 2026-12-14). */
+int auto_texto_troca_tags(const char *fala, const char *resposta,
+                          char *out, size_t out_size);
+
 /* Aprende com uma troca: registra no log e treina a rede com o
  * texto da troca (AUTO_TREINO_EPOCAS épocas, lr reduzida, dedup
  * por hash — `cont_train_new_text`; o modelo é salvo em
