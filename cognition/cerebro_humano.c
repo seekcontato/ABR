@@ -478,8 +478,19 @@ int ch_dormir(CerebroHumano *ch, AutoregressiveNet *net,
             char texto[1024];
             int epocas;
             double perda;
-            /* Texto de treino no formato de sempre: fala e
-             * resposta, uma linha cada, com ponto final. */
+            /* Texto de treino no formato do modelo: com tags
+             * (dataset v3) ou fala/resposta, uma linha cada. */
+            if (net->formato_tags)
+                snprintf(texto, sizeof(texto),
+                         "<|PROMPT|> %s%s\n<|THINK|> Respondo ao "
+                         "Senhor.\n<|ABR|> %s%s\n<|FIM|>",
+                         ep->fala,
+                         strchr(".?!", ep->fala[strlen(ep->fala) - 1])
+                             ? "" : ".",
+                         ep->resposta,
+                         strchr(".?!", ep->resposta[strlen(ep->resposta) - 1])
+                             ? "" : ".");
+            else
             snprintf(texto, sizeof(texto), "%s%s\n%s%s",
                      ep->fala,
                      strchr(".?!", ep->fala[strlen(ep->fala) - 1])

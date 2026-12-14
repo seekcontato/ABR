@@ -292,6 +292,25 @@ runtime e a integração geral — isso vem nas próximas versões
   `tools/montar_dataset_v2.py`. É o dataset do `conversa.bin`
   atual (atenção 4/3/96, melhor prova segurada 1,2560; o 20/12
   fez 1,2730 no mesmo dado).
+- **Dataset v3 com tags em tudo** (`data/dataset-v3-treino.txt`,
+  2026-12-14, decisão do Sergio: "Treinar com tags sem tags ele
+  fica bagunçado" / "Tudo"): 8.912 blocos, 1.594 KiB — o v2
+  inteiro reestruturado em blocos com marcadores de papel
+  (`<|PROMPT|>` pergunta, `<|THINK|>` pensamento, `<|ABR|>`
+  resposta, `<|FIM|>` fim; corpus `<|TEXTO|>/<|CONTINUA|>`) +
+  pensamento original do v1 recuperado + 800 exemplos de visão
+  (`<|VISAO|> vermelho, claro, liso` → nomeia as tags). Tags são
+  texto literal no alfabeto de 129 (sem maiúsculas: geram
+  `<|abr|>`), sem token novo nem migração de pesos; o checkpoint
+  marca o formato (modo 2) e modelo antigo sem tags continua
+  carregando no formato antigo. Conversar/servir/gerar montam o
+  prompt com tags e separam pensamento gerado da resposta;
+  `abr visao-nomear <imagem.ppm>` liga o órgão de visão ao
+  cérebro de linguagem. Composição em
+  `data/dataset-v3-README.md`; montagem reproduzível por
+  `tools/montar_dataset_v3.py`. Treino 4/3/96: prova segurada
+  **0,8889** (tokens diferentes do v2 — tags são previsíveis;
+  comparação decisiva é sonda/harness, não o número cru).
 - **Treino sem marcadores** (`data/dataset-v1-treino.txt`):
   convertido por `tools/converter_dataset.py` para linhas
   alternadas pergunta/resposta, sem marcadores. Com K=4,

@@ -1,5 +1,68 @@
 # MELHORIAS-ABR.md — Histórico do ABR
 
+## Tags em tudo (dataset v3) + harness forma vs significado — 2026-12-14 (local, não publicado; versão continua 0.9.3)
+
+Decisão do Sergio: "Treinar com tags sem tags ele fica bagunçado" /
+"Tudo" (dataset E visão). Harness entregue pela Qwen em conversa
+com ele, integrado adaptando ao tree.
+
+- **Desenho**: tags como texto literal no alfabeto atual
+  (`<|PROMPT|>/<|THINK|>/<|ABR|>/<|FIM|>`, corpus
+  `<|TEXTO|>/<|CONTINUA|>`, visão `<|VISAO|>`), sem token novo:
+  zero migração de pesos, checkpoint antigo carrega. O formato
+  vai no campo de modo do checkpoint (2 = caracteres com tags;
+  binário antigo recusa modelo com tags em vez de gerar lixo).
+  Alfabeto não tem maiúsculas: o modelo gera `<|abr|>` e o parse
+  é sem caixa. Pensamento gerado aparece como pensamento e não
+  vaza pra resposta (teste na suíte). Treino autônomo e `/dormir`
+  escrevem no formato do modelo carregado. `--tags` no treinar;
+  `abr visao-nomear <imagem.ppm|pgm> [modelo]` extrai as
+  características reais do órgão e o cérebro de linguagem nomeia.
+- **Dataset v3** (`data/dataset-v3-treino.txt`, composição e
+  licenças em `data/dataset-v3-README.md`, montagem
+  `tools/montar_dataset_v3.py`): 8.912 blocos, 1.594 KiB =
+  v1 conhecimento 2.862 (pensamento original recuperado) +
+  diálogo 2.405 (pensamento curto por categoria) + corpus
+  público 2.845 + visão gerada 800 (vocabulário real do órgão,
+  28 tags). Alfabeto 103/127, nada fora.
+- **Treino/prova** (10% segurado, 891 blocos; teto de 140
+  passos/época por custo de CPU; ambiente reiniciou 2× e o
+  treino continuou do checkpoint com Adam novo — registrado):
+  4/3/96 prova 1,7541 (ép.1) → **0,8889** (29 épocas) + ajuste
+  fino de 6 épocas em tudo. Não comparar cru com o 1,2560 do
+  v2: tags/pensamento são tokens previsíveis (perda por seção
+  na prova: pensamento 0,106, pergunta 0,679, resposta 0,723,
+  corpus 1,471, visão 0,279). Gate 0/20 rejeitadas — continua
+  medindo confiança, não verdade. 20/12 não treinado no v3
+  (tempo; no v1/v2 não passou o 4/3).
+- **Estrutura medida**: 120 prompts da prova gerados, 118 (98%)
+  com estrutura completa pensamento→`<|abr|>`→`<|fim|>`, 0 sem
+  resposta. Sondas: "oi" → pensamento "respondo ao oi do
+  senhor." + "olá, senhor! tudo bem..."; identidade com typo
+  continua perfeita pela rota de identidade; conhecimento
+  continua inventado ("o que é um buraco negro?" → frase
+  fluente errada); visão nomeia no formato certo mas erra tags
+  (cena vermelha → "noto magenta, claro à esquerda e
+  contraste, senhor" — contraste certo, cor errada). O ciclo
+  adaptativo de tags não quebrou: demo-tags P0,932/R0,804/
+  top-1 1,000, igual.
+- **Harness forma vs significado** (`avaliacao/harness.c` +
+  glue em `ment_reply`, alvo `make harness`, sondas em
+  `data/sondas.txt`): gabarito exata/contem/honesta/nao_conter,
+  dedup FNV-1a contra o corpus (pergunta que é linha do treino
+  não conta), modelo congelado (cópia), sem treino autônomo nem
+  log em `data/conversas.txt` — medir não contamina. Primeira
+  matriz (18 sondas válidas): fato_treino 0/5 acerto (5
+  invenções), fato_fora 0/4 honesto (4 alucinações), identidade
+  1/3, conta 3/3, conversa 3/3. Contra a expectativa da Qwen
+  (identidade/conta ~100%, fato_fora honesto alto): conta bateu,
+  identidade e honestidade ficaram longe — o número pra descer
+  com dado novo é fato_treino × invenção, hoje 5/5.
+- **Limite honesto**: tags organizaram a forma (estrutura 98%,
+  pensamento separado, visão nomeando no formato), não criaram
+  significado: fato continua inventado com confiança e o gate
+  aceita. Gargalo segue sendo dado/semântica, não formato.
+
 ## Dataset v2 + identidade tolerante — 2026-12-13 (local, não publicado; versão continua 0.9.3)
 
 Autorização do Sergio: "Vc tá autorizado para fazer esse modelo sem

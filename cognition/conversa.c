@@ -159,6 +159,87 @@ static int preparar_fala(const char *fala, char *out, size_t out_size)
     return 0;
 }
 
+
+/* Separa pensamento e resposta de uma geração no formato com
+ * tags (dataset v3): o modelo gera " pensamento\n<|ABR|> resposta
+ * \n<|FIM|>" a partir do prompt "<|PROMPT|> fala\n<|THINK|>".
+ * Pensamento = antes de <|ABR|>; resposta = depois, até <|FIM|>
+ * ou quebra de linha. Sem <|ABR|>, tudo é resposta (cortada em
+ * <|FIM|>/quebra) e o pensamento fica vazio — pensamento nunca
+ * vaza para a resposta. Retorna 0 ou -1 (resposta vazia). */
+/* Busca uma tag sem distinguir caixa: o alfabeto de 129 não
+ * tem maiúsculas, então o modelo gera <|abr|>/<|fim|> mesmo
+ * treinando com <|ABR|>/<|FIM|> escritos no dataset. */
+static const char *buscar_tag(const char *texto, const char *tag)
+{
+    size_t lt = strlen(tag), i;
+    const char *p;
+    for (p = texto; *p; p++) {
+        for (i = 0; i < lt; i++) {
+            char a = p[i], b = tag[i];
+            if (a >= 'A' && a <= 'Z')
+                a = (char)(a - 'A' + 'a');
+            if (b >= 'A' && b <= 'Z')
+                b = (char)(b - 'A' + 'a');
+            if (a != b)
+                break;
+        }
+        if (i == lt)
+            return p;
+    }
+    return NULL;
+}
+
+static int separar_tags(const char *gerado, char *pensamento,
+                        size_t pensamento_size, char *resposta,
+                        size_t resposta_size)
+{
+    const char *abr, *ini, *fim;
+    size_t n;
+    if (!gerado || !pensamento || !resposta)
+        return -1;
+    pensamento[0] = '\0';
+    resposta[0] = '\0';
+    abr = buscar_tag(gerado, "<|ABR|>");
+    if (abr) {
+        ini = gerado;
+        while (*ini == ' ' || *ini == '\n' || *ini == '\r' ||
+               *ini == '\t')
+            ini++;
+        fim = abr;
+        while (fim > ini && (fim[-1] == ' ' || fim[-1] == '\n' ||
+                             fim[-1] == '\r' || fim[-1] == '\t'))
+            fim--;
+        n = (size_t)(fim - ini);
+        if (n >= pensamento_size)
+            n = pensamento_size - 1;
+        memcpy(pensamento, ini, n);
+        pensamento[n] = '\0';
+        ini = abr + 7; /* strlen("<|ABR|>") */
+    } else {
+        ini = gerado;
+    }
+    while (*ini == ' ' || *ini == '\n' || *ini == '\r' ||
+           *ini == '\t')
+        ini++;
+    fim = ini;
+    while (*fim && *fim != '\n' &&
+           buscar_tag(fim, "<|FIM|>") != fim &&
+           buscar_tag(fim, "<|PROMPT|>") != fim)
+        fim++;
+    while (fim > ini && (fim[-1] == ' ' || fim[-1] == '\r' ||
+                         fim[-1] == '\t'))
+        fim--;
+    n = (size_t)(fim - ini);
+    if (n == 0)
+        return -1;
+    if (n >= resposta_size)
+        n = resposta_size - 1;
+    memcpy(resposta, ini, n);
+    resposta[n] = '\0';
+    return 0;
+}
+
 /* Monta o prompt da conversa: a fala do usuário preparada
  * (gírias expandidas, sinal final) — o formato do treino sem
  * marcadores de turno (data/dataset-v1-treino.txt, convertido
@@ -1050,10 +1131,19 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                      (unsigned char)pronta[1] <= 0xBE &&
                      (unsigned char)pronta[1] != 0xB7)
                 pronta[1] = (char)((unsigned char)pronta[1] - 0x20);
-            lp = strlen(pronta);
-            if (lp + 2 < sizeof(pronta)) {
-                pronta[lp] = '\n';
-                pronta[lp + 1] = '\0';
+            if (eng->net->formato_tags) {
+                /* Dataset v3: prompt com tags de papel; o modelo
+                 * gera pensamento, <|ABR|>, resposta, <|FIM|>. */
+                char com_tags[4096];
+                snprintf(com_tags, sizeof(com_tags),
+                         "<|PROMPT|> %s\n<|THINK|>", pronta);
+                snprintf(pronta, sizeof(pronta), "%s", com_tags);
+            } else {
+                lp = strlen(pronta);
+                if (lp + 2 < sizeof(pronta)) {
+                    pronta[lp] = '\n';
+                    pronta[lp + 1] = '\0';
+                }
             }
             n_prompt = codificar_prompt_modo(eng->vocab, pronta,
                                              prompt_ids, 512);
@@ -1091,7 +1181,8 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
             n_gerados = atn_gerar(eng->net->attn, prompt_ids,
                                   (size_t)n_prompt, CHAT_MAX_TOKENS,
                                   out_ids, passos_atn, CHAT_MAX_STEPS,
-                                  &n_passos_atn, 0.7, 10, 1);
+                                  &n_passos_atn, 0.7, 10,
+                                  eng->net->formato_tags ? 0 : 1);
             n_steps = n_passos_atn;
             for (pi = 0; pi < n_passos_atn && pi < CHAT_MAX_STEPS; pi++) {
                 int ci;
@@ -1110,6 +1201,34 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                     steps[pi].cand_prob[ci] =
                         passos_atn[pi].cand_prob[ci];
                 }
+            }
+            if (eng->net->formato_tags && n_gerados > 0) {
+                /* Parse das tags: pensamento separado, resposta
+                 * limpa (sem <|FIM|>, sem pensamento vazado). */
+                char gerado[CHAT_ANSWER_MAX];
+                if (decodificar_resposta_modo(eng->vocab, out_ids,
+                                              (size_t)n_gerados,
+                                              gerado,
+                                              sizeof(gerado)) != 0 ||
+                    separar_tags(gerado, out->pensamento,
+                                 sizeof(out->pensamento),
+                                 out->answer,
+                                 sizeof(out->answer)) != 0) {
+                    snprintf(out->answer, sizeof(out->answer), "%s",
+                             CHAT_FALLBACK);
+                    out->n_steps = 0;
+                    goto fim;
+                }
+                out->usou_tags = 1;
+                offset = 0;
+                n_cortados = (size_t)n_gerados;
+                /* Passos verbosos e resposta já resolvidos: pula
+                 * o corte genérico e a decodificação comum. */
+                if (n_steps > CHAT_MAX_STEPS)
+                    n_steps = CHAT_MAX_STEPS;
+                memcpy(out->steps, steps, n_steps * sizeof(GenStep));
+                out->n_steps = n_steps;
+                goto fim;
             }
             n_cortados = (n_gerados > 0)
                              ? gen_cut_sentence_skip(eng->vocab, out_ids,

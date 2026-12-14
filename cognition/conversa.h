@@ -117,6 +117,12 @@ typedef struct {
     double energia;             /* homeostase */
     int precisa_dormir;         /* necessidade de consolidação */
     char answer[CHAT_ANSWER_MAX];
+    /* Pensamento gerado pelos neurônios (dataset v3 com tags):
+     * o trecho entre <|THINK|> e <|ABR|> da geração, separado
+     * da resposta — aparece no "pensando", nunca vaza para a
+     * resposta. Vazio em modelo sem tags. */
+    char pensamento[512];
+    int usou_tags;              /* 1 = prompt/parse com tags */
     GenStep steps[CHAT_MAX_STEPS];
     size_t n_steps;             /* passos verbosos (0 quando é fato
                                  * ou "não sei") */

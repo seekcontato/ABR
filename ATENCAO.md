@@ -172,3 +172,17 @@ os parâmetros e ~13× a geração. O vencedor 4/3/96 virou o
 nos dois; conhecimento continua com semântica inventada. O
 gargalo segue sendo dado (e agora também a diluição do diálogo
 no corpus), não arquitetura.
+
+## Dataset v3 com tags (2026-12-14)
+
+Mesmo 4/3/96, dado reestruturado em blocos com marcadores de
+papel + pensamento recuperado + visão (8.912 blocos; ver
+`data/dataset-v3-README.md`). Prova segurada 10%: 1,7541
+(ép.1) → **0,8889** (29 épocas, teto de 140 passos/época,
+continuações após reinício do ambiente com Adam novo) + 6
+épocas de ajuste em tudo. O número não é comparável ao 1,2560
+do v2: tags e pensamento são tokens muito previsíveis (perda
+por seção: pensamento 0,106; resposta 0,723; corpus 1,471).
+Estrutura gerada completa em 98% de 120 prompts da prova;
+significado continua o gargalo (harness forma vs significado:
+fato_treino 0/5, fato_fora 0/4 honesto — ver MELHORIAS-ABR.md).
