@@ -62,7 +62,7 @@ modulação freia, não zera, a deriva nesta prova.
 
 ## Etapa 2 — Hipocampo episódico
 
-Índice rápido de até 256 episódios (anel): cada troca vira padrão
+Índice rápido de até 512 episódios (anel): cada troca vira padrão
 esparso de palavras (hashes) com assinatura própria (separação:
 episódios parecidos não colidem) e saliência, gravado em **uma
 exposição**. Os neurônios do padrão são estimulados na região de

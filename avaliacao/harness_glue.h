@@ -14,6 +14,9 @@ int abr_harness_init(const char *modelo, const char *conceitos,
 /* Responde pelo caminho real (ment_reply). 1 = ok. */
 int abr_harness_responder(const char *pergunta, char *resposta,
                           size_t cap);
+/* Zera memória/hipocampo/gânglios entre sondas: cada sonda mede
+ * o modelo, não o acúmulo das sondas anteriores. */
+void abr_harness_reset(void);
 void abr_harness_fim(void);
 
 #endif

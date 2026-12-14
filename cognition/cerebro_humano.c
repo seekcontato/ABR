@@ -547,10 +547,16 @@ int ch_dormir(CerebroHumano *ch, AutoregressiveNet *net,
     return 0;
 }
 
-/* ---------------- persistência ---------------- */
+/* ---------------- persistência ----------------
+ * v1 (até 2026-12-14): dump cru da struct com anel de 256
+ * episódios. v2: campos um a um com contadores — o anel pode
+ * crescer (512) sem quebrar o arquivo do telefone, e o loader
+ * aceita o v1 migrando os episódios na ordem do anel. Salvar é
+ * sempre v2, atômico (.tmp + rename). */
 
 #define CH_MAGIC "ABRCH001"
-#define CH_VERSAO 1u
+#define CH_VERSAO 2u
+#define CH_V1_EPISODIOS 256
 
 static uint32_t fnv32(const unsigned char *p, size_t n)
 {
@@ -563,22 +569,132 @@ static uint32_t fnv32(const unsigned char *p, size_t n)
     return h;
 }
 
+/* Layout v1 exato (anel de 256) para migração. */
+typedef struct {
+    char fala[256];
+    char resposta[512];
+    uint32_t palavras[CH_EP_PALAVRAS];
+    size_t n_palavras;
+    uint64_t assinatura;
+    double saliencia;
+    uint64_t tick;
+} ChEpisodioV1;
+typedef struct {
+    Neuromoduladores mod;
+    struct {
+        ChEpisodioV1 eps[CH_V1_EPISODIOS];
+        size_t n;
+        size_t proximo;
+        uint64_t tick;
+    } hip;
+    GangliosBase gan;
+    Homeostase hom;
+} CerebroHumanoV1;
+
+typedef struct {
+    FILE *f;
+    uint32_t checksum;
+    int erro;
+} EscritorV2;
+
+static void esc( EscritorV2 *e, const void *p, size_t n)
+{
+    if (e->erro)
+        return;
+    if (fwrite(p, 1, n, e->f) != n) {
+        e->erro = 1;
+        return;
+    }
+    /* FNV incremental sobre o payload. */
+    {
+        const unsigned char *b = (const unsigned char *)p;
+        size_t i;
+        for (i = 0; i < n; i++) {
+            e->checksum ^= b[i];
+            e->checksum *= 16777619u;
+        }
+    }
+}
+static void esc_u32(EscritorV2 *e, uint32_t v) { esc(e, &v, 4); }
+static void esc_u64(EscritorV2 *e, uint64_t v) { esc(e, &v, 8); }
+static void esc_f64(EscritorV2 *e, double v) { esc(e, &v, 8); }
+static void esc_str(EscritorV2 *e, const char *s, size_t cap)
+{
+    uint32_t len = (uint32_t)strlen(s);
+    if (len >= cap)
+        len = (uint32_t)cap - 1;
+    esc_u32(e, len);
+    esc(e, s, len);
+}
+
 int ch_salvar(const CerebroHumano *ch, const char *path)
 {
     FILE *f;
     char tmp[1024];
-    uint32_t versao = CH_VERSAO, checksum;
+    uint32_t versao = CH_VERSAO;
+    EscritorV2 e;
+    size_t i;
+    long pos_checksum;
     if (!ch || !path)
         return -1;
     snprintf(tmp, sizeof(tmp), "%s.tmp", path);
-    f = fopen(tmp, "wb");
+    f = fopen(tmp, "wb+");
     if (!f)
         return -1;
-    checksum = fnv32((const unsigned char *)ch, sizeof(*ch));
     if (fwrite(CH_MAGIC, 1, 8, f) != 8 ||
-        fwrite(&versao, 4, 1, f) != 1 ||
-        fwrite(&checksum, 4, 1, f) != 1 ||
-        fwrite(ch, sizeof(*ch), 1, f) != 1) {
+        fwrite(&versao, 4, 1, f) != 1) {
+        fclose(f);
+        remove(tmp);
+        return -1;
+    }
+    pos_checksum = ftell(f);
+    {
+        uint32_t zero = 0;
+        if (fwrite(&zero, 4, 1, f) != 1) {
+            fclose(f);
+            remove(tmp);
+            return -1;
+        }
+    }
+    e.f = f;
+    e.checksum = 2166136261u;
+    e.erro = 0;
+    esc_f64(&e, ch->mod.dopamina);
+    esc_f64(&e, ch->mod.acetilcolina);
+    esc_f64(&e, ch->mod.noradrenalina);
+    esc_f64(&e, ch->mod.serotonina);
+    esc_f64(&e, ch->mod.saliencia);
+    esc_u32(&e, (uint32_t)ch->hip.n);
+    esc_u32(&e, (uint32_t)ch->hip.proximo);
+    esc_u64(&e, ch->hip.tick);
+    for (i = 0; i < ch->hip.n && i < CH_MAX_EPISODIOS; i++) {
+        const ChEpisodio *ep = &ch->hip.eps[i];
+        size_t k;
+        esc_str(&e, ep->fala, sizeof(ep->fala));
+        esc_str(&e, ep->resposta, sizeof(ep->resposta));
+        esc_u32(&e, (uint32_t)ep->n_palavras);
+        for (k = 0; k < CH_EP_PALAVRAS; k++)
+            esc_u32(&e, ep->palavras[k]);
+        esc_u64(&e, ep->assinatura);
+        esc_f64(&e, ep->saliencia);
+        esc_u64(&e, ep->tick);
+    }
+    esc_u32(&e, (uint32_t)ch->gan.n);
+    for (i = 0; i < ch->gan.n && i < CH_MAX_VALORES; i++) {
+        const ChValor *v = &ch->gan.valores[i];
+        esc_u64(&e, v->chave_fala);
+        esc_u64(&e, v->chave_resposta);
+        esc_str(&e, v->resposta, sizeof(v->resposta));
+        esc_f64(&e, v->valor);
+        esc_u32(&e, (uint32_t)v->usos);
+        esc_u32(&e, (uint32_t)v->sucessos);
+    }
+    esc_f64(&e, ch->hom.energia);
+    esc_f64(&e, ch->hom.necessidade_sono);
+    esc_u64(&e, ch->hom.turnos);
+    esc_u64(&e, ch->hom.episodios_desde_sono);
+    if (e.erro || fseek(f, pos_checksum, SEEK_SET) != 0 ||
+        fwrite(&e.checksum, 4, 1, f) != 1) {
         fclose(f);
         remove(tmp);
         return -1;
@@ -590,12 +706,166 @@ int ch_salvar(const CerebroHumano *ch, const char *path)
     return 0;
 }
 
+typedef struct {
+    FILE *f;
+    uint32_t checksum;
+    int erro;
+} LeitorV2;
+
+static void ler(LeitorV2 *l, void *p, size_t n)
+{
+    if (l->erro)
+        return;
+    if (fread(p, 1, n, l->f) != n) {
+        l->erro = 1;
+        return;
+    }
+    {
+        const unsigned char *b = (const unsigned char *)p;
+        size_t i;
+        for (i = 0; i < n; i++) {
+            l->checksum ^= b[i];
+            l->checksum *= 16777619u;
+        }
+    }
+}
+static uint32_t ler_u32(LeitorV2 *l)
+{
+    uint32_t v = 0;
+    ler(l, &v, 4);
+    return v;
+}
+static uint64_t ler_u64(LeitorV2 *l)
+{
+    uint64_t v = 0;
+    ler(l, &v, 8);
+    return v;
+}
+static double ler_f64(LeitorV2 *l)
+{
+    double v = 0;
+    ler(l, &v, 8);
+    return v;
+}
+static void ler_str(LeitorV2 *l, char *dst, size_t cap)
+{
+    uint32_t len = ler_u32(l);
+    if (l->erro || len >= cap) {
+        l->erro = 1;
+        dst[0] = '\0';
+        return;
+    }
+    ler(l, dst, len);
+    dst[len] = '\0';
+}
+
+static int carregar_v2(CerebroHumano *ch, FILE *f, uint32_t checksum)
+{
+    LeitorV2 l;
+    CerebroHumano novo;
+    uint32_t n, i;
+    ch_init(&novo);
+    l.f = f;
+    l.checksum = 2166136261u;
+    l.erro = 0;
+    novo.mod.dopamina = ler_f64(&l);
+    novo.mod.acetilcolina = ler_f64(&l);
+    novo.mod.noradrenalina = ler_f64(&l);
+    novo.mod.serotonina = ler_f64(&l);
+    novo.mod.saliencia = ler_f64(&l);
+    n = ler_u32(&l);
+    novo.hip.proximo = ler_u32(&l);
+    novo.hip.tick = ler_u64(&l);
+    if (n > CH_MAX_EPISODIOS || novo.hip.proximo >= CH_MAX_EPISODIOS)
+        return -1;
+    novo.hip.n = n;
+    for (i = 0; i < n; i++) {
+        ChEpisodio *ep = &novo.hip.eps[i];
+        size_t k;
+        ler_str(&l, ep->fala, sizeof(ep->fala));
+        ler_str(&l, ep->resposta, sizeof(ep->resposta));
+        ep->n_palavras = ler_u32(&l);
+        if (ep->n_palavras > CH_EP_PALAVRAS)
+            return -1;
+        for (k = 0; k < CH_EP_PALAVRAS; k++)
+            ep->palavras[k] = ler_u32(&l);
+        ep->assinatura = ler_u64(&l);
+        ep->saliencia = ler_f64(&l);
+        ep->tick = ler_u64(&l);
+    }
+    n = ler_u32(&l);
+    if (n > CH_MAX_VALORES)
+        return -1;
+    novo.gan.n = n;
+    for (i = 0; i < n; i++) {
+        ChValor *v = &novo.gan.valores[i];
+        v->chave_fala = ler_u64(&l);
+        v->chave_resposta = ler_u64(&l);
+        ler_str(&l, v->resposta, sizeof(v->resposta));
+        v->valor = ler_f64(&l);
+        v->usos = (int)ler_u32(&l);
+        v->sucessos = (int)ler_u32(&l);
+    }
+    novo.hom.energia = ler_f64(&l);
+    novo.hom.necessidade_sono = ler_f64(&l);
+    novo.hom.turnos = ler_u64(&l);
+    novo.hom.episodios_desde_sono = ler_u64(&l);
+    if (l.erro || l.checksum != checksum)
+        return -1;
+    *ch = novo;
+    return 0;
+}
+
+static int carregar_v1(CerebroHumano *ch, FILE *f, uint32_t checksum)
+{
+    CerebroHumanoV1 *lido =
+        (CerebroHumanoV1 *)malloc(sizeof(CerebroHumanoV1));
+    CerebroHumano novo;
+    size_t i;
+    if (!lido)
+        return -1;
+    if (fread(lido, sizeof(*lido), 1, f) != 1 ||
+        fnv32((const unsigned char *)lido, sizeof(*lido)) != checksum ||
+        lido->hip.n > CH_V1_EPISODIOS ||
+        lido->hip.proximo >= CH_V1_EPISODIOS ||
+        lido->gan.n > CH_MAX_VALORES) {
+        free(lido);
+        return -1;
+    }
+    ch_init(&novo);
+    novo.mod = lido->mod;
+    novo.gan = lido->gan;
+    novo.hom = lido->hom;
+    novo.hip.tick = lido->hip.tick;
+    /* Migra na ordem cronológica do anel antigo para o começo do
+     * anel novo: o mais velho em eps[0], proximo depois do último. */
+    for (i = 0; i < lido->hip.n; i++) {
+        size_t idx = lido->hip.n < CH_V1_EPISODIOS
+            ? i
+            : (lido->hip.proximo + i) % CH_V1_EPISODIOS;
+        const ChEpisodioV1 *v1 = &lido->hip.eps[idx];
+        ChEpisodio *ep = &novo.hip.eps[i];
+        memcpy(ep->fala, v1->fala, sizeof(ep->fala));
+        memcpy(ep->resposta, v1->resposta, sizeof(ep->resposta));
+        memcpy(ep->palavras, v1->palavras, sizeof(ep->palavras));
+        ep->n_palavras = v1->n_palavras;
+        ep->assinatura = v1->assinatura;
+        ep->saliencia = v1->saliencia;
+        ep->tick = v1->tick;
+    }
+    novo.hip.n = lido->hip.n;
+    novo.hip.proximo = lido->hip.n % CH_MAX_EPISODIOS;
+    free(lido);
+    *ch = novo;
+    return 0;
+}
+
 int ch_carregar(CerebroHumano *ch, const char *path)
 {
     FILE *f;
     char magic[9];
     uint32_t versao, checksum;
-    CerebroHumano lido;
+    int rc;
     if (!ch || !path)
         return -1;
     f = fopen(path, "rb");
@@ -607,21 +877,17 @@ int ch_carregar(CerebroHumano *ch, const char *path)
     }
     magic[8] = '\0';
     if (strcmp(magic, CH_MAGIC) != 0 ||
-        fread(&versao, 4, 1, f) != 1 || versao != CH_VERSAO ||
-        fread(&checksum, 4, 1, f) != 1 ||
-        fread(&lido, sizeof(lido), 1, f) != 1) {
+        fread(&versao, 4, 1, f) != 1 ||
+        fread(&checksum, 4, 1, f) != 1) {
         fclose(f);
         return -1;
     }
+    if (versao == 1)
+        rc = carregar_v1(ch, f, checksum);
+    else if (versao == CH_VERSAO)
+        rc = carregar_v2(ch, f, checksum);
+    else
+        rc = -1;
     fclose(f);
-    if (fnv32((const unsigned char *)&lido, sizeof(lido)) != checksum)
-        return -1;
-    /* Sanidade dos contadores (arquivo de outra versão do struct
-     * com o mesmo tamanho não pode quebrar os anéis). */
-    if (lido.hip.n > CH_MAX_EPISODIOS ||
-        lido.hip.proximo >= CH_MAX_EPISODIOS ||
-        lido.gan.n > CH_MAX_VALORES)
-        return -1;
-    *ch = lido;
-    return 0;
+    return rc;
 }

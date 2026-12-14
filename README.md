@@ -534,12 +534,12 @@ versão continua 0.9.3:
 - **Autobiografia sobre o hipocampo real**
   (`identity/autobiografia.c`): "o que você lembra de mim?" e
   `abr autobiografia [hipocampo.bin] [log] [vm-plugins.txt]`
-  resumem os episódios REAIS do hipocampo (anel de 256,
+  resumem os episódios REAIS do hipocampo (anel de 512,
   incluindo os sensoriais que a VM grava), com contagem,
   primeiro/último episódio, temas recorrentes, falas do log e
   associações aprendidas pela VM. `/autobiografia` no conversar
   e no chat web. É contagem e recuperação — não memória vivida,
-  e o anel só guarda os 256 episódios mais recentes.
+  e o anel só guarda os 512 episódios mais recentes.
 - **SGC — Sistema de Geração Contínua** (`language/sgc.c`):
   várias frases em sequência com estado (a janela avança frase
   a frase, inclusive nas rejeitadas), checagem de coerência
@@ -602,9 +602,11 @@ caracteres: 500 épocas no dataset do Sergio estacionaram a
 perda em 1,8944 e a geração saía sopa de letras. A atenção
 causal (`network/atencao.c`, transformer pequeno do zero, sem
 biblioteca externa e sem modelo externo) põe a ordem no
-cálculo: 4 cabeças, dim 96, 3 camadas, contexto 224
-caracteres, 369.729 parâmetros (1,41 MiB de pesos, cache KV
-0,49 MiB), formato de checkpoint v6 (v1–v5 continuam
+cálculo: 4 cabeças, dim 96, 3 camadas, contexto 448
+caracteres (expandido de 224 em 2026-12-14 com pesos preservados
+e posicionais interpolados — `--contexto=448` no continuar),
+391.233 parâmetros (1,49 MiB de pesos, cache KV
+0,98 MiB), formato de checkpoint v6 (v1–v5 continuam
 carregando). Criar: `./abr treinar data/dataset-v1-treino.txt
 60 conversa.bin --atencao`. A escala é configurável
 (`--cabecas=N --camadas=N --dim=N --contexto=N --ff=N`,

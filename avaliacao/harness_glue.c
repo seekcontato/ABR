@@ -89,6 +89,16 @@ int abr_harness_responder(const char *pergunta, char *resposta,
     return 1;
 }
 
+void abr_harness_reset(void)
+{
+    if (!pronto)
+        return;
+    mem_free(&mem);
+    mem_init(&mem);
+    ch_init(&eng.ch);
+    cog_attach_identity(&eng, &identidade);
+}
+
 void abr_harness_fim(void)
 {
     pronto = 0;

@@ -72,6 +72,23 @@ int main(int argc, char **argv)
                     printf("[vazada/dedup] %s\n", s.pergunta);
                 } else {
                     char resp[2048], rn[2048];
+                    /* Cada sonda começa limpa; o prelúdio (trocas
+                     * anteriores separadas por " || ") roda antes
+                     * para sondas de referência/contexto. */
+                    abr_harness_reset();
+                    if (s.preludio[0]) {
+                        char pre[1024], lixo[2048];
+                        char *p = pre;
+                        snprintf(pre, sizeof pre, "%s", s.preludio);
+                        while (p && *p) {
+                            char *sep = strstr(p, " || ");
+                            if (sep)
+                                *sep = '\0';
+                            abr_harness_responder(p, lixo,
+                                                  sizeof lixo);
+                            p = sep ? sep + 4 : NULL;
+                        }
+                    }
                     if (!abr_harness_responder(s.pergunta, resp,
                                                sizeof resp)) {
                         falhas++;
@@ -84,6 +101,13 @@ int main(int argc, char **argv)
                         else if (r == SONDA_NAO_SEI) cel[cat].nao_sei++;
                         else cel[cat].vazia++;
                         total++;
+                        tag_leak += sonda_contar_tag_leak(rn);
+                        if (cat != 4) {
+                            int at = sonda_contar_atratores(rn);
+                            atratores += at;
+                            if (at > 0)
+                                resp_com_atrator++;
+                        }
                         printf("[%s] %s\n    -> %s\n", nomes[cat],
                                s.pergunta, resp);
                     }

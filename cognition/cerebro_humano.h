@@ -45,7 +45,7 @@
 #include "network/autoregressive.h"
 #include "language/vocabulary.h"
 
-#define CH_MAX_EPISODIOS 256   /* episódios no hipocampo (anel) */
+#define CH_MAX_EPISODIOS 512   /* episódios no hipocampo (anel; 256->512 em 2026-12-14, formato v2 com migração do v1) */
 #define CH_MAX_VALORES 256     /* pares (fala,resposta) nos gânglios */
 #define CH_EP_PALAVRAS 24      /* hashes de palavras por episódio */
 #define CH_HIPOCAMPO_PATH "hipocampo.bin"

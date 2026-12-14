@@ -153,6 +153,8 @@ int sonda_parse(const char *bloco, Sonda *out)
         campo(linha, "Criterio:", out->criterio, sizeof out->criterio);
         campo(linha, "Categoria:", out->categoria,
               sizeof out->categoria);
+        campo(linha, "Preludio:", out->preludio,
+              sizeof out->preludio);
         if (!fim)
             break;
         p = fim + 1;

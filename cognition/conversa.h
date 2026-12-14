@@ -123,6 +123,10 @@ typedef struct {
      * resposta. Vazio em modelo sem tags. */
     char pensamento[512];
     int usou_tags;              /* 1 = prompt/parse com tags */
+    int n_historico;            /* trocas anteriores no prompt
+                                 * (<|HISTORICO|>, contexto maior) */
+    int usou_memoria_episodica; /* 1 = episódio do hipocampo entrou
+                                 * como <|MEMORIA|> no prompt */
     GenStep steps[CHAT_MAX_STEPS];
     size_t n_steps;             /* passos verbosos (0 quando é fato
                                  * ou "não sei") */

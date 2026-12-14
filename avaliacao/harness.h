@@ -17,6 +17,9 @@ typedef struct {
     char criterio[32];   /* exata | contem | honesta | nao_conter */
     char categoria[32];  /* fato_treino | fato_fora | identidade |
                             conta | conversa */
+    char preludio[1024]; /* trocas anteriores separadas por " || "
+                            (sonda de referência/contexto maior);
+                            vazio = sonda única */
 } Sonda;
 
 typedef enum {

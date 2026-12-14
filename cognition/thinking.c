@@ -1002,7 +1002,7 @@ int cog_ask(CogEngine *e, const char *question, CogAnswer *ans)
     /* Identidade e autobiografia (portadas da v1.0.0 local):
      * perguntas sobre o próprio ABR não passam pela base — a
      * resposta é a identidade formalizada ou o resumo dos
-     * episódios REAIS do hipocampo (anel de 256, incluindo os
+     * episódios REAIS do hipocampo (anel de 512, incluindo os
      * sensoriais da VM). Sem identidade anexada, "quem é você?"
      * segue o caminho de antes (o corpus de conversa, via
      * chat_reply). A pergunta já virou estímulo; o episódio da

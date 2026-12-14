@@ -199,7 +199,8 @@ static void limpar_tags(char *texto)
 {
     static const char *const tags[] = {
         "<|PROMPT|>", "<|THINK|>", "<|ABR|>", "<|FIM|>",
-        "<|VISAO|>", "<|TEXTO|>", "<|CONTINUA|>", NULL
+        "<|VISAO|>", "<|TEXTO|>", "<|CONTINUA|>",
+        "<|HISTORICO|>", "<|MEMORIA|>", NULL
     };
     size_t i;
     for (i = 0; tags[i]; i++) {
@@ -295,6 +296,107 @@ static int separar_tags(const char *gerado, char *pensamento,
     limpar_tags(resposta);
     if (resposta[0] == '\0')
         return -1;
+    return 0;
+}
+
+
+/* ---------------- histórico e memória no prompt ----------------
+ * Contexto de memória maior (pedido do Sergio, 2026-12-14: "ele é
+ * um cérebro, não é para ter limitações de memórias"). Três
+ * camadas, todas com orçamento medido: a janela de atenção
+ * (expandível, ver atn_expandir_contexto), as últimas trocas da
+ * conversa como <|HISTORICO|> e um episódio recuperado do
+ * hipocampo como <|MEMORIA|> quando a fala pede lembrança. O
+ * formato é o mesmo do lote de treino multiturno (dataset v6):
+ * o modelo aprende a usar o histórico, não só a vê-lo. */
+
+static void limpar_para_contexto(const char *src, char *dst, size_t cap)
+{
+    size_t i;
+    snprintf(dst, cap, "%s", src ? src : "");
+    limpar_tags(dst);
+    for (i = 0; dst[i]; i++)
+        if (dst[i] == '\n' || dst[i] == '\r' || dst[i] == '|')
+            dst[i] = ' ';
+}
+
+/* Episódio do hipocampo por ordem cronológica (0 = mais velho
+ * guardado). O anel guarda em eps[proximo] o próximo a sair. */
+static const ChEpisodio *hip_cronologico(const CerebroHumano *ch,
+                                         size_t ordem)
+{
+    size_t idx;
+    if (!ch || ordem >= ch->hip.n)
+        return NULL;
+    if (ch->hip.n < CH_MAX_EPISODIOS)
+        idx = ordem;
+    else
+        idx = (ch->hip.proximo + ordem) % CH_MAX_EPISODIOS;
+    return &ch->hip.eps[idx];
+}
+
+/* Monta "<|HISTORICO|> senhor: ... abr: ... | senhor: ... abr: ..."
+ * com as últimas trocas que couberem no orçamento (recentes
+ * primeiro; no máximo 3). Devolve quantas trocas entraram. */
+static int montar_historico(const CogEngine *eng, size_t orcamento,
+                            char *out, size_t out_size)
+{
+    char trechos[3][1024];
+    int n_trechos = 0, usados = 0;
+    size_t total, k;
+    out[0] = '\0';
+    if (!eng || orcamento < 60 || out_size < 64)
+        return 0;
+    for (k = 0; k < 3 && k < eng->ch.hip.n; k++) {
+        const ChEpisodio *ep =
+            hip_cronologico(&eng->ch, eng->ch.hip.n - 1 - k);
+        char fala[160], resp[128]; /* truncado: a fala do Senhor
+                                     * importa mais que a resposta
+                                     * longa do conceito */
+        if (!ep || !ep->fala[0] || !ep->resposta[0])
+            continue;
+        limpar_para_contexto(ep->fala, fala, sizeof(fala));
+        limpar_para_contexto(ep->resposta, resp, sizeof(resp));
+        snprintf(trechos[n_trechos], sizeof(trechos[0]),
+                 "senhor: %s abr: %s", fala, resp);
+        n_trechos++;
+    }
+    total = strlen("<|HISTORICO|> ");
+    /* Entra do mais recente para trás enquanto couber; a ordem no
+     * texto é cronológica. */
+    while (usados < n_trechos &&
+           total + strlen(trechos[usados]) + 3 <= orcamento) {
+        total += strlen(trechos[usados]) + 3;
+        usados++;
+    }
+    if (usados == 0)
+        return 0;
+    snprintf(out, out_size, "<|HISTORICO|> ");
+    for (k = (size_t)usados; k > 0; k--) {
+        if (k < (size_t)usados)
+            strncat(out, " | ", out_size - strlen(out) - 1);
+        strncat(out, trechos[k - 1], out_size - strlen(out) - 1);
+    }
+    strncat(out, "\n", out_size - strlen(out) - 1);
+    return usados;
+}
+
+/* 1 se a fala pede lembrança/referência ao passado (aí o episódio
+ * recuperado entra como <|MEMORIA|>). */
+static int pede_memoria(const char *fala)
+{
+    static const char *const marcas[] = {
+        "lembra", "lembrar", "ontem", "antes", "você disse",
+        "vc disse", "falamos", "conversamos", "naquela", "aquele dia",
+        "outra vez", "de novo aquilo", NULL
+    };
+    char dobrada[1024];
+    size_t i;
+    snprintf(dobrada, sizeof(dobrada), "%s", fala ? fala : "");
+    dobrar_local(dobrada);
+    for (i = 0; marcas[i]; i++)
+        if (strstr(dobrada, marcas[i]))
+            return 1;
     return 0;
 }
 
@@ -881,6 +983,9 @@ int chat_ensinar(CogEngine *eng, const char *alvo,
 
 int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
 {
+    char memoria_fala[256] = "";
+    char memoria_resp[512] = "";
+    double memoria_sim = 0.0;
     int rec_ids[REC_MAX_PALAVRAS];
     size_t n_rec = 0;
     RecResultado rec;
@@ -1016,7 +1121,15 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
     /* Identidade/autobiografia (portadas da v1.0.0 local): a
      * resposta já veio pronta do motor — identidade formalizada
      * ou resumo do hipocampo —, não é fato da base nem geração. */
-    if (out->cog.identidade || out->cog.bio) {
+    /* Pergunta de lembrança com episódio guardado: quem responde
+     * é a geração com <|MEMORIA|>/<|HISTORICO|>, não o conceito
+     * que casou por uma palavra ("lembra" -> Cérebro) nem o resumo
+     * autobiográfico. */
+    int referencia_memoria = pede_memoria(fala) && eng->ch.hip.n > 0 &&
+        !strstr(fala, "lembra de mim") &&
+        !strstr(fala, "o que você lembra") &&
+        !strstr(fala, "o que vc lembra");
+    if (out->cog.identidade || (out->cog.bio && !referencia_memoria)) {
         out->from_fact = 1;
         out->from_identity = out->cog.identidade;
         out->bio = out->cog.bio;
@@ -1048,7 +1161,7 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
     }
 
     /* Achou conceito: a resposta é o fato da base. */
-    if (out->cog.found) {
+    if (out->cog.found && !referencia_memoria) {
         out->from_fact = 1;
         snprintf(out->answer, sizeof(out->answer), "%s",
                  out->cog.answer);
@@ -1064,6 +1177,10 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
         ChEpisodio ep;
         double sim = 0.0;
         if (ch_hip_recuperar(&eng->ch, fala, &ep, &sim)) {
+            snprintf(memoria_fala, sizeof(memoria_fala), "%s", ep.fala);
+            snprintf(memoria_resp, sizeof(memoria_resp), "%s",
+                     ep.resposta);
+            memoria_sim = sim;
             out->hip_recuperado = 1;
             out->hip_similaridade = sim;
             snprintf(out->hip_episodio, sizeof(out->hip_episodio),
@@ -1132,7 +1249,7 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
         goto fim;
     }
     if (eng->net && eng->vocab) {
-        int prompt_ids[512];
+        int prompt_ids[1024];
         int out_ids[CHAT_MAX_TOKENS];
         GenStep steps[CHAT_MAX_STEPS];
         size_t n_steps = 0;
@@ -1171,7 +1288,7 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
          * (pergunta, \n, resposta): a palavra de contexto
          * deslocaria o formato que os neurônios aprenderam. */
         if (eng->net->attn) {
-            char pronta[4096];
+            char pronta[8192];
             size_t lp;
             if (preparar_fala(fala, pronta, sizeof(pronta)) != 0) {
                 snprintf(out->answer, sizeof(out->answer), "%s",
@@ -1190,11 +1307,44 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                      (unsigned char)pronta[1] != 0xB7)
                 pronta[1] = (char)((unsigned char)pronta[1] - 0x20);
             if (eng->net->formato_tags) {
-                /* Dataset v3: prompt com tags de papel; o modelo
-                 * gera pensamento, <|ABR|>, resposta, <|FIM|>. */
-                char com_tags[4096];
+                /* Dataset v3+: prompt com tags de papel; o modelo
+                 * gera pensamento, <|ABR|>, resposta, <|FIM|>.
+                 * Contexto maior (v6): <|MEMORIA|> (episódio do
+                 * hipocampo, quando a fala pede lembrança e a
+                 * recuperação foi forte) e <|HISTORICO|> (últimas
+                 * trocas) entram antes, dentro do orçamento da
+                 * janela — reserva ~110 caracteres para pensamento
+                 * + resposta. Sem histórico, o prompt é o de
+                 * sempre (harness de sonda única não muda). */
+                char com_tags[8192];
+                char historico[3072];
+                char memoria[1024];
+                size_t janela = eng->net->attn
+                    ? (size_t)eng->net->attn->contexto : 224;
+                size_t reserva = strlen(pronta) + 100;
+                size_t orcamento = janela > reserva
+                    ? janela - reserva : 0;
+                memoria[0] = '\0';
+                if (memoria_fala[0] && memoria_sim >= 0.35 &&
+                    pede_memoria(fala) && orcamento > 80) {
+                    char mf[320], mr[512];
+                    limpar_para_contexto(memoria_fala, mf, sizeof(mf));
+                    limpar_para_contexto(memoria_resp, mr, sizeof(mr));
+                    snprintf(memoria, sizeof(memoria),
+                             "<|MEMORIA|> senhor disse: %s; "
+                             "abr respondeu: %s\n", mf, mr);
+                    if (strlen(memoria) > orcamento) {
+                        memoria[0] = '\0';
+                    } else {
+                        orcamento -= strlen(memoria);
+                        out->usou_memoria_episodica = 1;
+                    }
+                }
+                out->n_historico = montar_historico(
+                    eng, orcamento, historico, sizeof(historico));
                 snprintf(com_tags, sizeof(com_tags),
-                         "<|PROMPT|> %s\n<|THINK|>", pronta);
+                         "%s%s<|PROMPT|> %s\n<|THINK|>",
+                         memoria, historico, pronta);
                 snprintf(pronta, sizeof(pronta), "%s", com_tags);
             } else {
                 lp = strlen(pronta);
@@ -1204,7 +1354,7 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                 }
             }
             n_prompt = codificar_prompt_modo(eng->vocab, pronta,
-                                             prompt_ids, 512);
+                                             prompt_ids, 1024);
         } else {
             n_prompt = montar_prompt_contexto(eng->vocab, eng->mem, fala,
                                               prompt_ids, 512);
