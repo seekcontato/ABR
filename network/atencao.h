@@ -158,3 +158,11 @@ int atn_gerar(AtencaoNet *net, const int *prompt_ids, size_t n_prompt,
               int parar_nova_linha);
 
 #endif /* ABR_ATENCAO_H */
+
+/* Expande a janela de contexto preservando os pesos treinados:
+ * embeddings de token e camadas copiados intactos; embeddings
+ * posicionais interpolados linearmente da janela antiga para a
+ * nova (posição relativa preservada). Adam é descartado (retomar
+ * treino recomeça o otimizador, como na carga). Novo contexto tem
+ * que ser maior que o atual. Retorna 0 ou -1. */
+int atn_expandir_contexto(AtencaoNet *net, int novo_contexto);

@@ -1493,3 +1493,62 @@ erro:
     cache_free(&c);
     return -1;
 }
+
+int atn_expandir_contexto(AtencaoNet *net, int novo_contexto)
+{
+    AtencaoNet novo;
+    size_t D, resto;
+    int i, d;
+    if (!net || !net->params || novo_contexto <= net->contexto ||
+        novo_contexto > 4096)
+        return -1;
+    memset(&novo, 0, sizeof(novo));
+    novo.vocab = net->vocab;
+    novo.contexto = novo_contexto;
+    novo.dim = net->dim;
+    novo.cabecas = net->cabecas;
+    novo.camadas = net->camadas;
+    novo.ff = net->ff;
+    novo.rng = net->rng;
+    novo.adam_t = net->adam_t;
+    novo.n_params = total_params(&novo);
+    novo.params = (float *)calloc(novo.n_params, sizeof(float));
+    if (!novo.params)
+        return -1;
+    D = (size_t)net->dim;
+    /* Embeddings de token intactos. */
+    memcpy(novo.params, net->params, (size_t)net->vocab * D * sizeof(float));
+    /* Posicionais interpolados: posição nova i lê a antiga
+     * i*(velho-1)/(novo-1), mistura linear dos vizinhos. */
+    {
+        float *pos_velho = emb_pos(net, net->params);
+        float *pos_novo = emb_pos(&novo, novo.params);
+        for (i = 0; i < novo_contexto; i++) {
+            double x = (double)i * (net->contexto - 1) /
+                       (double)(novo_contexto - 1);
+            int i0 = (int)x;
+            int i1 = i0 + 1 < net->contexto ? i0 + 1 : i0;
+            float frac = (float)(x - i0);
+            for (d = 0; d < net->dim; d++)
+                pos_novo[(size_t)i * D + d] =
+                    pos_velho[(size_t)i0 * D + d] * (1.0f - frac) +
+                    pos_velho[(size_t)i1 * D + d] * frac;
+        }
+    }
+    /* Camadas + norma final + viés: bloco contíguo depois dos
+     * posicionais, copiado intacto. */
+    resto = net->n_params - (size_t)net->vocab * D -
+            (size_t)net->contexto * D;
+    memcpy(novo.params + (size_t)novo.vocab * D +
+               (size_t)novo.contexto * D,
+           net->params + (size_t)net->vocab * D +
+               (size_t)net->contexto * D,
+           resto * sizeof(float));
+    free(net->params);
+    free(net->adam_m);
+    free(net->adam_v);
+    novo.adam_m = NULL;
+    novo.adam_v = NULL;
+    *net = novo;
+    return 0;
+}

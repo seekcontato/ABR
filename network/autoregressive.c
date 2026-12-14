@@ -371,6 +371,25 @@ int ar_atencao_ativar_config(AutoregressiveNet *net, int contexto,
     return 0;
 }
 
+int ar_atencao_expandir_contexto(AutoregressiveNet *net,
+                                 int novo_contexto)
+{
+    float *pos;
+    if (!net || !net->attn || novo_contexto <= net->attn->contexto ||
+        novo_contexto > 512)
+        return -1;
+    if (atn_expandir_contexto(net->attn, novo_contexto) != 0)
+        return -1;
+    net->context = net->attn->contexto;
+    pos = (float *)malloc((size_t)net->context * sizeof(float));
+    if (!pos)
+        return -1;
+    free(net->pos_w);
+    net->pos_w = pos;
+    ar_pos_init_linear(net);
+    return 0;
+}
+
 int ar_atencao_ativar(AutoregressiveNet *net)
 {
     return ar_atencao_ativar_config(net, 0, 0, 0, 0, 0);

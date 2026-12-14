@@ -348,3 +348,45 @@ Pergunta: fazer algo
 Esperado: fotossíntese
 Criterio: nao_conter
 Categoria: conversa
+
+[SONDA]
+Preludio: meu gato se chama breg e ele dorme no sofá
+Pergunta: e ele, como tá?
+Esperado: breg
+Criterio: contem
+Categoria: conversa
+
+[SONDA]
+Preludio: amanhã vou visitar minha mãe em duque de caxias
+Pergunta: aonde era a visita mesmo?
+Esperado: duque de caxias
+Criterio: contem
+Categoria: conversa
+
+[SONDA]
+Preludio: meu cachorro late muito de noite
+Pergunta: por que ele late tanto?
+Esperado: cachorro
+Criterio: contem
+Categoria: conversa
+
+[SONDA]
+Preludio: comprei um livro de astronomia ontem
+Pergunta: qual é o assunto do livro?
+Esperado: astronomia
+Criterio: contem
+Categoria: conversa
+
+[SONDA]
+Preludio: minha bicicleta quebrou a corrente
+Pergunta: já arrumou a bicicleta?
+Esperado: bicicleta
+Criterio: contem
+Categoria: conversa
+
+[SONDA]
+Preludio: eu gosto de jogar minecraft com meu amigo joão
+Pergunta: lembra qual jogo eu curto?
+Esperado: minecraft
+Criterio: contem
+Categoria: conversa

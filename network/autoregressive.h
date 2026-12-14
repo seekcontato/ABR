@@ -182,6 +182,13 @@ int ar_atencao_ativar_config(AutoregressiveNet *net, int contexto,
                              int dim, int cabecas, int camadas,
                              int ff);
 
+/* Expande a janela de contexto de um modelo de atenção já
+ * treinado (migração honesta: pesos preservados, posicionais
+ * interpolados — ver atn_expandir_contexto). O envelope acompanha
+ * (context/pos_w). Teto 512 do cabeçalho do checkpoint. */
+int ar_atencao_expandir_contexto(AutoregressiveNet *net,
+                                 int novo_contexto);
+
 /* Peso posicional da posição p (0 = mais antiga, context-1 = mais
  * recente): pos_w[p] quando alocado, senão o linear (p+1)/soma(1..K).
  * É o que a importação do cérebro usa para realizar o perfil. */

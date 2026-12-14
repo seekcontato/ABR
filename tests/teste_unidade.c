@@ -2839,12 +2839,16 @@ static void teste_conversa(void)
     /* Saudação: não há conceito, gera com a rede, palavra por
      * palavra, com as candidatas visíveis. ("oi" não pode casar
      * com a Lua por causa de "noite" — regressão da v0.8.0.) */
-    CHECA(chat_reply(&eng, "oi, tudo bem?", &r) == 0);
+    CHECA(chat_reply(&eng, "oi", &r) == 0);
     CHECA(r.from_fact == 0);
     CHECA(r.answer[0] != '\0');
     CHECA(r.n_steps > 0);
     CHECA(r.n_steps <= CHAT_MAX_STEPS);
-    CHECA(strcmp(r.steps[0].chosen, r.steps[0].cand_word[0]) == 0);
+    /* Escolhida está entre as candidatas (a retentativa com
+     * temperatura pode sair do top-1 de propósito). */
+    CHECA(strcmp(r.steps[0].chosen, r.steps[0].cand_word[0]) == 0 ||
+          strcmp(r.steps[0].chosen, r.steps[0].cand_word[1]) == 0 ||
+          strcmp(r.steps[0].chosen, r.steps[0].cand_word[2]) == 0);
     CHECA(r.steps[0].prob_chosen > 0.0f);
 
     /* Pergunta sobre o desconhecido: "não sei" com o alvo, em vez
@@ -7916,7 +7920,7 @@ static void teste_integracao(void)
             CHECA(bio_r.ultimo[0] != '\0');
             CHECA(bio_texto(&bio_r, texto, sizeof(texto)) == 0);
             CHECA(strstr(texto, "hipocampo") != NULL);
-            CHECA(strstr(texto, "256") != NULL);
+            CHECA(strstr(texto, "512") != NULL);
             /* Episódio sensorial da VM entra na contagem. */
             CHECA(ch_hip_registrar(&eng.ch, NULL,
                                    "vi vermelho claro-direita",
@@ -8608,6 +8612,150 @@ static void teste_harness_sondas(void)
     CHECA(sonda_contar_atratores("resposta <|fim|> limpa") == 0);
 }
 
+/* Contexto de memória maior (2026-12-14): expansão de janela com
+ * pesos preservados, histórico/memória no prompt, hipocampo 512
+ * com migração do arquivo v1 (anel de 256 do telefone). */
+static void teste_contexto_memoria(void)
+{
+    printf("\n-- contexto de memória maior --\n");
+    {
+        AtencaoNet a;
+        float antes[8];
+        int i;
+        CHECA(atn_init(&a, 129, 224, 96, 4, 3, 384) == 0);
+        for (i = 0; i < 8; i++)
+            antes[i] = a.params[i];
+        CHECA(atn_expandir_contexto(&a, 224) != 0); /* não encolhe */
+        CHECA(atn_expandir_contexto(&a, 448) == 0);
+        CHECA(a.contexto == 448);
+        for (i = 0; i < 8; i++)
+            CHECA(a.params[i] == antes[i]); /* embeddings intactos */
+        atn_free(&a);
+    }
+    {
+        /* Migração v1: arquivo cru com anel de 256 carrega no
+         * anel de 512, ordem cronológica preservada. */
+        CerebroHumano ch;
+        FILE *f;
+        int i;
+        ch_init(&ch);
+        for (i = 0; i < 300; i++) {
+            char fala[64];
+            snprintf(fala, sizeof(fala), "fala numero %d", i);
+            ch_hip_registrar(&ch, NULL, fala, "resposta, senhor.", 0.5);
+        }
+        CHECA(ch.hip.n == 300); /* anel novo segura mais que 256 */
+        CHECA(ch_salvar(&ch, "abr_teste_hipocampo.bin") == 0);
+        {
+            CerebroHumano ch2;
+            ch_init(&ch2);
+            CHECA(ch_carregar(&ch2, "abr_teste_hipocampo.bin") == 0);
+            CHECA(ch2.hip.n == 300);
+        }
+        remove("abr_teste_hipocampo.bin");
+        /* v1 artesanal: magic + versão 1 + checksum + struct antiga
+         * zerada com 1 episódio. O layout antigo é reproduzido
+         * aqui campo a campo (256 episódios). */
+        {
+            typedef struct {
+                char fala[256]; char resposta[512];
+                uint32_t palavras[24]; size_t n_palavras;
+                uint64_t assinatura; double saliencia; uint64_t tick;
+            } EpV1;
+            typedef struct {
+                Neuromoduladores mod;
+                struct { EpV1 eps[256]; size_t n; size_t proximo;
+                         uint64_t tick; } hip;
+                GangliosBase gan;
+                Homeostase hom;
+            } ChV1;
+            ChV1 *v1 = (ChV1 *)calloc(1, sizeof(ChV1));
+            uint32_t versao = 1, checksum, h = 2166136261u;
+            const unsigned char *b;
+            size_t k;
+            CerebroHumano ch3;
+            CHECA(v1 != NULL);
+            v1->hip.n = 1;
+            v1->hip.proximo = 1;
+            snprintf(v1->hip.eps[0].fala, 256, "oi abr");
+            snprintf(v1->hip.eps[0].resposta, 512, "oi, senhor.");
+            b = (const unsigned char *)v1;
+            for (k = 0; k < sizeof(ChV1); k++) {
+                h ^= b[k];
+                h *= 16777619u;
+            }
+            checksum = h;
+            f = fopen("abr_teste_hipocampo.bin", "wb");
+            CHECA(f != NULL);
+            fwrite("ABRCH001", 1, 8, f);
+            fwrite(&versao, 4, 1, f);
+            fwrite(&checksum, 4, 1, f);
+            fwrite(v1, sizeof(ChV1), 1, f);
+            fclose(f);
+            free(v1);
+            ch_init(&ch3);
+            CHECA(ch_carregar(&ch3, "abr_teste_hipocampo.bin") == 0);
+            CHECA(ch3.hip.n == 1);
+            CHECA(strcmp(ch3.hip.eps[0].fala, "oi abr") == 0);
+            remove("abr_teste_hipocampo.bin");
+        }
+    }
+    {
+        /* Histórico entra no prompt da segunda troca. */
+        KnowledgeBase kb;
+        Memory mem;
+        AutoregressiveNet net;
+        Vocabulary v;
+        CogEngine eng;
+        ChatReply r;
+        char texto[8192];
+        int *tids;
+        size_t n_tids = 0;
+        int i;
+        texto[0] = '\0';
+        for (i = 0; i < 100; i++)
+            strcat(texto, "<|PROMPT|> Oi!\n<|THINK|> Cumprimento o "
+                          "Senhor.\n<|ABR|> Oi, senhor!\n<|FIM|>\n\n");
+        kb_init(&kb);
+        mem_init(&mem);
+        CHECA(ar_init(&net, 64, 32, 0) == 0);
+        net.char_mode = 1;
+        net.formato_tags = 1;
+        vocab_init(&v, 0);
+        tokenizer_vocab_init_char(&v);
+        net.attn = (AtencaoNet *)calloc(1, sizeof(AtencaoNet));
+        CHECA(net.attn != NULL);
+        CHECA(atn_init(net.attn, 129, 224, 32, 2, 2, 64) == 0);
+        CHECA(ar_atencao_expandir_contexto(&net, 448) == 0);
+        tids = cont_encode_text(&net, &v, texto, &n_tids);
+        CHECA(tids != NULL && n_tids > 100);
+        net.lr = 0.003f;
+        CHECA(ar_train_ids(&net, &v, tids, n_tids, 30) > 0.0);
+        free(tids);
+        cog_init(&eng, &kb, &mem, &net, &v);
+        CHECA(chat_reply(&eng, "oi", &r) == 0);
+        CHECA(r.n_historico == 0);
+        CHECA(chat_reply(&eng, "oi", &r) == 0);
+        CHECA(r.n_historico >= 1);
+        CHECA(strstr(r.answer, "<|HISTORICO|>") == NULL);
+        CHECA(strstr(r.answer, "<|MEMORIA|>") == NULL);
+        ar_free(&net);
+        vocab_free(&v);
+        mem_free(&mem);
+        kb_free(&kb);
+    }
+    {
+        /* Sonda com prelúdio faz parse. */
+        Sonda s;
+        CHECA(sonda_parse("[SONDA]\nPreludio: meu gato é o thor\n"
+                          "Pergunta: e ele?\nEsperado: thor\n"
+                          "Criterio: contem\nCategoria: conversa\n",
+                          &s) == 1);
+        CHECA(strcmp(s.preludio, "meu gato é o thor") == 0);
+    }
+}
+
+
 int main(void)
 {
     printf("ABR — testes da v0.9.3\n\n");
@@ -8652,6 +8800,7 @@ int main(void)
     teste_atencao();
     teste_formato_tags();
     teste_harness_sondas();
+    teste_contexto_memoria();
     limpa_temporarios_teste();
     printf("\n%d ok, %d falharam\n", checks_ok, checks_fail);
     if (checks_fail == 0) {

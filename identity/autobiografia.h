@@ -6,7 +6,7 @@
  * Na v1.0.0 local o resumo lia os episódios da memória antiga
  * ("pergunta: ...", "abr disse: ..."). Na base sincronizada a
  * fonte é o hipocampo episódico de verdade
- * (cognition/cerebro_humano.h): anel de 256 episódios
+ * (cognition/cerebro_humano.h): anel de 512 episódios
  * (fala + resposta + saliência + tick), persistido em
  * hipocampo.bin — incluindo os episódios sensoriais que a VM
  * grava ("vi vermelho" / "episodio de VISAO via plugin ...").
@@ -17,7 +17,7 @@
  *
  * Simples e honesto: é contagem e recuperação de episódios
  * registrados, sem inventar lembranças — não é lembrança vivida.
- * O anel guarda só os 256 episódios mais recentes: o resumo diz
+ * O anel guarda só os 512 episódios mais recentes: o resumo diz
  * isso, em vez de fingir uma história completa.
  */
 #ifndef ABR_AUTOBIOGRAFIA_H

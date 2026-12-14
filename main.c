@@ -123,7 +123,7 @@ static void ui_init(void)
 #include "identity/autobiografia.h"
 
 #define ABR_VERSION "0.9.3"
-#define AR_TREINAR_MAX_BYTES (1024 * 1024)  /* arquivo de treino: até 1 MB */
+#define AR_TREINAR_MAX_BYTES (8 * 1024 * 1024)  /* arquivo de treino: até 8 MB (dataset v6 passa de 2 MB) */
 
 /* Extrai a flag --char / --caracteres de argv (a partir de argv[2]):
  * devolve 1 se estava presente (e a remove, compactando argv) ou 0.
@@ -378,6 +378,25 @@ static int aplicar_atencao(AutoregressiveNet *net,
     }
     if (net->attn) {
         AtencaoNet *a = net->attn;
+        /* Contexto maior que o do modelo = migração de janela
+         * (pesos preservados, posicionais interpolados), não
+         * arquitetura nova. Contexto menor continua divergência. */
+        if (pedido->contexto > a->contexto &&
+            !pedido->dim && !pedido->cabecas && !pedido->camadas &&
+            !pedido->ff) {
+            int velho = a->contexto;
+            if (ar_atencao_expandir_contexto(net, pedido->contexto) != 0) {
+                printf("erro: não consegui expandir o contexto de '%s'\n",
+                       modelo);
+                return 1;
+            }
+            printf("contexto expandido: %d -> %d caracteres (pesos preservados, posicionais interpolados; %zu parâmetros, cache KV %.2f MiB)\n",
+                   velho, a->contexto, atn_n_params(a),
+                   (double)atn_bytes_cache_kv(a) / 1048576.0);
+            if (pedido->tags)
+                net->formato_tags = 1;
+            return 0;
+        }
         if ((pedido->contexto && pedido->contexto != a->contexto) ||
             (pedido->dim && pedido->dim != a->dim) ||
             (pedido->cabecas && pedido->cabecas != a->cabecas) ||
@@ -1008,7 +1027,7 @@ static int cmd_treinar(const char *path, int epochs, const char *out_path,
 
     texto = ler_arquivo(path, &len);
     if (!texto) {
-        printf("erro: nao consegui ler '%s' (arquivo maior que 1 MB?)\n", path);
+        printf("erro: nao consegui ler '%s' (arquivo maior que 8 MB?)\n", path);
         return 1;
     }
     printf("arquivo: %s (%ld bytes)\n", path, len);
@@ -1112,7 +1131,7 @@ static int cmd_continuar(const char *model_path, const char *path,
 
     texto = ler_arquivo(path, &len);
     if (!texto) {
-        printf("erro: nao consegui ler '%s' (arquivo maior que 1 MB?)\n", path);
+        printf("erro: nao consegui ler '%s' (arquivo maior que 8 MB?)\n", path);
         return 1;
     }
     if (replay_path) {
@@ -1148,7 +1167,7 @@ static int cmd_retomar(const char *ckpt_path, const char *path,
 
     texto = ler_arquivo(path, &len);
     if (!texto) {
-        printf("erro: nao consegui ler '%s' (arquivo maior que 1 MB?)\n", path);
+        printf("erro: nao consegui ler '%s' (arquivo maior que 8 MB?)\n", path);
         return 1;
     }
     if (vocab_init(&v, 0) != 0 || ar_init(&net, 0, 0, 0) != 0) {
@@ -3048,7 +3067,7 @@ static size_t ler_associacoes_vm(const char *registro_path,
 }
 
 /* Resume a história do ABR (portada da v1.0.0 local, adaptada):
- * os episódios REAIS do hipocampo (hipocampo.bin, anel de 256),
+ * os episódios REAIS do hipocampo (hipocampo.bin, anel de 512),
  * o log de conversas e as associações da VM viram contagem,
  * temas recorrentes e primeiro/último episódio. */
 static int cmd_autobiografia(const char *hip_path, const char *log_path,
