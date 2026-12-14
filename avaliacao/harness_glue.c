@@ -8,12 +8,14 @@
 #include "avaliacao/harness_glue.h"
 #include "mental/simulation.h"
 #include "language/vocabulary.h"
+#include "identity/identity.h"
 
 static KnowledgeBase kb;
 static Memory mem;
 static AutoregressiveNet net;
 static Vocabulary vocab;
 static CogEngine eng;
+static Identity identidade;
 static int pronto = 0;
 
 static char *ler_arquivo(const char *caminho)
@@ -64,6 +66,11 @@ int abr_harness_init(const char *modelo, const char *conceitos,
     if (ar_load(&net, &vocab, modelo) != 0)
         return 0;
     cog_init(&eng, &kb, &mem, &net, &vocab);
+    /* Mesmo caminho do conversar: identidade formalizada anexada,
+     * senão a sonda de identidade mede um ABR sem identidade que
+     * não é o do telefone. */
+    id_init_default(&identidade);
+    cog_attach_identity(&eng, &identidade);
     pronto = 1;
     return 1;
 }

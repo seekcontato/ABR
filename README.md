@@ -331,6 +331,17 @@ runtime e a integração geral — isso vem nas próximas versões
   limites em `MELHORIAS-ABR.md`. Modelo local `conversa.bin` =
   época 8 do ajuste fino no v4 (prova 0,7082; época 10 teve
   prova menor, 0,6965, mas conversa pior nas sondas).
+- **Dataset v5 correção pós-telefone** (`data/dataset-v5-treino.txt`,
+  2026-12-14; local, não publicado): v4 inteiro + lote
+  conversa/identidade anti-recusa (12.723 blocos), porque no
+  Galaxy A32 a honestidade vazou para saudação/conversa ("oi"
+  respondido com "não conheço"). Junto: verbo genérico não
+  dispara conceito ("fazer algo" não vira Fotossíntese), rota
+  de identidade aceita "mas que é vc"/"quem te criou", harness
+  anexa a identidade formalizada. Matriz 57 sondas: conversa
+  10/14 → 13/14, identidade 2/9 → 6/9, fato/fato_fora iguais.
+  Modelo local = ajuste fino v5 época 2. Detalhes em
+  `MELHORIAS-ABR.md` e `data/dataset-v5-README.md`.
 - **Treino sem marcadores** (`data/dataset-v1-treino.txt`):
   convertido por `tools/converter_dataset.py` para linhas
   alternadas pergunta/resposta, sem marcadores. Com K=4,

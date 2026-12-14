@@ -345,6 +345,14 @@ static const char *COG_SUBSTRING_SKIP[] = {
     "grande", "pequeno", "pequena", "primeiro", "segundo",
     "terceiro", "quarto", "quinto", "longo", "longa", "alta",
     "alto", "outra", "outro", "mesmo", "mesma", "coisa",
+    /* Verbos genéricos e pronomes vagos: aparecem em qualquer
+     * definição e disparavam conceito errado com confiança 1.00
+     * (telefone, 2026-12-14: "fazer algo" -> Fotossíntese pelo
+     * "fazer" da definição). Conceito só casa por palavra
+     * distintiva do nome/propriedades/definição. */
+    "fazer", "faz", "fazem", "feito", "feita", "algo", "alguma",
+    "algum", "ser", "estar", "ter", "haver", "querer", "poder",
+    "serve", "servem", "usar", "usa", "usado", "usada",
     NULL
 };
 
@@ -551,13 +559,18 @@ static int eh_pergunta_identidade(const char *dobrada)
         "qual", "e", "o", "a", "seu", "sua", "teu", "tua",
         "nome", "como", "voce", "se", "chama", "quem", "que",
         "me", "diz", "diga", "fala", "eh", "ai",
+        /* Formas do telefone (2026-12-14): "mas que é vc",
+         * "quem te criou", "como você se chama mesmo",
+         * "me fala seu nome, vai", "sua origem é qual". */
+        "mas", "vc", "te", "criou", "criador", "origem",
+        "proposito", "mesmo", "vai", "aqui", "comigo",
         NULL
     };
     char buf[256];
     char palavras[16][32];
     size_t n, i, j;
     int tem_nome = 0, tem_chama = 0, tem_quem = 0, tem_que = 0;
-    int tem_voce = 0;
+    int tem_voce = 0, tem_criador = 0, tem_origem = 0;
 
     if (!dobrada)
         return 0;
@@ -590,10 +603,17 @@ static int eh_pergunta_identidade(const char *dobrada)
             tem_quem = 1;
         if (palavra_perto(palavras[i], "que"))
             tem_que = 1;
-        if (palavra_perto(palavras[i], "voce"))
+        if (palavra_perto(palavras[i], "voce") ||
+            strcmp(palavras[i], "vc") == 0)
             tem_voce = 1;
+        if (palavra_perto(palavras[i], "criou") ||
+            palavra_perto(palavras[i], "criador"))
+            tem_criador = 1;
+        if (palavra_perto(palavras[i], "origem") ||
+            palavra_perto(palavras[i], "proposito"))
+            tem_origem = 1;
     }
-    return tem_nome || tem_chama ||
+    return tem_nome || tem_chama || tem_criador || tem_origem ||
            ((tem_quem || tem_que) && tem_voce);
 }
 

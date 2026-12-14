@@ -1,5 +1,42 @@
 # MELHORIAS-ABR.md — Histórico do ABR
 
+## Correção pós-telefone: honestidade calibrada + conceito — 2026-12-14 (local, não publicado)
+
+Evidência do Galaxy A32 (base de 33 conceitos): "oi" e "oq vc faz"
+respondidos com recusa honesta (honestidade do v4 vazou para
+saudação/conversa), "fazer algo" casou Fotossíntese pelo verbo
+genérico "fazer" da definição (confiança 1.00), "mas que é vc"
+virava sopa. Sondas do telefone entraram em `data/sondas.txt`
+(53 → 57; "oi" exato é linha do corpus, sonda usa "oii, voltei").
+
+- **Conceito**: verbos genéricos (fazer/faz/ser/ter/querer/poder/
+  serve/usar...) e "algo" na lista de enchimento — conceito só
+  casa por palavra distintiva. "fazer algo" não vira mais
+  Fotossíntese; "o que é fotossíntese" continua acertando (teste).
+- **Identidade**: rota tolerante aceita "mas que é vc", "quem te
+  criou", "como você se chama mesmo", "me fala seu nome, vai"
+  (testes). Glue do harness passa a anexar a identidade
+  formalizada, como o conversar — antes media um ABR sem
+  identidade que não é o do telefone.
+- **Dataset v5** (`tools/montar_dataset_v5.py`): v4 inteiro +
+  lote conversa/identidade anti-recusa (605 blocos líquidos;
+  12.723 total), formulações variadas de saudação, função,
+  identidade e conversa curta. Ajuste fino do v4, 2 épocas
+  (época de ~19 min nesta CPU; prova 0,6727 → 0,6936 no v5 —
+  número não comparável cru, lote novo dilui).
+- **Matriz 57 sondas** (modelo congelado, tag-leak 0, atratores
+  0): antes (v4, código antigo) fato 15/16, fato_fora 10/12,
+  identidade 2/9, conta 5/6, conversa 10/14 → só código
+  identidade 6/9, conversa 12/14 → v5 época 2 conversa 13/14,
+  resto igual. Sondas do telefone: "oii, voltei" saúda,
+  "oq vc faz" sem recusa, "mas que é vc" identidade completa,
+  "fazer algo" sem Fotossíntese.
+- Modelo local `conversa.bin` = v5 época 2
+  (`~/workspace/conversa-v5.bin`, SHA-256 7500454f…); v4 intacto.
+  Build 0/0, suíte 3809 ok. Limite: conversa ainda gera sopa
+  ocasional contando acerto pelo critério fraco ("senhor");
+  identidade 6/9 — reformulação fora da rota ainda escapa.
+
 ## Lobo temporal T1+T2: dataset v4, honestidade, gate e conceitos — 2026-12-14 (local, não publicado; versão continua 0.9.3)
 
 Autorização do Sergio: "Faça oq tiver no alcance do projeto".
