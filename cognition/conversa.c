@@ -54,6 +54,11 @@ static int parece_pergunta(const char *texto)
     int i;
     if (strchr(texto, '?') != NULL)
         return 1;
+    if (strstr(texto, "tudo bem") != NULL ||
+        strstr(texto, "como vai") != NULL ||
+        strstr(texto, "como está") != NULL ||
+        strstr(texto, "como esta") != NULL)
+        return 1;
     for (i = 0; prefixos[i]; i++) {
         size_t pl = strlen(prefixos[i]);
         if (strncmp(texto, prefixos[i], pl) == 0 &&
@@ -83,8 +88,32 @@ static void dobrar_local(char *s)
     }
 }
 
+/* 1 se a fala (dobrada) é saudação: ganha "!" no prompt, não ".".
+ * "oi." caía no padrão de fim de frase do corpus e o modelo gerava
+ * uma pergunta ("o que é um anúncio?") em vez de cumprimentar —
+ * visto no telefone e no dataset v2 (2026-12-13). O diálogo de
+ * treino tem "oi!"/"olá!" seguidos de saudação. */
+static int eh_saudacao(const char *texto)
+{
+    static const char *prefixos[] = {
+        "oi", "olá", "ola", "opa", "eai", "e aí", "eae", "hey",
+        "salve", "bom dia", "boa tarde", "boa noite", "fala aí",
+        "fala ai", NULL
+    };
+    int i;
+    for (i = 0; prefixos[i]; i++) {
+        size_t pl = strlen(prefixos[i]);
+        if (strncmp(texto, prefixos[i], pl) == 0 &&
+            (texto[pl] == ' ' || texto[pl] == ',' ||
+             texto[pl] == '\0'))
+            return 1;
+    }
+    return 0;
+}
+
 /* Prepara a fala para o prompt: expande as gírias e põe o sinal
- * final — "?" se parece pergunta, "." se não parece. A decisão é
+ * final — "?" se parece pergunta, "!" se é saudação, "." se não
+ * parece. A decisão é
  * da fala (o começo dela), não do texto combinado com o contexto:
  * o contexto vem antes e esconderia o começo da fala — "Sofá casa
  * e aí como vai" ganhava "." em vez de "?", e a rede gerava "?"
@@ -120,6 +149,8 @@ static int preparar_fala(const char *fala, char *out, size_t out_size)
         dobrar_local(dobrado);
         if (parece_pergunta(dobrado))
             term = '?';
+        else if (eh_saudacao(dobrado))
+            term = '!';
         if (len + 1 < out_size) {
             out[len++] = term;
             out[len] = '\0';

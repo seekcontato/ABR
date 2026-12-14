@@ -1,5 +1,55 @@
 # MELHORIAS-ABR.md — Histórico do ABR
 
+## Dataset v2 + identidade tolerante — 2026-12-13 (local, não publicado; versão continua 0.9.3)
+
+Autorização do Sergio: "Vc tá autorizado para fazer esse modelo sem
+mim", depois do teste no telefone ("oi" → "o que é um alergo de
+projetos?"; "Ele não ta aprendendo corretamente").
+
+- **Dataset v2** (`data/dataset-v2-treino.txt`, composição e
+  licenças em `data/dataset-v2-README.md`): 8.111 pares, 1.056 KiB
+  (v1: 2.862 pares, ~300 KB) = dataset-v1 inteiro (2.861 pares) +
+  diálogo sob medida (2.405 pares, `data/dialogo-v2.txt`, gerado
+  por `tools/gerar_dialogo_v2.py`: saudações, identidade, projetos,
+  dia a dia, "não sei" honesto, grafias reais com gíria/sem acento)
+  + corpus público amostrado e limpo (2.845 pares de frases
+  consecutivas, `data/corpus-v2-pares.txt`: Corpus Carolina
+  C4AI/USP CC-BY-4.0 + Wikipédia PT CC BY-SA, ~24 MB baixados,
+  filtrado pt-PT óbvio). Montagem reproduzível:
+  `tools/montar_dataset_v2.py`. Alfabeto 101/127, nada fora dele.
+- **Treino com prova segurada** (10% fora, 811 exemplos; perda no
+  v2 não é comparável com o 1,1985 do v1 — dado diferente):
+  4/3/96 prova 2,3915 (ép.1) → **1,2560** (35 épocas no total,
+  24 + continuação de 12 com lr menor); 20/12/160 prova 2,4014
+  (ép.1) → **1,2730** (11 épocas, teto de 120 passos/época por
+  custo de CPU; ambiente reiniciou 3× no meio e o treino foi
+  continuado do melhor checkpoint, com Adam novo — registrado,
+  não fingido). Gate 0/20 rejeitadas nos dois. **Vencedor: o
+  4/3/96** — prova menor, 10× menos parâmetros (369.729, 1,41 MiB)
+  e geração ~15 mil tok/s na VM contra ~1 mil do 20/12. Ele vira
+  o `conversa.bin` local (cópia `conversa-v2.bin` para o telefone;
+  o 20/12 época 18 do v1 continua preservado).
+- **Comportamento medido**: "eai, tudo bem?" → "oi, senhor!" nos
+  dois tamanhos; "oi" sozinho só virou saudação depois da correção
+  abaixo ("obrigado, senhor!"). Semântica de conhecimento continua
+  fraca ("o que é um buraco negro?" ainda gera frase inventada) —
+  1 MB ensina conversa e forma, ainda não significado. O gate
+  continua aceitando frase fluente errada (mede confiança, não
+  verdade).
+- **Identidade tolerante a erro** (`cognition/thinking.c`):
+  "qual e o swu nome" (sem acento, com erro, até duplicado) agora
+  responde a identidade formalizada e ganha de fato velho
+  envenenado na base ("seu nome = abr", visto no telefone).
+  Normaliza acento/pontuação/repetição e casa com tolerância de
+  1 edição, exigindo todas as palavras no conjunto de identidade
+  ("como se chama o seu gato" continua não sendo identidade).
+- **Saudação no prompt** (`cognition/conversa.c`): "oi" ganhava
+  "." no prompt e caía no padrão de fim de frase do corpus,
+  gerando pergunta. Saudação agora ganha "!" (formato do diálogo
+  de treino); "oi, tudo bem" ganha "?" como pergunta.
+- Build 0 erros/0 warnings; suíte **3727 ok, 0 falharam**
+  (3705 + 18 identidade + 4 saudação); demos vm/integração/tags ok.
+
 ## Atenção 20 cabeças / 12 camadas — 2026-12-13 (local, não publicado; versão continua 0.9.3)
 
 Pedido do Sergio: "20 e 12" / "Cabeça e camadas" — escalar a

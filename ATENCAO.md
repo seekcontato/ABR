@@ -147,3 +147,28 @@ treino no telefone continua inviável nessa escala.
   contexto de conversa de verdade (turnos anteriores no prompt),
   opiniões próprias a partir das preferências aprendidas,
   dataset maior.
+
+### Dataset v2 (2026-12-13): 1 MB misturado, os dois tamanhos de novo
+
+Dataset v2: 8.111 pares, 1.056 KiB (v1 inteiro + diálogo sob
+medida + corpus público Carolina/Wikipédia amostrado e limpo;
+composição e licenças em `data/dataset-v2-README.md`). Mesmo
+protocolo de prova segurada (10%, 811 exemplos; a perda não é
+comparável com a do v1 — o dado mudou):
+
+| | 4/3/96 | 20/12/160 |
+|---|---|---|
+| Prova época 1 | 2,3915 | 2,4014 |
+| Melhor prova | **1,2560** (35 épocas) | 1,2730 (11 épocas, teto de 120 passos/época) |
+| Gate | 0/20 | 0/20 |
+| Parâmetros | 369.729 (1,41 MiB) | 3.768.289 (14,37 MiB) |
+
+O ambiente reiniciou três vezes durante o treino do 20/12; ele
+foi continuado do melhor checkpoint com Adam novo (registrado,
+não é o mesmo protocolo contínuo). Mesmo com 3,5× mais dado, o
+20/12 **não passou** o 4/3/96 — empatou na prática custando 10×
+os parâmetros e ~13× a geração. O vencedor 4/3/96 virou o
+`conversa.bin`. Comportamento: "eai, tudo bem?" → "oi, senhor!"
+nos dois; conhecimento continua com semântica inventada. O
+gargalo segue sendo dado (e agora também a diluição do diálogo
+no corpus), não arquitetura.

@@ -282,6 +282,16 @@ runtime e a integração geral — isso vem nas próximas versões
   diretas. Substituiu os datasets de treino anteriores
   (conversa, exemplo, treino-char, treino-pack4), apagados da
   árvore em 2026-12-13 e recuperáveis no histórico do GitHub.
+- **Dataset v2** (`data/dataset-v2-treino.txt`, 2026-12-13):
+  8.111 pares, 1.056 KiB — o v1 inteiro + diálogo sob medida
+  (`data/dialogo-v2.txt`: saudações, identidade, projetos, dia a
+  dia) + corpus público amostrado e limpo
+  (`data/corpus-v2-pares.txt`: Corpus Carolina C4AI/USP CC-BY-4.0
+  e Wikipédia PT CC BY-SA). Composição, fontes e licenças em
+  `data/dataset-v2-README.md`; montagem reproduzível por
+  `tools/montar_dataset_v2.py`. É o dataset do `conversa.bin`
+  atual (atenção 4/3/96, melhor prova segurada 1,2560; o 20/12
+  fez 1,2730 no mesmo dado).
 - **Treino sem marcadores** (`data/dataset-v1-treino.txt`):
   convertido por `tools/converter_dataset.py` para linhas
   alternadas pergunta/resposta, sem marcadores. Com K=4,

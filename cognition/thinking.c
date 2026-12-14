@@ -375,10 +375,156 @@ static int alvo_eh_voce(const char *alvo)
     return eh;
 }
 
+/* 1 se `a` e `b` são a mesma palavra ou estão a no máximo 1
+ * edição (troca, falta ou sobra de 1 letra: "swu" ≈ "seu",
+ * "nomr" ≈ "nome"). A tolerância só vale para palavras de 3+
+ * letras dos dois lados: palavra curta ("se", "me", "eh") só
+ * casa exata, senão qualquer sílaba viraria enchimento. */
+static int palavra_perto(const char *a, const char *b)
+{
+    size_t la = strlen(a), lb = strlen(b), i, j, dif = 0;
+    const char *curta = a, *longa = b;
+    size_t lcurta = la, llonga = lb;
+
+    if (strcmp(a, b) == 0)
+        return 1;
+    if (la < 3 || lb < 3)
+        return 0;
+    if (la > lb + 1 || lb > la + 1)
+        return 0;
+    if (la == lb) {
+        for (i = 0; i < la; i++)
+            if (a[i] != b[i])
+                dif++;
+        return dif <= 1;
+    }
+    /* Tamanhos diferem de 1: percorre as duas pulando no máximo
+     * 1 letra da maior. */
+    if (la > lb) {
+        curta = b;
+        longa = a;
+        lcurta = lb;
+        llonga = la;
+    }
+    i = j = 0;
+    while (i < lcurta && j < llonga) {
+        if (curta[i] == longa[j]) {
+            i++;
+            j++;
+        } else {
+            dif++;
+            j++;
+            if (dif > 1)
+                return 0;
+        }
+    }
+    return 1;
+}
+
+/* Normaliza a pergunta dobrada para comparar identidade: tira
+ * acentos (á→a, é→e, ç→c etc., UTF-8), pontuação e qualquer
+ * outro símbolo viram espaço, espaços colapsam e palavra
+ * repetida em seguida some ("qual qual e..." → "qual e...").
+ * Escreve as palavras em `palavras` e devolve quantas são;
+ * devolve 0 se passar dos limites (pergunta longa demais não
+ * é pergunta de identidade). */
+static size_t normalizar_identidade(const char *dobrada,
+                                    char palavras[][32],
+                                    size_t max_palavras)
+{
+    size_t n = 0, i = 0, len = strlen(dobrada);
+
+    while (i < len) {
+        char palavra[32];
+        size_t wlen = 0;
+        /* Pula separadores: tudo que não é letra ou dígito. */
+        while (i < len) {
+            unsigned char c = (unsigned char)dobrada[i];
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                (c >= '0' && c <= '9') || c == 0xC3)
+                break;
+            /* Byte solto de UTF-8 (emoji etc.): pula a sequência
+             * inteira para não virar letra falsa. */
+            i++;
+            while (i < len &&
+                   ((unsigned char)dobrada[i] & 0xC0) == 0x80)
+                i++;
+        }
+        if (i >= len)
+            break;
+        while (i < len) {
+            unsigned char c = (unsigned char)dobrada[i];
+            char base = '\0';
+            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+                base = (char)c;
+                i++;
+            } else if (c >= 'A' && c <= 'Z') {
+                base = (char)(c + ('a' - 'A'));
+                i++;
+            } else if (c == 0xC3 && i + 1 < len) {
+                /* Latim-1 em UTF-8: o segundo byte diz a letra.
+                 * A pergunta já vem dobrada (minúsculas), mas
+                 * aceita maiúscula também (0x80..0x9E → +0x20). */
+                unsigned char c2 = (unsigned char)dobrada[i + 1];
+                if (c2 >= 0x80 && c2 <= 0x9E && c2 != 0x97)
+                    c2 = (unsigned char)(c2 + 0x20);
+                if (c2 >= 0xA0 && c2 <= 0xA5)
+                    base = 'a';        /* à á â ã ä å */
+                else if (c2 == 0xA7)
+                    base = 'c';        /* ç */
+                else if (c2 >= 0xA8 && c2 <= 0xAB)
+                    base = 'e';        /* è é ê ë */
+                else if (c2 >= 0xAC && c2 <= 0xAF)
+                    base = 'i';        /* ì í î ï */
+                else if (c2 == 0xB1)
+                    base = 'n';        /* ñ */
+                else if (c2 >= 0xB2 && c2 <= 0xB6)
+                    base = 'o';        /* ò ó ô õ ö */
+                else if (c2 >= 0xB9 && c2 <= 0xBC)
+                    base = 'u';        /* ù ú û ü */
+                else if (c2 == 0xBD || c2 == 0xBF)
+                    base = 'y';        /* ý ÿ */
+                i += 2;
+                if (base == '\0')
+                    break;  /* æ, ð, ø, þ, ß: separador */
+            } else {
+                break;
+            }
+            if (wlen + 1 >= sizeof(palavra))
+                return 0;  /* palavra longa demais */
+            palavra[wlen++] = base;
+        }
+        palavra[wlen] = '\0';
+        if (wlen == 0)
+            continue;
+        /* Repetição em seguida ("seu seu nome") não muda a
+         * pergunta; a frase repetida ("qual e qual e o swu
+         * nome") o casamento por conjunto abaixo já absorve. */
+        if (n > 0 && strcmp(palavras[n - 1], palavra) == 0)
+            continue;
+        if (n >= max_palavras)
+            return 0;
+        strcpy(palavras[n], palavra);
+        n++;
+    }
+    return n;
+}
+
 /* 1 se a pergunta (já dobrada) é sobre a identidade do ABR, nas
  * formas que o Sergio usa: "qual é o seu nome", "como você se
  * chama", "seu nome" etc. Sem isto, "qual é o seu nome" caía no
- * alvo "seu nome" e gerava qualquer coisa (bug de 2026-12-13). */
+ * alvo "seu nome" e gerava qualquer coisa (bug de 2026-12-13).
+ *
+ * Além das formas exatas, o casamento é tolerante a erro de
+ * digitação e falta de acento (bug do telefone, 2026-12-13:
+ * "qual e o swu nome" caiu num fato velho "seu nome = abr" da
+ * base): normaliza (sem acento/pontuação/repetição) e aceita se
+ * TODAS as palavras pertencem ao conjunto permitido — com
+ * tolerância de 1 edição nas de 3+ letras — E há sinal de
+ * identidade ("nome", "chama", "quem"+"voce" ou "que"+"voce").
+ * Palavra fora do conjunto derruba o casamento, então "como se
+ * chama o seu gato?" e "qual é o nome do gato?" NÃO são
+ * identidade: o nome pedido é do gato, não do ABR. */
 static int eh_pergunta_identidade(const char *dobrada)
 {
     static const char *const formas[] = {
@@ -390,18 +536,54 @@ static int eh_pergunta_identidade(const char *dobrada)
         "quem é você", "quem e voce", "o que é você", "o que e voce",
         NULL
     };
+    static const char *const permitidas[] = {
+        "qual", "e", "o", "a", "seu", "sua", "teu", "tua",
+        "nome", "como", "voce", "se", "chama", "quem", "que",
+        "me", "diz", "diga", "fala", "eh", "ai",
+        NULL
+    };
     char buf[256];
-    size_t len, i;
+    char palavras[16][32];
+    size_t n, i, j;
+    int tem_nome = 0, tem_chama = 0, tem_quem = 0, tem_que = 0;
+    int tem_voce = 0;
+
     if (!dobrada)
+        return 0;
+    if (strlen(dobrada) >= sizeof(buf))
         return 0;
     snprintf(buf, sizeof(buf), "%s", dobrada);
     trim_seps(buf);
-    len = strlen(buf);
-    (void)len;
     for (i = 0; formas[i]; i++)
         if (strcmp(buf, formas[i]) == 0)
             return 1;
-    return 0;
+
+    n = normalizar_identidade(dobrada, palavras, 16);
+    if (n == 0)
+        return 0;
+    for (i = 0; i < n; i++) {
+        int permitida = 0;
+        for (j = 0; permitidas[j]; j++) {
+            if (palavra_perto(palavras[i], permitidas[j])) {
+                permitida = 1;
+                break;
+            }
+        }
+        if (!permitida)
+            return 0;
+        if (palavra_perto(palavras[i], "nome"))
+            tem_nome = 1;
+        if (palavra_perto(palavras[i], "chama"))
+            tem_chama = 1;
+        if (palavra_perto(palavras[i], "quem"))
+            tem_quem = 1;
+        if (palavra_perto(palavras[i], "que"))
+            tem_que = 1;
+        if (palavra_perto(palavras[i], "voce"))
+            tem_voce = 1;
+    }
+    return tem_nome || tem_chama ||
+           ((tem_quem || tem_que) && tem_voce);
 }
 
 /* Intenção "conhece X" / "sabe sobre X" / "X existe": extrai a
