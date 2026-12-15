@@ -1259,6 +1259,7 @@ static void teste_modo_caracteres(void)
         Vocabulary w;
         int ids[14];
         size_t off = 99, n;
+        vocab_init(&w, 0);
         tokenizer_vocab_init_char(&w);
         /* "\n" + "oi, senhor." = 12 tokens; pula 1, corta 11. */
         tokenizer_encode_char("\noi, senhor.", ids, 14);
