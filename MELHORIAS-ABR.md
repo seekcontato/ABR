@@ -1,5 +1,24 @@
 # MELHORIAS-ABR.md — Histórico do ABR
 
+## Tags próprias de treinamento — 2026-12-15 (local, não publicado)
+
+Pedido do Sergio: o ABR ter a sua própria tag de treinamento,
+normal e profissional, sem nome de pessoa. Sistema em
+`data/tags-README.md`: `<|FALA|>`, `<|PENSAMENTO|>`, `<|ABR|>`,
+`<|FIM|>`, `<|HISTORICO|>`, `<|MEMORIA|>`, `<|VISAO|>`,
+`<|TEXTO|>`, `<|CONTINUA|>`. Dataset v8 = v7 com
+`<|PROMPT|>`→`<|FALA|>` e `<|THINK|>`→`<|PENSAMENTO|>`
+(`tools/montar_dataset_v8.py`). Checkpoint modo 3 = tags
+próprias, modo 2 = antigas; modelo antigo carrega e conversa no
+sistema dele, parser/filtro aceitam os dois, `--tags` é o sistema
+próprio e `--tags-antigas` só compatibilidade. Ajuste fino do v7,
+3 épocas (perda 0,5283; com 2, conversa 11/23). Matriz 66 sondas:
+fato 15/16, fato_fora 10/12, identidade 6/9, conta 5/6 iguais;
+conversa 16/23 → 15/23; tag-leak/atratores 0. Vencedor
+`conversa-v8.bin` instalado local; cópia local do v7 foi
+sobrescrita por engano num teste (restaurar do anexo/telefone). Detalhes em
+`data/dataset-v8-README.md`.
+
 ## Correção pós-telefone v6: atrator de gato — 2026-12-14 (local, não publicado)
 
 Evidência do Galaxy A32: "oi" → "o pipoca deve estar bem, senhor,

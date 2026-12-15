@@ -10,6 +10,7 @@
 #include "core/nucleo5.h"
 #include "language/giria.h"
 #include "language/tokenizer.h"
+#include "network/tags_abr.h"
 
 /* Codifica o prompt no modo do modelo: palavras (gen_encode_prompt)
  * ou caracteres (tokenizer_encode_char, quando o vocabulário é o
@@ -200,7 +201,8 @@ static void limpar_tags(char *texto)
     static const char *const tags[] = {
         "<|PROMPT|>", "<|THINK|>", "<|ABR|>", "<|FIM|>",
         "<|VISAO|>", "<|TEXTO|>", "<|CONTINUA|>",
-        "<|HISTORICO|>", "<|MEMORIA|>", NULL
+        "<|HISTORICO|>", "<|MEMORIA|>",
+        "<|FALA|>", "<|PENSAMENTO|>", NULL
     };
     size_t i;
     for (i = 0; tags[i]; i++) {
@@ -259,6 +261,9 @@ static int separar_tags(const char *gerado, char *pensamento,
         corte = buscar_tag(ini, "<|PROMPT|>");
         if (corte && corte < fim)
             fim = corte;
+        corte = buscar_tag(ini, "<|FALA|>");
+        if (corte && corte < fim)
+            fim = corte;
         while (fim > ini && (fim[-1] == ' ' || fim[-1] == '\n' ||
                              fim[-1] == '\r' || fim[-1] == '\t'))
             fim--;
@@ -280,6 +285,8 @@ static int separar_tags(const char *gerado, char *pensamento,
            buscar_tag(fim, "<|FIM|>") != fim &&
            buscar_tag(fim, "<|PROMPT|>") != fim &&
            buscar_tag(fim, "<|THINK|>") != fim &&
+           buscar_tag(fim, "<|FALA|>") != fim &&
+           buscar_tag(fim, "<|PENSAMENTO|>") != fim &&
            buscar_tag(fim, "<|ABR|>") != fim &&
            buscar_tag(fim, "<|VISAO|>") != fim)
         fim++;
@@ -338,7 +345,8 @@ static const ChEpisodio *hip_cronologico(const CerebroHumano *ch,
 /* Monta "<|HISTORICO|> senhor: ... abr: ... | senhor: ... abr: ..."
  * com as últimas trocas que couberem no orçamento (recentes
  * primeiro; no máximo 3). Devolve quantas trocas entraram. */
-static int montar_historico(const CogEngine *eng, size_t orcamento,
+static int montar_historico(const CogEngine *eng, int formato,
+                            size_t orcamento,
                             char *out, size_t out_size)
 {
     char trechos[3][1024];
@@ -361,7 +369,7 @@ static int montar_historico(const CogEngine *eng, size_t orcamento,
                  "senhor: %s abr: %s", fala, resp);
         n_trechos++;
     }
-    total = strlen("<|HISTORICO|> ");
+    total = strlen(abr_tag_passado(formato)) + 1;
     /* Entra do mais recente para trás enquanto couber; a ordem no
      * texto é cronológica. */
     while (usados < n_trechos &&
@@ -371,7 +379,7 @@ static int montar_historico(const CogEngine *eng, size_t orcamento,
     }
     if (usados == 0)
         return 0;
-    snprintf(out, out_size, "<|HISTORICO|> ");
+    snprintf(out, out_size, "%s ", abr_tag_passado(formato));
     for (k = (size_t)usados; k > 0; k--) {
         if (k < (size_t)usados)
             strncat(out, " | ", out_size - strlen(out) - 1);
@@ -1492,8 +1500,10 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                     limpar_para_contexto(memoria_fala, mf, sizeof(mf));
                     limpar_para_contexto(memoria_resp, mr, sizeof(mr));
                     snprintf(memoria, sizeof(memoria),
-                             "<|MEMORIA|> senhor disse: %s; "
-                             "abr respondeu: %s\n", mf, mr);
+                             "%s senhor disse: %s; "
+                             "abr respondeu: %s\n",
+                             abr_tag_lembranca(eng->net->formato_tags),
+                             mf, mr);
                     if (strlen(memoria) > orcamento) {
                         memoria[0] = '\0';
                     } else {
@@ -1506,14 +1516,17 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                  * geram sem o episódio pendurado no prompt. */
                 historico[0] = '\0';
                 out->n_historico = fala_pede_historico(eng, fala)
-                    ? montar_historico(eng, orcamento, historico,
+                    ? montar_historico(eng, eng->net->formato_tags,
+                                       orcamento, historico,
                                        sizeof(historico))
                     : 0;
                 snprintf(contexto_ancora, sizeof(contexto_ancora),
                          "%s %s %s", fala, memoria, historico);
                 snprintf(com_tags, sizeof(com_tags),
-                         "%s%s<|PROMPT|> %s\n<|THINK|>",
-                         memoria, historico, pronta);
+                         "%s%s%s %s\n%s",
+                         memoria, historico,
+                         abr_tag_fala(eng->net->formato_tags), pronta,
+                         abr_tag_pensamento(eng->net->formato_tags));
                 snprintf(pronta, sizeof(pronta), "%s", com_tags);
             } else {
                 lp = strlen(pronta);

@@ -7,6 +7,7 @@
 #include <string.h>
 #include "cognition/cerebro_humano.h"
 #include "training/continuous.h"
+#include "network/tags_abr.h"
 
 static double clamp01(double x)
 {
@@ -482,11 +483,12 @@ int ch_dormir(CerebroHumano *ch, AutoregressiveNet *net,
              * (dataset v3) ou fala/resposta, uma linha cada. */
             if (net->formato_tags)
                 snprintf(texto, sizeof(texto),
-                         "<|PROMPT|> %s%s\n<|THINK|> Respondo ao "
+                         "%s %s%s\n%s Respondo ao "
                          "Senhor.\n<|ABR|> %s%s\n<|FIM|>",
-                         ep->fala,
+                         abr_tag_fala(net->formato_tags), ep->fala,
                          strchr(".?!", ep->fala[strlen(ep->fala) - 1])
                              ? "" : ".",
+                         abr_tag_pensamento(net->formato_tags),
                          ep->resposta,
                          strchr(".?!", ep->resposta[strlen(ep->resposta) - 1])
                              ? "" : ".");
