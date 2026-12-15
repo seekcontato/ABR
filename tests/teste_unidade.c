@@ -8449,6 +8449,13 @@ static void teste_formato_tags(void)
     CHECA(auto_texto_troca_tags("oi", NULL, texto,
                                 sizeof(texto)) == 0);
     CHECA(strcmp(texto, "<|PROMPT|> oi.") == 0);
+    /* Tags próprias (v8): FALA/PENSAMENTO, sem nome de pessoa. */
+    CHECA(auto_texto_troca_tags_formato(2, "oi", "oi, senhor.",
+                                        texto, sizeof(texto)) == 0);
+    CHECA(strcmp(texto, "<|FALA|> oi.\n<|PENSAMENTO|> Respondo ao "
+                        "Senhor.\n<|ABR|> oi, senhor.\n<|FIM|>") == 0);
+    CHECA(strstr(texto, "PROMPT") == NULL &&
+          strstr(texto, "THINK") == NULL);
 
     /* Modelo pequeno com tags treinado num bloco repetido. */
     {
@@ -8525,6 +8532,27 @@ static void teste_formato_tags(void)
         vocab_init(&v2, 0);
         CHECA(ar_load(&net2, &v2, "abr_teste_atencao.bin") == 0);
         CHECA(net2.formato_tags == 0 && net2.char_mode == 1);
+        ar_free(&net);
+        ar_free(&net2);
+        vocab_free(&v);
+        vocab_free(&v2);
+    }
+    /* Tags próprias: formato 2 sobrevive ao arquivo (modo 3) e o
+     * modelo antigo (formato 1, modo 2) continua carregando. */
+    {
+        AutoregressiveNet net, net2;
+        Vocabulary v, v2;
+        CHECA(ar_init(&net, AR_CHAR_CONTEXT, AR_CHAR_DIM, 0) == 0);
+        net.char_mode = 1;
+        net.formato_tags = 2;
+        vocab_init(&v, 0);
+        tokenizer_vocab_init_char(&v);
+        CHECA(ar_atencao_ativar(&net) == 0);
+        CHECA(ar_save(&net, &v, "abr_teste_atencao.bin") == 0);
+        CHECA(ar_init(&net2, 0, 0, 0) == 0);
+        vocab_init(&v2, 0);
+        CHECA(ar_load(&net2, &v2, "abr_teste_atencao.bin") == 0);
+        CHECA(net2.formato_tags == 2 && net2.char_mode == 1);
         ar_free(&net);
         ar_free(&net2);
         vocab_free(&v);

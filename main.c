@@ -101,6 +101,7 @@ static void ui_init(void)
 #include "runtime/scheduler.h"
 #include "language/tokenizer.h"
 #include "network/autoregressive.h"
+#include "network/tags_abr.h"
 #include "training/continuous.h"
 #include "training/autonomo.h"
 #include "knowledge/concept.h"
@@ -292,7 +293,7 @@ static int aplicar_mlp(AutoregressiveNet *net, int mlp_req,
  * valida o que foi pedido. */
 typedef struct {
     int ativa;
-    int tags;   /* --tags: formato com tags (dataset v3) */
+    int tags;   /* --tags=2 próprias, --tags-antigas=1 */
     int contexto;
     int dim;
     int cabecas;
@@ -329,9 +330,12 @@ static PedidoAtencao extrair_pedido_atencao(int *argc, char **argv)
     memset(&pedido, 0, sizeof(pedido));
     for (a = 2; a < *argc; a++) {
         if (strcmp(argv[a], "--atencao") == 0 ||
-            strcmp(argv[a], "--tags") == 0) {
+            strcmp(argv[a], "--tags") == 0 ||
+            strcmp(argv[a], "--tags-antigas") == 0) {
             if (strcmp(argv[a], "--tags") == 0)
-                pedido.tags = 1;
+                pedido.tags = ABR_TAGS_PROPRIAS;
+            if (strcmp(argv[a], "--tags-antigas") == 0)
+                pedido.tags = ABR_TAGS_ANTIGAS;
             int b;
             pedido.ativa = 1;
             for (b = a; b + 1 < *argc; b++)
@@ -394,7 +398,7 @@ static int aplicar_atencao(AutoregressiveNet *net,
                    velho, a->contexto, atn_n_params(a),
                    (double)atn_bytes_cache_kv(a) / 1048576.0);
             if (pedido->tags)
-                net->formato_tags = 1;
+                net->formato_tags = pedido->tags;
             return 0;
         }
         if ((pedido->contexto && pedido->contexto != a->contexto) ||
@@ -411,7 +415,7 @@ static int aplicar_atencao(AutoregressiveNet *net,
             return 1;
         }
         if (pedido->tags)
-            net->formato_tags = 1;
+            net->formato_tags = pedido->tags;
         return 0;
     }
     if (ar_atencao_ativar_config(net, pedido->contexto, pedido->dim,
@@ -422,7 +426,7 @@ static int aplicar_atencao(AutoregressiveNet *net,
         return 1;
     }
     if (pedido->tags)
-        net->formato_tags = 1;
+        net->formato_tags = pedido->tags;
     printf("atenção causal ativada: %d cabeças, dim %d, %d camadas, contexto %d, ff %d, %zu parâmetros (%.2f MiB de pesos, cache KV %.2f MiB) — formato v6\n",
            net->attn->cabecas, net->attn->dim, net->attn->camadas,
            net->attn->contexto, net->attn->ff,
@@ -501,7 +505,7 @@ static void usage(const char *prog)
     printf("  --char  modo caracteres: gera letra por letra com alfabeto fixo de 127 caracteres (acentos, símbolos, matemática, emojis) (ver MODO-CARACTERES.md); em treinar, cria o modelo; nos demais, só valida o modo do arquivo\n");
     printf("  --mlp[=H]  camada escondida MLP (tanh) sobre a média de contexto, formato v5 (ver MODELO.md §13.5d e CEREBRO-GERACAO.md); sem número, H = dimensão do modelo e a inicialização é identidade (parte da função atual); num modelo que já tem MLP, só valida o tamanho; o cérebro realiza a camada como grupos de neurônios com limiares diferentes\n");
     printf("  --atencao  atenção causal de verdade (transformer pequeno do zero, formato v6, implica --char): a ordem do contexto entra no cálculo, em vez da média que apaga a ordem; só cria em modelo novo — modelo já treinado sem atenção não é convertido em silêncio (ver ATENCAO.md)\n");
-    printf("  --tags  formato com tags de papel (<|PROMPT|>/<|THINK|>/<|ABR|>/<|FIM|>, <|VISAO|>, <|TEXTO|>/<|CONTINUA|>, dataset v3; implica --atencao --char): treinar com tags, sem tags ele fica bagunçado (Sergio, 2026-12-14); o conversar monta o prompt com tags e separa pensamento de resposta\n");
+    printf("  --tags  tags próprias do ABR (<|FALA|>/<|PENSAMENTO|>/<|ABR|>/<|FIM|>, <|VISAO|>, <|TEXTO|>/<|CONTINUA|>, dataset v8; implica --atencao --char); --tags-antigas usa o sistema antigo (<|PROMPT|>/<|THINK|>...) só para compatibilidade\n");
     printf("  %s visao-nomear <imagem.ppm|pgm> [modelo.bin]  o órgão de visão extrai as características e o cérebro de linguagem (modelo com tags) nomeia o que vê\n", prog);
     printf("  --cabecas=N --camadas=N --contexto=N --ff=N  configuração da atenção ao criar o modelo (padrão: 4 cabeças, 3 camadas, contexto 224, ff = 4*dim; sem --dim, a dim sobe para cabecas*8 quando 96 não divide — 20 cabeças -> dim 160); num modelo que já tem atenção, só valida\n");
     printf("  --dim=N  dimensão dos embeddings ao criar o modelo em treinar (padrão: 16 palavras, 64 caracteres); nos demais comandos a dimensão vem do arquivo\n");
@@ -1309,8 +1313,10 @@ static int cmd_info(const char *model_path)
                net.attn->contexto, atn_n_params(net.attn),
                (double)atn_bytes_pesos(net.attn) / 1048576.0,
                (double)atn_bytes_cache_kv(net.attn) / 1048576.0);
-    printf("formato: %s\n", net.formato_tags
-               ? "com tags de papel (dataset v3)"
+    printf("formato: %s\n", net.formato_tags == 2
+               ? "tags próprias do ABR (<|FALA|>/<|PENSAMENTO|>/<|ABR|>/<|FIM|>)"
+               : net.formato_tags == 1
+               ? "tags antigas (<|PROMPT|>/<|THINK|>/<|ABR|>/<|FIM|>)"
                : "sem tags (linhas alternadas)");
     printf("vocabulario: %d %s\n", (int)vocab_size(&v),
            net.char_mode ? "caractere(s) (fixo)" : "palavra(s)");
@@ -1466,7 +1472,8 @@ static int cmd_gerar(const char *prompt, int n_tokens,
         static char prompt_tags[8192];
         if (net.formato_tags && prompt[0] != '<') {
             snprintf(prompt_tags, sizeof(prompt_tags),
-                     "<|PROMPT|> %s\n<|THINK|>", prompt);
+                     "%s %s\n%s", abr_tag_fala(net.formato_tags),
+                     prompt, abr_tag_pensamento(net.formato_tags));
             prompt = prompt_tags;
         }
     }
@@ -4598,12 +4605,13 @@ static int cmd_visao_nomear(const char *imagem, const char *modelo)
         goto fim;
     }
     if (!net.attn || !net.formato_tags) {
-        printf("erro: o modelo '%s' não foi treinado com tags "
-               "(dataset v3); nomeie com um modelo --tags\n", modelo);
+        printf("erro: o modelo '%s' não foi treinado com tags; "
+               "nomeie com um modelo --tags\n", modelo);
         goto fim;
     }
-    snprintf(prompt, sizeof(prompt), "<|VISAO|> %s\n<|THINK|>",
-             lista);
+    snprintf(prompt, sizeof(prompt), "%s %s\n%s",
+             abr_tag_olhos(net.formato_tags), lista,
+             abr_tag_pensamento(net.formato_tags));
     n_prompt = tokenizer_encode_char(prompt, prompt_ids, 512);
     if (n_prompt <= 0)
         goto fim;

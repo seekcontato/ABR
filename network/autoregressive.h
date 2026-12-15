@@ -90,13 +90,13 @@ typedef struct {
      * (network/atencao.h) e emb/w/mlp ficam de enfeite para o
      * formato. Só modo caracteres (vocabulário fixo de 129). */
     AtencaoNet *attn;
-    /* Formato com tags (dataset v3, 2026-12-14): 1 = treinado com
-     * marcadores de papel (<|PROMPT|>/<|THINK|>/<|ABR|>/<|FIM|>,
-     * <|VISAO|>, <|TEXTO|>/<|CONTINUA|>); o conversar monta o
-     * prompt nesse formato e separa pensamento de resposta.
-     * Gravado no campo modo do arquivo: 2 = caracteres + tags
-     * (binário antigo recusa modo > 1 com clareza, em vez de
-     * gerar lixo; modelo antigo modo 1 carrega com tags = 0). */
+    /* Formato com tags: 0 = sem tags; 1 = tags antigas
+     * (<|PROMPT|>/<|THINK|>...); 2 = tags próprias do ABR
+     * (<|FALA|>/<|PENSAMENTO|>/<|ABR|>/<|FIM|>, ver
+     * network/tags_abr.h). Gravado no campo modo do arquivo:
+     * 1 = caracteres, 2 = caracteres + tags antigas,
+     * 3 = caracteres + tags próprias. Binário antigo recusa modo
+     * desconhecido com clareza; modelo antigo carrega igual. */
     int formato_tags;
     uint64_t trained_tokens;  /* tokens de treino processados */
     uint64_t epochs;          /* épocas completas de treino */

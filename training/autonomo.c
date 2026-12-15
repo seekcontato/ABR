@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 #include "training/autonomo.h"
 #include "training/continuous.h"
+#include "network/tags_abr.h"
 
 void auto_init(AutoAprendiz *a)
 {
@@ -220,8 +221,9 @@ int auto_texto_troca(const char *fala, const char *resposta,
     return 0;
 }
 
-int auto_texto_troca_tags(const char *fala, const char *resposta,
-                          char *out, size_t out_size)
+int auto_texto_troca_tags_formato(int formato, const char *fala,
+                                  const char *resposta,
+                                  char *out, size_t out_size)
 {
     char fala_p[AUTO_FALA_MAX];
     char resp_p[AUTO_RESPOSTA_MAX];
@@ -231,16 +233,25 @@ int auto_texto_troca_tags(const char *fala, const char *resposta,
     if (pontuar(fala, fala_p, sizeof(fala_p)) != 0)
         return -1;
     if (!resposta || !*resposta) {
-        n = snprintf(out, out_size, "<|PROMPT|> %s", fala_p);
+        n = snprintf(out, out_size, "%s %s",
+                     abr_tag_fala(formato), fala_p);
         return n >= 0 && (size_t)n < out_size ? 0 : -1;
     }
     if (pontuar(resposta, resp_p, sizeof(resp_p)) != 0)
         return -1;
     n = snprintf(out, out_size,
-                 "<|PROMPT|> %s\n<|THINK|> Respondo ao Senhor.\n"
+                 "%s %s\n%s Respondo ao Senhor.\n"
                  "<|ABR|> %s\n<|FIM|>",
-                 fala_p, resp_p);
+                 abr_tag_fala(formato), fala_p,
+                 abr_tag_pensamento(formato), resp_p);
     return n >= 0 && (size_t)n < out_size ? 0 : -1;
+}
+
+int auto_texto_troca_tags(const char *fala, const char *resposta,
+                          char *out, size_t out_size)
+{
+    return auto_texto_troca_tags_formato(ABR_TAGS_ANTIGAS, fala,
+                                         resposta, out, out_size);
 }
 
 /* ---------------- aprender com a troca ---------------- */
@@ -263,8 +274,9 @@ int auto_aprender_troca_forca(AutoregressiveNet *net, Vocabulary *v,
     if (!fala || !*fala)
         return -1;
     if ((net && net->formato_tags
-             ? auto_texto_troca_tags(fala, resposta, texto,
-                                     sizeof(texto))
+             ? auto_texto_troca_tags_formato(net->formato_tags,
+                                             fala, resposta, texto,
+                                             sizeof(texto))
              : auto_texto_troca(fala, resposta, texto,
                                 sizeof(texto))) != 0)
         return -1;

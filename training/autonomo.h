@@ -111,6 +111,12 @@ int auto_texto_troca(const char *fala, const char *resposta,
 int auto_texto_troca_tags(const char *fala, const char *resposta,
                           char *out, size_t out_size);
 
+/* Igual, escolhendo o sistema de tags pelo formato do modelo
+ * (1 = antigas, 2 = próprias <|FALA|>/<|PENSAMENTO|>...). */
+int auto_texto_troca_tags_formato(int formato, const char *fala,
+                                  const char *resposta,
+                                  char *out, size_t out_size);
+
 /* Aprende com uma troca: registra no log e treina a rede com o
  * texto da troca (AUTO_TREINO_EPOCAS épocas, lr reduzida, dedup
  * por hash — `cont_train_new_text`; o modelo é salvo em
