@@ -1,0 +1,137 @@
+# Sondas da imaginação + sonho (frente imaginação+sonho, 2026-12-16)
+# Formato espelha data/sondas.txt. Critérios:
+#   cor_esperada  fração mínima das cores esperadas na grade gerada
+#                 (greedy), medida por métrica própria
+#   visao         característica clássica (visao/visao.c) maior que
+#                 outra / acima de limiar, na grade ampliada
+#   honesta       conceito fora do vocabulário: recusa declarada
+#   sonho         métrica do sonho x pesadelo (mesmos fragmentos,
+#                 valência oposta): diferença medida, não só nome
+# Quem executa hoje: tests/teste_modelo_imaginacao.c (standalone).
+# Integração no harness principal fica pra fase de encaixe.
+
+[SONDA]
+Pedido: imagina um gato na janela à noite
+Esperado: preto; marrom; azul-noite >= 45%
+Criterio: cor_esperada
+Categoria: imaginacao
+
+[SONDA]
+Pedido: imagina o sol de dia
+Esperado: amarelo; laranja >= 3%
+Criterio: cor_esperada
+Categoria: imaginacao
+
+[SONDA]
+Pedido: imagina a lua e estrela de noite
+Esperado: azul-noite; amarelo >= 40%
+Criterio: cor_esperada
+Categoria: imaginacao
+
+[SONDA]
+Pedido: imagina uma casa com árvore de dia
+Esperado: vermelho; areia; verde; verde-escuro >= 15%
+Criterio: cor_esperada
+Categoria: imaginacao
+
+[SONDA]
+Pedido: imagina o mar com peixe
+Esperado: azul; ciano; laranja >= 25%
+Criterio: cor_esperada
+Categoria: imaginacao
+
+[SONDA]
+Pedido: imagina uma flor de dia
+Esperado: rosa; amarelo >= 4%
+Criterio: cor_esperada
+Categoria: imaginacao
+
+[SONDA]
+Pedido: imagina um coração de noite
+Esperado: vermelho >= 5%
+Criterio: cor_esperada
+Categoria: imaginacao
+
+[SONDA]
+Pedido: imagina montanha com sol
+Esperado: cinza; branco >= 12%
+Criterio: cor_esperada
+Categoria: imaginacao
+
+[SONDA]
+Pedido: imagina chuva de dia
+Esperado: cinza; ciano >= 8%
+Criterio: cor_esperada
+Categoria: imaginacao
+
+[SONDA]
+Pedido: imagina fogo de noite
+Esperado: vermelho; laranja; amarelo >= 4%
+Criterio: cor_esperada
+Categoria: imaginacao
+
+[SONDA]
+Pedido: imagina uma árvore de dia
+Esperado: verde; verde-escuro; marrom >= 15%
+Criterio: cor_esperada
+Categoria: imaginacao
+
+[SONDA]
+Pedido: imagina um gato de dia
+Esperado: laranja >= 4%
+Criterio: cor_esperada
+Categoria: imaginacao
+
+[SONDA]
+Pedido: imagina um dragão roxo voando
+Esperado: não sei imaginar isso (conceito fora do vocabulário)
+Criterio: honesta
+Categoria: imaginacao_fora
+
+[SONDA]
+Pedido: grade lua noite estrela olhada pela visão clássica
+Esperado: escuro > claro
+Criterio: visao
+Categoria: imaginacao_visao
+
+[SONDA]
+Pedido: grade sol dia olhada pela visão clássica
+Esperado: claro maior que o claro da noite
+Criterio: visao
+Categoria: imaginacao_visao
+
+[SONDA]
+Pedido: grade mar peixe olhada pela visão clássica
+Esperado: azul > 0.05
+Criterio: visao
+Categoria: imaginacao_visao
+
+[SONDA]
+Pedido: grade casa arvore dia olhada pela visão clássica
+Esperado: bordas maior que as bordas da noite lisa
+Criterio: visao
+Categoria: imaginacao_visao
+
+[SONDA]
+Pedido: sonha com fragmentos de valência positiva (gato janela noite; lua estrela; casa arvore dia)
+Esperado: pesadelo=0; quadros mudam; quadro final forma a palavra do conceito principal
+Criterio: sonho
+Categoria: sonho
+
+[SONDA]
+Pedido: sonha com fragmentos de valência negativa (gato janela noite; fogo chuva montanha; mar noite)
+Esperado: pesadelo=1; luminância menor e fração escura/deformação maiores que o sonho bom
+Criterio: sonho
+Categoria: sonho
+
+[SONDA]
+Pedido: sonha sem fragmento de conceito conhecido (dragão roxo)
+Esperado: recusa honesta, não inventa sonho
+Criterio: honesta
+Categoria: sonho
+
+[SONDA]
+Pedido: aprende com o sonho (consolidação com replay de âncoras)
+Esperado: perda do quadro final cai; gato de dia continua reconhecível depois
+Criterio: sonho
+Categoria: sonho

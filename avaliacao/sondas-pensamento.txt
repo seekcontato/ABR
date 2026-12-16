@@ -1,0 +1,30 @@
+# Sondas do modelo de pensamento (quatro modelos pequenos, 2026-12-16).
+# Formato: contexto opcional (|), fala, rota esperada, estilo esperado.
+# Contexto :: Fala :: Rota :: Estilo   (contexto vazio = sem contexto)
+# As falas são parafraseadas: não aparecem no dataset de treino.
+ :: oi, cheguei agora :: conversa :: normal
+ :: bom dia, abr :: conversa :: normal
+ :: me explica o que é um buraco negro :: fato :: normal
+ :: por que o céu fica azul? :: fato :: normal
+ :: qual é a capital da mongólia? :: fato :: normal
+ :: quanto é 37 + 48? :: conta :: normal
+ :: me calcula 120 x 3 :: conta :: normal
+ :: quanto fica 500 - 175? :: conta :: normal
+<|MEMORIA|> meu gato se chama pipoca :: e o pipoca, como tá? :: memoria :: normal
+ :: você lembra o nome do meu gato? :: memoria :: normal
+ :: o que eu te contei ontem? :: memoria :: normal
+<|EMOCAO|> estado: calma :: como você está se sentindo? :: emocao :: normal
+ :: você tem sentimentos? :: emocao :: normal
+ :: quem é você? :: identidade :: normal
+ :: quem te criou, abr? :: identidade :: normal
+ :: qual é o seu nome? :: identidade :: normal
+ :: imagina um gato na janela à noite :: imaginacao :: normal
+ :: desenha na sua cabeça uma floresta :: imaginacao :: normal
+ :: o que você acha do mar? :: opiniao :: normal
+ :: você prefere praia ou montanha? :: opiniao :: normal
+ :: responde de forma elegante: o que é a gravidade? :: fato :: elegante-1988
+ :: fala que nem antigamente, bom dia :: conversa :: elegante-1988
+ :: responde brincando: oi :: conversa :: brincalhao
+ :: fala com humor, quem é você? :: identidade :: brincalhao
+ :: explica tecnicamente o que é eletricidade :: fato :: tecnico
+ :: responde de forma técnica: o que é uma célula? :: fato :: tecnico

@@ -96,6 +96,8 @@ void abr_harness_reset(void)
     mem_free(&mem);
     mem_init(&mem);
     ch_init(&eng.ch);
+    emocao_init(&eng.emocao);
+    pref_init(&eng.preferencias);
     cog_attach_identity(&eng, &identidade);
 }
 

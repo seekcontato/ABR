@@ -31,6 +31,8 @@
 
 #include <stddef.h>
 #include "cognition/cerebro_humano.h"
+#include "cognition/emocao.h"
+#include "cognition/preferencia.h"
 #include "core/brain.h"
 #include "core/nucleo5.h"
 #include "knowledge/concept.h"
@@ -112,6 +114,14 @@ typedef struct {
     Brain *brain;                   /* NULL = sem núcleo */
     Nucleo5 *nucleo5;               /* NULL = sem núcleo compacto
                                      * (5M, INT8) */
+    EmocaoEstado emocao;            /* peça das emoções nomeadas:
+                                     * estado funcional com nome da
+                                     * lista do Sergio + histórico
+                                     * curto (emocao.h) */
+    Preferencias preferencias;      /* peça da opinião (frontal):
+                                     * valência+confiança por tema
+                                     * aprendidas da experiência
+                                     * (preferencia.h) */
     CerebroHumano ch;               /* sistemas do cérebro humano:
                                      * neuromoduladores, hipocampo,
                                      * gânglios da base, homeostase

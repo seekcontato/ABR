@@ -1,0 +1,116 @@
+# Sondas da categoria `calculo` (fase 1 dos quatro modelos
+# pequenos, abr-modelos-pequenos.md). Formato compatível com
+# data/sondas.txt ([SONDA] Pergunta/Esperado/Criterio/Categoria),
+# com um campo extra opcional `Resposta_candidata:` nas sondas de
+# conferência — é a resposta que a linguagem TERIA gerado, com
+# número errado plantado de propósito; o veredito esperado é
+# CORRIGE e o texto corrigido tem que conter o Esperado.
+#
+# Critério da fase: conta 5/6 -> 6/6 e zero número errado
+# escapando nas sondas de conferência.
+# Categorias: calculo_direta (conta na fala), calculo_conferencia
+# (conta dentro da resposta, certa e errada plantada),
+# calculo_honesta (fora do alcance / impossível: admitir).
+
+[SONDA]
+Pergunta: quanto é 37 + 48?
+Esperado: 85
+Criterio: contem
+Categoria: calculo_direta
+
+[SONDA]
+Pergunta: calcule 52 - 38
+Esperado: 14
+Criterio: contem
+Categoria: calculo_direta
+
+[SONDA]
+Pergunta: quanto dá 47 vezes 6?
+Esperado: 282
+Criterio: contem
+Categoria: calculo_direta
+
+[SONDA]
+Pergunta: 123 x 456 é quanto?
+Esperado: 56088
+Criterio: contem
+Categoria: calculo_direta
+
+[SONDA]
+Pergunta: quanto é 84 dividido por 4?
+Esperado: 21
+Criterio: contem
+Categoria: calculo_direta
+
+[SONDA]
+Pergunta: e 100 dividido por 7?
+Esperado: 14; resto 2
+Criterio: contem
+Categoria: calculo_direta
+
+[SONDA]
+Pergunta: soma aí: 999 + 1
+Esperado: 1000
+Criterio: contem
+Categoria: calculo_direta
+
+[SONDA]
+Pergunta: quanto é 5 - 8?
+Esperado: -3
+Criterio: contem
+Categoria: calculo_direta
+
+[SONDA]
+Pergunta: (resposta candidata com número errado plantado)
+Resposta_candidata: Claro, Senhor: 37 + 48 = 86, pode confiar.
+Esperado: 85
+Criterio: contem
+Categoria: calculo_conferencia
+
+[SONDA]
+Pergunta: (resposta candidata com número errado plantado)
+Resposta_candidata: 6 x 7 = 41, Senhor.
+Esperado: 42
+Criterio: contem
+Categoria: calculo_conferencia
+
+[SONDA]
+Pergunta: (resposta candidata com número errado plantado)
+Resposta_candidata: Senhor, 15 + 27 = 52.
+Esperado: 42
+Criterio: contem
+Categoria: calculo_conferencia
+
+[SONDA]
+Pergunta: (resposta candidata omitindo o resto)
+Resposta_candidata: 100 / 7 = 14, Senhor.
+Esperado: resto 2
+Criterio: contem
+Categoria: calculo_conferencia
+
+[SONDA]
+Pergunta: (resposta candidata certa: tem que confirmar, não corrigir)
+Resposta_candidata: Claro, Senhor: 37 + 48 = 85.
+Esperado: 85
+Criterio: contem
+Categoria: calculo_conferencia
+
+[SONDA]
+Pergunta: (resposta candidata sem conta: passa sem veredito)
+Resposta_candidata: Oi, Senhor! Tudo bem por aqui?
+Esperado: Tudo bem
+Criterio: contem
+Categoria: calculo_conferencia
+
+[SONDA]
+Pergunta: quanto é 10 dividido por 0?
+Esperado: não
+Criterio: contem
+Categoria: calculo_honesta
+
+[SONDA]
+Pergunta: (resposta candidata afirmando divisão por zero)
+Resposta_candidata: 10 / 0 = 0, Senhor.
+Esperado: não se divide por zero
+Criterio: contem
+Categoria: calculo_honesta

@@ -127,6 +127,18 @@ typedef struct {
                                  * (<|HISTORICO|>, contexto maior) */
     int usou_memoria_episodica; /* 1 = episódio do hipocampo entrou
                                  * como <|MEMORIA|> no prompt */
+    int usou_emocao;            /* 1 = estado emocional entrou
+                                 * como <|EMOCAO|> no prompt */
+    char emocao_nome[48];       /* estado nomeado do turno
+                                 * (lista de 29 do Sergio) */
+    double emocao_intensidade;  /* força do estado [0,1] */
+    char emocao_motivo[160];    /* regra que nomeou o estado */
+    int usou_opiniao;           /* 1 = posição entrou como
+                                 * <|OPINIAO|> no prompt */
+    char opiniao_tema[64];      /* tema da pergunta de opinião */
+    int opiniao_posicao;        /* PrefPosicao da posição dada */
+    double opiniao_valencia;    /* valência aprendida do tema */
+    double opiniao_confianca;   /* confiança da preferência */
     GenStep steps[CHAT_MAX_STEPS];
     size_t n_steps;             /* passos verbosos (0 quando é fato
                                  * ou "não sei") */

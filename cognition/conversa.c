@@ -11,6 +11,7 @@
 #include "language/giria.h"
 #include "language/tokenizer.h"
 #include "network/tags_abr.h"
+#include "training/autonomo.h"
 
 /* Codifica o prompt no modo do modelo: palavras (gen_encode_prompt)
  * ou caracteres (tokenizer_encode_char, quando o vocabulário é o
@@ -201,7 +202,7 @@ static void limpar_tags(char *texto)
     static const char *const tags[] = {
         "<|PROMPT|>", "<|THINK|>", "<|ABR|>", "<|FIM|>",
         "<|VISAO|>", "<|TEXTO|>", "<|CONTINUA|>",
-        "<|HISTORICO|>", "<|MEMORIA|>",
+        "<|HISTORICO|>", "<|MEMORIA|>", "<|EMOCAO|>", "<|OPINIAO|>",
         "<|FALA|>", "<|PENSAMENTO|>", NULL
     };
     size_t i;
@@ -288,7 +289,9 @@ static int separar_tags(const char *gerado, char *pensamento,
            buscar_tag(fim, "<|FALA|>") != fim &&
            buscar_tag(fim, "<|PENSAMENTO|>") != fim &&
            buscar_tag(fim, "<|ABR|>") != fim &&
-           buscar_tag(fim, "<|VISAO|>") != fim)
+           buscar_tag(fim, "<|VISAO|>") != fim &&
+           buscar_tag(fim, "<|EMOCAO|>") != fim &&
+           buscar_tag(fim, "<|OPINIAO|>") != fim)
         fim++;
     while (fim > ini && (fim[-1] == ' ' || fim[-1] == '\r' ||
                          fim[-1] == '\t'))
@@ -513,6 +516,31 @@ static int fala_pede_historico(const CogEngine *eng, const char *fala)
     return 0;
 }
 
+/* ---------------- emoção nomeada no prompt ----------------
+ * Peça 6 do quebra-cabeça: o estado interno ganha nome da
+ * lista de 29 do Sergio (emocao.c) e entra como <|EMOCAO|>
+ * só quando a fala pede o estado ou a intensidade é forte —
+ * mesma lição do histórico: injetar em toda fala ensina o
+ * modelo a responder qualquer coisa com o estado. O bloco
+ * carrega nome + intensidade + motivo; a frase continua
+ * gerada pelos neurônios (lote v9 ensina a verbalizar). */
+
+static void sinais_do_motor(const CogEngine *eng, const char *fala,
+                            EmocaoSinais *s)
+{
+    memset(s, 0, sizeof(*s));
+    s->dopamina = eng->ch.mod.dopamina;
+    s->acetilcolina = eng->ch.mod.acetilcolina;
+    s->noradrenalina = eng->ch.mod.noradrenalina;
+    s->serotonina = eng->ch.mod.serotonina;
+    s->saliencia = eng->ch.mod.saliencia;
+    s->energia = eng->ch.hom.energia;
+    s->necessidade_sono = eng->ch.hom.necessidade_sono;
+    s->turnos = eng->ch.hom.turnos;
+    s->elogio = emocao_fala_tem_elogio(fala);
+    s->fala_triste = emocao_fala_triste(fala);
+}
+
 /* Gate de ancoragem de entidade (correção v6): 1 se pensamento
  * ou resposta nomeia entidade/frase-atrator que NÃO está na
  * fala nem no contexto injetado — "o pipoca deve estar bem...
@@ -561,6 +589,93 @@ static int geracao_sem_ancora(const char *pensamento,
         nome[n] = '\0';
         if (n >= 3 && !palavra_no_texto(ctx, nome))
             return 1;
+    }
+    return 0;
+}
+
+/* Gate de ancoragem emocional: com <|EMOCAO|> no prompt, a
+ * geração tem que nomear O estado injetado — copiar nome raro
+ * é o gargalo medido (cand-e: injetado calma, respondeu
+ * "estou alegria"). Sem o nome, ou com outro nome da lista,
+ * retenta a amostragem; a última tentativa segue pro gate
+ * mental. Sem template: só barra estado trocado/ausente. */
+static int emocao_sem_ancora(const char *pensamento,
+                             const char *resposta,
+                             const char *estado)
+{
+    static const char *const nomes[] = {
+        "admiração", "alívio", "anseio", "ansiedade", "calma",
+        "confusão", "constrangimento", "desejo", "alegria",
+        "dor empática", "espanto", "estranhamento", "excitação",
+        "interesse", "medo", "nostalgia", "satisfação",
+        "surpresa", "tédio", "tristeza", NULL
+    };
+    char texto[4096];
+    size_t i;
+    if (!estado || !estado[0])
+        return 0;
+    snprintf(texto, sizeof(texto), "%s %s",
+             pensamento ? pensamento : "",
+             resposta ? resposta : "");
+    dobrar_local(texto);
+    if (strstr(texto, estado))
+        return 0;
+    for (i = 0; nomes[i]; i++)
+        if (strstr(texto, nomes[i]))
+            return 1; /* nomeou outro estado */
+    return 1; /* não nomeou estado nenhum */
+}
+
+
+/* Gate de polaridade da opinião (peça 7): com <|OPINIAO|> no
+ * prompt, a geração tem que verbalizar A posição injetada —
+ * gosto não pode sair "não gosto", e sem experiência a frase
+ * tem que ser o honesto "ainda não tenho opinião", nunca um
+ * gosto inventado. Contradição/ausência retenta a amostragem;
+ * a simulação mental rejeita se persistir. Sem template. */
+static int opiniao_sem_ancora(const char *pensamento,
+                              const char *resposta, int posicao)
+{
+    char texto[4096];
+    int pol;
+    snprintf(texto, sizeof(texto), "%s %s",
+             pensamento ? pensamento : "",
+             resposta ? resposta : "");
+    if (posicao == PREF_SEM_OPINIAO)
+        return !pref_texto_sem_opiniao(texto);
+    if (pref_texto_sem_opiniao(texto))
+        return 1; /* tem posição e disse que não tem */
+    pol = pref_polaridade_texto(texto);
+    if (posicao == PREF_GOSTO)
+        return pol != 1;
+    if (posicao == PREF_NAO_GOSTO)
+        return pol != -1;
+    /* Neutro: qualquer polaridade clara contradiz. */
+    return pol != 0;
+}
+
+/* Episódio real do hipocampo sobre o tema (o "porquê" da
+ * opinião): fala guardada mais recente que menciona o tema. */
+static int episodio_do_tema(const CogEngine *eng, const char *tema,
+                            char *out, size_t cap)
+{
+    size_t k;
+    out[0] = '\0';
+    for (k = 0; k < eng->ch.hip.n; k++) {
+        const ChEpisodio *ep =
+            hip_cronologico(&eng->ch, eng->ch.hip.n - 1 - k);
+        char dobrada[1024];
+        if (!ep || !ep->fala[0])
+            continue;
+        snprintf(dobrada, sizeof(dobrada), "%s", ep->fala);
+        dobrar_local(dobrada);
+        if (palavra_no_texto(dobrada, tema)) {
+            char limpa[160];
+            limpar_para_contexto(ep->fala, limpa, sizeof(limpa));
+            dobrar_local(limpa);
+            snprintf(out, cap, "%.110s", limpa);
+            return 1;
+        }
     }
     return 0;
 }
@@ -1290,6 +1405,18 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
      * é a geração com <|MEMORIA|>/<|HISTORICO|>, não o conceito
      * que casou por uma palavra ("lembra" -> Cérebro) nem o resumo
      * autobiográfico. */
+    /* Pergunta pelo estado ("você está triste?"): quem responde
+     * é a geração com <|EMOCAO|>, não a definição do conceito
+     * de sentimento que casou por uma palavra. */
+    int referencia_emocao = emocao_fala_pede_estado(fala);
+    /* Pergunta de opinião (peça 7): quem responde é a geração
+     * com <|OPINIAO|> (posição aprendida ou honesto sem
+     * opinião), não o fato do conceito nem o hábito. */
+    char opiniao_tema[PREF_TEMA_MAX] = "";
+    char opiniao_tema2[PREF_TEMA_MAX] = "";
+    int referencia_opiniao = pref_pergunta_opiniao(
+        fala, opiniao_tema, sizeof(opiniao_tema),
+        opiniao_tema2, sizeof(opiniao_tema2));
     int referencia_memoria = pede_memoria(fala) && eng->ch.hip.n > 0 &&
         !strstr(fala, "lembra de mim") &&
         !strstr(fala, "o que você lembra") &&
@@ -1306,7 +1433,7 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
 
     /* "Não conheço X": honesto, sem geração — e o ensino pendente
      * pode usar o alvo (a próxima fala ensina quem é X). */
-    if (out->cog.nao_conhece) {
+    if (out->cog.nao_conhece && !referencia_opiniao) {
         out->nao_sei = 1;
         snprintf(out->answer, sizeof(out->answer), "%s",
                  out->cog.answer);
@@ -1326,7 +1453,8 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
     }
 
     /* Achou conceito: a resposta é o fato da base. */
-    if (out->cog.found && !referencia_memoria) {
+    if (out->cog.found && !referencia_memoria &&
+        !referencia_emocao && !referencia_opiniao) {
         out->from_fact = 1;
         snprintf(out->answer, sizeof(out->answer), "%s",
                  out->cog.answer);
@@ -1376,7 +1504,8 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
      * aprendido por recompensa, e correção derruba o valor). */
     {
         char resp_habito[CHAT_ANSWER_MAX];
-        if (ch_gan_habito(&eng->ch, fala, resp_habito,
+        if (!referencia_opiniao &&
+            ch_gan_habito(&eng->ch, fala, resp_habito,
                           sizeof(resp_habito))) {
             out->habito = 1;
             out->from_fact = 0;
@@ -1398,7 +1527,8 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
      * conversa ("o que é você?"), então segue para a geração.
      * Sem rede, fica a resposta honesta do motor cognitivo. */
     out->from_fact = 0;
-    if ((out->cog.type == COG_O_QUE || out->cog.type == COG_QUEM) &&
+    if (!referencia_opiniao &&
+        (out->cog.type == COG_O_QUE || out->cog.type == COG_QUEM) &&
         !alvo_eh_voce(out->cog.target) &&
         !alvo_conhecido(eng, out->cog.target)) {
         char alvo[128];
@@ -1422,6 +1552,8 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
         size_t n_cortados;
         /* Fala + contexto injetado: âncora do gate de entidade. */
         char contexto_ancora[8192];
+        char emocao_estado[48] = "";
+        int opiniao_posicao_local = PREF_SEM_OPINIAO;
         snprintf(contexto_ancora, sizeof(contexto_ancora), "%s",
                  fala);
 
@@ -1520,11 +1652,129 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                                        orcamento, historico,
                                        sizeof(historico))
                     : 0;
+                /* Opinião (peça 7): posição aprendida do tema
+                 * (+ episódio real + emoção nomeada) entra como
+                 * <|OPINIAO|> só na pergunta de opinião. Sem
+                 * experiência/confiança, a posição injetada é o
+                 * honesto "ainda não tenho opinião" — nunca um
+                 * gosto inventado. Só no sistema de tags
+                 * próprio; modelo antigo segue sem a peça. */
+                char opiniao_bloco[768] = "";
+                {
+                    const char *tag_opi =
+                        abr_tag_opiniao(eng->net->formato_tags);
+                    if (referencia_opiniao && tag_opi) {
+                        const PrefTema *pt =
+                            pref_buscar(&eng->preferencias,
+                                        opiniao_tema);
+                        PrefPosicao pos =
+                            pref_posicao(&eng->preferencias,
+                                         opiniao_tema);
+                        char tema_usado[PREF_TEMA_MAX];
+                        char porque[160] = "";
+                        EmocaoSinais sinais;
+                        EmocaoAtual atual;
+                        snprintf(tema_usado, sizeof(tema_usado),
+                                 "%s", opiniao_tema);
+                        /* "prefere X ou Y": vale o tema com
+                         * posição formada de maior valência. */
+                        if (opiniao_tema2[0]) {
+                            const PrefTema *pt2 = pref_buscar(
+                                &eng->preferencias, opiniao_tema2);
+                            PrefPosicao pos2 = pref_posicao(
+                                &eng->preferencias, opiniao_tema2);
+                            double v1 = pt ? pt->valencia : -2.0;
+                            double v2 = pt2 ? pt2->valencia : -2.0;
+                            if (pos2 != PREF_SEM_OPINIAO &&
+                                (pos == PREF_SEM_OPINIAO || v2 > v1)) {
+                                pt = pt2;
+                                pos = pos2;
+                                snprintf(tema_usado,
+                                         sizeof(tema_usado), "%s",
+                                         opiniao_tema2);
+                            }
+                        }
+                        sinais_do_motor(eng, fala, &sinais);
+                        sinais.lembranca = memoria_fala[0] != '\0';
+                        atual = emocao_nomear(&eng->emocao, &sinais);
+                        episodio_do_tema(eng, tema_usado, porque,
+                                         sizeof(porque));
+                        snprintf(opiniao_bloco, sizeof(opiniao_bloco),
+                                 "%s tema: %s; posicao: %s; "
+                                 "emocao: %s%s%s%s%s\n",
+                                 tag_opi, tema_usado,
+                                 pref_posicao_nome(pos),
+                                 emocao_nome(atual.nome),
+                                 porque[0] ? "; porque: " : "",
+                                 porque,
+                                 (pt && pt->posicao_sergio != 0 &&
+                                  ((pos == PREF_GOSTO &&
+                                    pt->posicao_sergio < 0) ||
+                                   (pos == PREF_NAO_GOSTO &&
+                                    pt->posicao_sergio > 0)))
+                                     ? (pt->posicao_sergio > 0
+                                            ? "; senhor: gosto"
+                                            : "; senhor: não gosto")
+                                     : "",
+                                 "");
+                        opiniao_posicao_local = (int)pos;
+                        out->usou_opiniao = 1;
+                        snprintf(out->opiniao_tema,
+                                 sizeof(out->opiniao_tema), "%s",
+                                 tema_usado);
+                        out->opiniao_posicao = (int)pos;
+                        out->opiniao_valencia =
+                            pt ? pt->valencia : 0.0;
+                        out->opiniao_confianca =
+                            pt ? pt->confianca : 0.0;
+                        if (strlen(opiniao_bloco) <= orcamento)
+                            orcamento -= strlen(opiniao_bloco);
+                    }
+                }
+                /* Emoção nomeada: estado atual do motor (turno
+                 * anterior + sinais desta fala) entra quando a
+                 * fala pede o estado ou a intensidade é forte.
+                 * Só no sistema de tags próprio. */
+                char emocao_bloco[512] = "";
+                {
+                    const char *tag_emo =
+                        abr_tag_emocao(eng->net->formato_tags);
+                    if (tag_emo) {
+                        EmocaoSinais sinais;
+                        EmocaoAtual atual;
+                        sinais_do_motor(eng, fala, &sinais);
+                        sinais.lembranca = memoria_fala[0] != '\0';
+                        atual = emocao_nomear(&eng->emocao, &sinais);
+                        if (referencia_emocao ||
+                            atual.intensidade >= 0.75) {
+                            /* Bloco curto de propósito: nome
+                             * perto da resposta copia melhor
+                             * (motivo/intensidade vão na árvore
+                             * e no histórico, não no prompt). */
+                            snprintf(emocao_bloco,
+                                     sizeof(emocao_bloco),
+                                     "%s estado: %s\n",
+                                     tag_emo,
+                                     emocao_nome(atual.nome));
+                            if (strlen(emocao_bloco) > orcamento &&
+                                !referencia_emocao)
+                                emocao_bloco[0] = '\0';
+                            else {
+                                out->usou_emocao = 1;
+                                snprintf(emocao_estado,
+                                         sizeof(emocao_estado), "%s",
+                                         emocao_nome(atual.nome));
+                            }
+                        }
+                    }
+                }
                 snprintf(contexto_ancora, sizeof(contexto_ancora),
-                         "%s %s %s", fala, memoria, historico);
+                         "%s %s %s %s %s", fala, memoria, historico,
+                         opiniao_bloco, emocao_bloco);
                 snprintf(com_tags, sizeof(com_tags),
-                         "%s%s%s %s\n%s",
-                         memoria, historico,
+                         "%s%s%s%s%s %s\n%s",
+                         memoria, historico, opiniao_bloco,
+                         emocao_bloco,
                          abr_tag_fala(eng->net->formato_tags), pronta,
                          abr_tag_pensamento(eng->net->formato_tags));
                 snprintf(pronta, sizeof(pronta), "%s", com_tags);
@@ -1568,7 +1818,7 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
             out->usou_conhecimento = 0;
             out->conhecimento[0] = '\0';
             out->n_reforcadas = 0;
-            /* Gate de ancoragem de entidade: geração que nomeia
+            /* Gate de ancoragem de entidade/emoção: geração que nomeia
              * entidade/atrator sem âncora na fala/contexto é
              * retentada (amostragem nova) até 3 vezes; a última
              * tentativa segue para o gate mental, que rejeita se
@@ -1578,7 +1828,10 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
             n_gerados = atn_gerar(eng->net->attn, prompt_ids,
                                   (size_t)n_prompt, CHAT_MAX_TOKENS,
                                   out_ids, passos_atn, CHAT_MAX_STEPS,
-                                  &n_passos_atn, 0.7, 10,
+                                  &n_passos_atn,
+                                  tentativa == 0 ? 0.7
+                                  : tentativa == 1 ? 0.3 : 0.0,
+                                  10,
                                   eng->net->formato_tags ? 2 : 1);
             n_steps = n_passos_atn;
             for (pi = 0; pi < n_passos_atn && pi < CHAT_MAX_STEPS; pi++) {
@@ -1617,8 +1870,16 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                     goto fim;
                 }
                 if (tentativa < 2 &&
-                    geracao_sem_ancora(out->pensamento, out->answer,
-                                       contexto_ancora))
+                    (geracao_sem_ancora(out->pensamento, out->answer,
+                                        contexto_ancora) ||
+                     (referencia_emocao &&
+                      emocao_sem_ancora(out->pensamento,
+                                        out->answer,
+                                        emocao_estado)) ||
+                     (out->usou_opiniao &&
+                      opiniao_sem_ancora(out->pensamento,
+                                         out->answer,
+                                         opiniao_posicao_local))))
                     continue;
                 out->usou_tags = 1;
                 offset = 0;
@@ -1875,6 +2136,22 @@ fim:
         out->serotonina = eng->ch.mod.serotonina;
         if (!out->talamo_limite)
             out->talamo_limite = ch_talamo_limite(&eng->ch);
+        /* Peça da opinião fecha o turno: esta fala julga a
+         * troca anterior (correção/elogio/validação), declara
+         * posição dele sem mover a valência, ou volta a um tema
+         * conhecido por vontade própria. Antes de registrar o
+         * episódio atual: o anterior ainda é o último. */
+        {
+            const ChEpisodio *anterior = eng->ch.hip.n > 0
+                ? hip_cronologico(&eng->ch, eng->ch.hip.n - 1)
+                : NULL;
+            pref_sinais_troca(
+                &eng->preferencias,
+                anterior ? anterior->fala : NULL,
+                anterior ? anterior->resposta : NULL,
+                fala, auto_eh_correcao(fala),
+                emocao_fala_tem_elogio(fala), out->saliencia);
+        }
         ch_hip_registrar(&eng->ch, eng->nucleo5, fala, out->answer,
                          out->saliencia);
         ch_homeostase_turno(&eng->ch,
@@ -1883,6 +2160,26 @@ fim:
                                 : 0.1);
         out->energia = eng->ch.hom.energia;
         out->precisa_dormir = ch_precisa_dormir(&eng->ch);
+        /* Peça das emoções fecha o turno: nomeia o estado com
+         * os moduladores já atualizados + resultado da troca e
+         * registra no histórico curto (emocao.bin). */
+        {
+            EmocaoSinais sinais;
+            EmocaoAtual atual;
+            sinais_do_motor(eng, fala, &sinais);
+            sinais.novidade = novidade;
+            sinais.surpresa = surpresa;
+            sinais.nao_sei = out->nao_sei;
+            sinais.sucesso = out->conta || out->from_fact ||
+                             out->habito;
+            sinais.lembranca = out->hip_recuperado;
+            atual = emocao_registrar(&eng->emocao, &sinais);
+            snprintf(out->emocao_nome, sizeof(out->emocao_nome),
+                     "%s", emocao_nome(atual.nome));
+            out->emocao_intensidade = atual.intensidade;
+            snprintf(out->emocao_motivo, sizeof(out->emocao_motivo),
+                     "%s", atual.motivo);
+        }
     }
     /* A resposta vira episódio na memória, para a troca ficar
      * registrada (a pergunta já virou estímulo/episódio no

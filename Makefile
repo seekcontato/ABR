@@ -8,11 +8,11 @@
 CC ?= cc
 CFLAGS = -std=c11 -Wall -Wextra -O2 -I.
 LDLIBS = -lm
-SRC = main.c core/neuron.c core/synapse.c core/neural_web.c core/brain.c core/life.c core/reconstrucao.c core/nucleo5.c core/nucleo_memoria.c core/cerebro_geracao.c runtime/scheduler.c language/tokenizer.c language/vocabulary.c language/generation.c language/giria.c language/structural.c language/semantic.c language/sgc.c identity/identity.c identity/autobiografia.c network/autoregressive.c network/atencao.c training/continuous.c training/autonomo.c knowledge/concept.c memory/memory.c cognition/thinking.c cognition/reasoning.c cognition/association.c cognition/conversa.c cognition/calculo.c cognition/cerebro_humano.c mental/environment.c mental/simulation.c web/server.c vm/vm.c vm/visao_falsa.c vm/transporte.c vm/cliente.c visao/visao.c visao/movimento.c visao/tags.c
+SRC = main.c core/neuron.c core/synapse.c core/neural_web.c core/brain.c core/life.c core/reconstrucao.c core/nucleo5.c core/nucleo_memoria.c core/cerebro_geracao.c runtime/scheduler.c language/tokenizer.c language/vocabulary.c language/generation.c language/giria.c language/structural.c language/semantic.c language/sgc.c identity/identity.c identity/autobiografia.c network/autoregressive.c network/atencao.c training/continuous.c training/autonomo.c knowledge/concept.c memory/memory.c cognition/thinking.c cognition/reasoning.c cognition/association.c cognition/conversa.c cognition/calculo.c cognition/cerebro_humano.c cognition/emocao.c cognition/preferencia.c cognition/modelo_pensamento.c cognition/modelo_calculo.c cognition/modelo_imaginacao.c cognition/aprendizado.c cognition/emocao_dashboard.c mental/environment.c mental/simulation.c web/server.c vm/vm.c vm/visao_falsa.c vm/transporte.c vm/cliente.c visao/visao.c visao/movimento.c visao/tags.c
 OBJ = $(SRC:.c=.o)
 BIN = abr
 TEST_BIN = tests/teste_unidade
-TEST_SRC = tests/teste_unidade.c avaliacao/harness.c core/neuron.c core/synapse.c core/neural_web.c core/brain.c core/life.c core/reconstrucao.c core/nucleo5.c core/nucleo_memoria.c core/cerebro_geracao.c runtime/scheduler.c language/tokenizer.c language/vocabulary.c language/generation.c language/giria.c language/structural.c language/semantic.c language/sgc.c identity/identity.c identity/autobiografia.c network/autoregressive.c network/atencao.c training/continuous.c training/autonomo.c knowledge/concept.c memory/memory.c cognition/thinking.c cognition/reasoning.c cognition/association.c cognition/conversa.c cognition/calculo.c cognition/cerebro_humano.c mental/environment.c mental/simulation.c web/server.c vm/vm.c vm/visao_falsa.c vm/transporte.c vm/cliente.c visao/visao.c visao/movimento.c visao/tags.c
+TEST_SRC = tests/teste_unidade.c avaliacao/harness.c core/neuron.c core/synapse.c core/neural_web.c core/brain.c core/life.c core/reconstrucao.c core/nucleo5.c core/nucleo_memoria.c core/cerebro_geracao.c runtime/scheduler.c language/tokenizer.c language/vocabulary.c language/generation.c language/giria.c language/structural.c language/semantic.c language/sgc.c identity/identity.c identity/autobiografia.c network/autoregressive.c network/atencao.c training/continuous.c training/autonomo.c knowledge/concept.c memory/memory.c cognition/thinking.c cognition/reasoning.c cognition/association.c cognition/conversa.c cognition/calculo.c cognition/cerebro_humano.c cognition/emocao.c cognition/preferencia.c cognition/modelo_pensamento.c cognition/modelo_calculo.c cognition/modelo_imaginacao.c cognition/aprendizado.c cognition/emocao_dashboard.c mental/environment.c mental/simulation.c web/server.c vm/vm.c vm/visao_falsa.c vm/transporte.c vm/cliente.c visao/visao.c visao/movimento.c visao/tags.c
 
 all: $(BIN)
 
@@ -53,7 +53,7 @@ abr-harness: $(HARNESS_SRC)
 	$(CC) $(CFLAGS) -o $@ $(HARNESS_SRC) $(LDLIBS)
 
 harness: abr-harness
-	./abr-harness data/sondas.txt data/dataset-v8-treino.txt conversa.bin data/conceitos.txt
+	./abr-harness data/sondas.txt data/dataset-v10-treino.txt conversa.bin data/conceitos.txt
 
 clean:
 	rm -f $(OBJ) $(BIN) $(TEST_BIN) abr-gpu abr-vulkan abr-harness

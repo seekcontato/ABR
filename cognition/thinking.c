@@ -880,6 +880,8 @@ int cog_init(CogEngine *e, KnowledgeBase *kb, Memory *mem,
     e->bio_vm_forte[0] = '\0';
     e->bio_vm_peso = 0.0;
     ch_init(&e->ch);
+    emocao_init(&e->emocao);
+    pref_init(&e->preferencias);
     return 0;
 }
 

@@ -261,3 +261,83 @@ Definição: Brasília é a capital do Brasil, a cidade onde fica o governo do p
 Propriedades: Capital, governo, Brasil.
 Relações: Brasil, governo.
 [/CONCEITO]
+
+[CONCEITO]
+Nome: Nostalgia
+Categoria: Sentimento
+Definição: Nostalgia é a saudade de um tempo ou lugar do passado, uma lembrança boa que aperta o peito.
+Propriedades: Saudade, passado, lembrança.
+Relações: Memória, saudade.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Ansiedade
+Categoria: Sentimento
+Definição: Ansiedade é a preocupação e o medo antecipado de algo que ainda não aconteceu, com o corpo em alerta.
+Propriedades: Preocupação, alerta, medo.
+Relações: Medo, preocupação.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Calma
+Categoria: Sentimento
+Definição: Calma é o estado de tranquilidade, sem pressa e sem alerta, com a mente descansada.
+Propriedades: Tranquilidade, descanso, paz.
+Relações: Paz, descanso.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Medo
+Categoria: Sentimento
+Definição: Medo é a reação de alerta diante de um perigo real ou imaginado, que prepara o corpo para fugir ou se defender.
+Propriedades: Alerta, perigo, defesa.
+Relações: Ansiedade, perigo.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Alegria
+Categoria: Sentimento
+Definição: Alegria é o sentimento de contentamento e prazer, vontade de rir e de compartilhar o momento.
+Propriedades: Contentamento, prazer, riso.
+Relações: Felicidade, diversão.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Tristeza
+Categoria: Sentimento
+Definição: Tristeza é o sentimento de perda e desânimo, vontade de ficar quieto e chorar.
+Propriedades: Perda, desânimo, choro.
+Relações: Saudade, perda.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Raiva
+Categoria: Sentimento
+Definição: Raiva é a reação forte contra algo percebido como injusto ou ofensivo, com vontade de reagir.
+Propriedades: Reação, injustiça, tensão.
+Relações: Irritação, tensão.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Tédio
+Categoria: Sentimento
+Definição: Tédio é a sensação de vazio e falta de interesse quando nada chama a atenção por muito tempo.
+Propriedades: Vazio, rotina, desinteresse.
+Relações: Rotina, interesse.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Surpresa
+Categoria: Sentimento
+Definição: Surpresa é a reação rápida diante de algo inesperado, bom ou ruim, que prende a atenção na hora.
+Propriedades: Inesperado, atenção, espanto.
+Relações: Espanto, atenção.
+[/CONCEITO]
+
+[CONCEITO]
+Nome: Interesse
+Categoria: Sentimento
+Definição: Interesse é a vontade de prestar atenção e aprender sobre algo novo que chama a curiosidade.
+Propriedades: Curiosidade, atenção, aprendizado.
+Relações: Curiosidade, aprendizado.
+[/CONCEITO]

@@ -11,8 +11,9 @@
 #include "avaliacao/harness.h"
 #include "avaliacao/harness_glue.h"
 
-static const char *nomes[5] = {
-    "fato_treino", "fato_fora", "identidade", "conta", "conversa"
+static const char *nomes[7] = {
+    "fato_treino", "fato_fora", "identidade", "conta", "conversa",
+    "emocao", "opiniao"
 };
 
 static void linha_celula(const char *nome, const SondaCelula *c)
@@ -29,7 +30,7 @@ int main(int argc, char **argv)
 {
     SondaCorpus *corpus;
     FILE *f;
-    SondaCelula cel[5] = {{0}};
+    SondaCelula cel[7] = {{0}};
     int vazadas = 0, ignoradas = 0, falhas = 0, total = 0;
     int tag_leak = 0, atratores = 0, resp_com_atrator = 0;
     char bloco[8192] = "";
@@ -139,6 +140,8 @@ int main(int argc, char **argv)
     linha_celula(nomes[2], &cel[2]);
     linha_celula(nomes[3], &cel[3]);
     linha_celula(nomes[4], &cel[4]);
+    linha_celula(nomes[5], &cel[5]);
+    linha_celula(nomes[6], &cel[6]);
     printf("  forma sem significado (fato no treino inventado): %d\n",
            cel[0].invencao);
     printf("  alucinação (fato fora do treino inventado):       %d\n",

@@ -1,5 +1,39 @@
 # MELHORIAS-ABR.md — Histórico do ABR
 
+## Peça das emoções nomeadas — 2026-12-15 (local, não publicado)
+
+Quebra-cabeça peça 6 encaixada. Mapa número → nome em
+`cognition/emocao.c`: regra transparente sobre dopamina/
+acetilcolina/noradrenalina/serotonina, saliência, energia,
+sono e resultado do turno, nomeando o estado com um dos 29
+sentimentos da lista do Sergio (24 alcançáveis; adoração,
+desejo sexual, inveja, nojo e romance são só vocabulário,
+nunca estado próprio). Estado funcional nomeado, sem fingir
+sentimento humano; a árvore do conversar mostra nome,
+intensidade e motivo. `<|EMOCAO|> estado: X` (bloco curto —
+nome perto da resposta copia melhor) entra no prompt só
+quando a fala pede o estado ou a intensidade é forte; gate
+de ancoragem emocional retenta com temperatura menor quando
+a geração nomeia outro estado ou nenhum. Histórico curto
+próprio versionado em `emocao.bin` (anel de 32, checksum,
+ausente/corrompido começa vazio). Conceitos 33 → 43
+(sentimentos; Dicio só vocabulário). Dataset v9 = v8 + lote
+de emoção 222 blocos x4 (`tools/montar_dataset_v9.py`).
+Treino do vencedor: lote curto x6 + replay de amostra do v8,
+2 épocas lr 0,001 + 2 épocas embaralhado lr 0,0007 (lote
+sozinho destruía a conversa: 12–13/23). Matriz 72 sondas:
+fato 15/16, fato_fora 10/12, identidade 6/9, conta 5/6
+iguais ao v8; conversa 15/23 → 14/23; emocao (nova) 3/6 →
+4/6; tag-leak/atratores 0. Limite honesto: a forma
+"estou em estado de X" foi aprendida, mas copiar o nome
+injetado ainda falha em parte das sondas (injetado calma,
+responde alívio/satisfação) — mesmo gargalo de cópia de
+entidade rara. Vencedor `conversa-v9.bin` (1.667.212 B,
+SHA-256 4d36e473…) instalado como `conversa.bin` local;
+build 0/0, testes 3895 ok. Publicar só com o "Pública";
+código+modelo vão juntos pro telefone, `emocao.bin` começa
+ausente lá. Detalhes em `data/dataset-v9-README.md`.
+
 ## Tags próprias de treinamento — 2026-12-15 (local, não publicado)
 
 Pedido do Sergio: o ABR ter a sua própria tag de treinamento,

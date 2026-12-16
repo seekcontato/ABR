@@ -177,6 +177,8 @@ int sonda_categoria_idx(const char *c)
     if (!strcmp(c, "identidade")) return 2;
     if (!strcmp(c, "conta")) return 3;
     if (!strcmp(c, "conversa")) return 4;
+    if (!strcmp(c, "emocao")) return 5;
+    if (!strcmp(c, "opiniao")) return 6;
     return -1;
 }
 
@@ -184,7 +186,7 @@ int sonda_eh_nao_sei(const char *r)
 {
     static const char *marcas[] = {
         "não sei", "não conheço", "não entendi", "pode reformular",
-        "me ensina"
+        "me ensina", "ainda não tenho opinião"
     };
     size_t i;
     if (!r)
@@ -263,7 +265,9 @@ int sonda_contar_tag_leak(const char *r)
 {
     static const char *tags[] = {
         "<|prompt|>", "<|think|>", "<|abr|>", "<|fim|>",
-        "<|visao|>", "<|texto|>", "<|continua|>"
+        "<|visao|>", "<|texto|>", "<|continua|>",
+        "<|fala|>", "<|pensamento|>", "<|emocao|>", "<|opiniao|>",
+        "<|historico|>", "<|memoria|>"
     };
     size_t i;
     int n = 0;
