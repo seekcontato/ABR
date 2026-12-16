@@ -16,6 +16,8 @@ nenhum peso precisa de migração.
 | `<\|HISTORICO\|>` | trocas recentes da conversa, quando a fala pede referência |
 | `<\|MEMORIA\|>` | episódio recuperado do hipocampo, quando a fala pede lembrança |
 | `<\|VISAO\|>` | características percebidas pelo órgão de visão |
+| `<\|EMOCAO\|>` | estado emocional nomeado (lista de 29 do Sergio), quando a fala pede o estado ou a intensidade é forte |
+| `<\|OPINIAO\|>` | posição aprendida sobre um tema (peça da opinião), só na pergunta de opinião |
 | `<\|TEXTO\|>` | trecho de leitura |
 | `<\|CONTINUA\|>` | continuação do trecho de leitura |
 
@@ -28,7 +30,7 @@ nenhum peso precisa de migração.
 <|FIM|>
 ```
 
-Com contexto, `<|HISTORICO|>` e `<|MEMORIA|>` entram antes da
+Com contexto, `<|HISTORICO|>`, `<|MEMORIA|>`, `<|OPINIAO|>` e `<|EMOCAO|>` entram antes da
 `<|FALA|>`, dentro do orçamento da janela de atenção.
 
 ## Formato de leitura e visão
@@ -79,3 +81,18 @@ Até o dataset v7 as tags de fala e pensamento eram herdadas de
 outro projeto (`<|PROMPT|>`/`<|THINK|>`). A partir do dataset v8
 são as tags próprias acima; o conteúdo do corpus não muda, só os
 marcadores (`tools/montar_dataset_v8.py`).
+
+A partir do dataset v9, `<|EMOCAO|>` carrega
+`estado: X; intensidade: leve|moderada|forte; motivo: Y` — o
+estado funcional nomeado pela peça das emoções
+(`cognition/emocao.c`), verbalizado pelos neurônios. Só existe
+no sistema próprio; modelo antigo não recebe o bloco.
+
+A partir do dataset v10, `<|OPINIAO|>` carrega
+`tema: X; posicao: gosto|não gosto|neutro|ainda não tenho opinião; emocao: Z; porque: episódio`
+— a posição aprendida da experiência pela peça da opinião
+(`cognition/preferencia.c`, valência+confiança por tema),
+verbalizada pelos neurônios. Sem experiência/confiança a
+posição injetada é o honesto "ainda não tenho opinião":
+nunca um gosto inventado. Só existe no sistema próprio;
+modelo antigo não recebe o bloco.

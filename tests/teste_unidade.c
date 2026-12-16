@@ -40,6 +40,8 @@
 #include "cognition/conversa.h"
 #include "cognition/calculo.h"
 #include "cognition/cerebro_humano.h"
+#include "cognition/emocao.h"
+#include "cognition/preferencia.h"
 #include "mental/simulation.h"
 #include "web/server.h"
 #include "vm/vm.h"
@@ -84,6 +86,10 @@ static const char *tmp_teste_arquivos[] = {
     "abr_teste_v1_resave.bin",
     "abr_teste_conceitos.txt",
     "abr_teste_hipocampo.bin",
+    "abr_teste_emocao.bin",
+    "abr_teste_emocao.bin.tmp",
+    "abr_teste_preferencias.bin",
+    "abr_teste_preferencias.bin.tmp",
     "abr_teste_conceitos2.txt",
     "abr_teste_memoria.txt",
     "abr_teste_memoria2.txt",
@@ -8789,6 +8795,255 @@ static void teste_contexto_memoria(void)
 }
 
 
+/* Peça das emoções nomeadas (quebra-cabeça peça 6): mapa
+ * número -> nome da lista de 29 do Sergio, histórico curto e
+ * persistência própria versionada. */
+static void teste_emocao(void)
+{
+    EmocaoEstado e;
+    EmocaoSinais s;
+    EmocaoAtual a;
+    int i;
+
+    printf("\n-- emoções nomeadas --\n");
+    /* Basal do sistema = calma (serotonina alta, alerta baixo). */
+    emocao_init(&e);
+    memset(&s, 0, sizeof(s));
+    s.dopamina = 0.3; s.acetilcolina = 0.3;
+    s.noradrenalina = 0.2; s.serotonina = 0.6;
+    s.saliencia = 0.3; s.energia = 1.0;
+    a = emocao_nomear(&e, &s);
+    CHECA(a.nome == EMO_CALMA);
+    CHECA(a.intensidade > 0.45 && a.intensidade <= 1.0);
+    CHECA(a.valencia > 0.0);
+    CHECA(strcmp(emocao_nome(EMO_CALMA), "calma") == 0);
+    /* Não sei = confusão; correção = constrangimento. */
+    s.nao_sei = 1;
+    CHECA(emocao_nomear(&e, &s).nome == EMO_CONFUSAO);
+    s.nao_sei = 0; s.corrigido = 1; s.dopamina = 0.9;
+    s.serotonina = 0.3;
+    CHECA(emocao_nomear(&e, &s).nome == EMO_CONSTRANGIMENTO);
+    /* Novidade com atenção = interesse; lembrança = nostalgia;
+     * fala triste = dor empática; elogio = admiração. */
+    memset(&s, 0, sizeof(s));
+    s.acetilcolina = 0.9; s.novidade = 0.9; s.serotonina = 0.6;
+    s.energia = 1.0;
+    CHECA(emocao_nomear(&e, &s).nome == EMO_INTERESSE);
+    s.lembranca = 1;
+    CHECA(emocao_nomear(&e, &s).nome == EMO_NOSTALGIA);
+    s.lembranca = 0; s.fala_triste = 1;
+    CHECA(emocao_nomear(&e, &s).nome == EMO_DOR_EMPATICA);
+    s.fala_triste = 0; s.elogio = 1; s.dopamina = 0.8;
+    CHECA(emocao_nomear(&e, &s).nome == EMO_ADMIRACAO);
+    /* Rotina longa sem saliência = tédio; energia zerada com
+     * calma e dopamina baixas = tristeza ou anseio. */
+    memset(&s, 0, sizeof(s));
+    s.serotonina = 0.4; s.energia = 0.8; s.turnos = 200;
+    CHECA(emocao_nomear(&e, &s).nome == EMO_TEDIO);
+    memset(&s, 0, sizeof(s));
+    s.energia = 0.05; s.necessidade_sono = 0.95;
+    s.serotonina = 0.2; s.dopamina = 0.1;
+    a = emocao_nomear(&e, &s);
+    CHECA(a.nome == EMO_ANSEIO || a.nome == EMO_TRISTEZA);
+    /* Alívio é transição: ansiedade registrada, depois sucesso
+     * com calma de volta. */
+    emocao_init(&e);
+    memset(&s, 0, sizeof(s));
+    s.noradrenalina = 0.9; s.serotonina = 0.1; s.saliencia = 0.7;
+    s.energia = 0.8;
+    a = emocao_registrar(&e, &s);
+    CHECA(a.nome == EMO_ANSIEDADE);
+    memset(&s, 0, sizeof(s));
+    s.serotonina = 0.8; s.energia = 0.9; s.sucesso = 1;
+    s.dopamina = 0.4;
+    CHECA(emocao_registrar(&e, &s).nome == EMO_ALIVIO);
+    /* Vocabulário sem regra nunca vira estado próprio. */
+    CHECA(!emocao_alcancavel(EMO_ADORACAO));
+    CHECA(!emocao_alcancavel(EMO_DESEJO_SEXUAL));
+    CHECA(!emocao_alcancavel(EMO_INVEJA));
+    CHECA(!emocao_alcancavel(EMO_NOJO));
+    CHECA(!emocao_alcancavel(EMO_ROMANCE));
+    CHECA(emocao_alcancavel(EMO_CALMA));
+    /* Fala pede estado só quando pede mesmo (saudação não). */
+    CHECA(emocao_fala_pede_estado("como você está?"));
+    CHECA(emocao_fala_pede_estado("você está triste hoje?"));
+    CHECA(emocao_fala_pede_estado("como se sente, abr?"));
+    CHECA(!emocao_fala_pede_estado("eai tudo bem"));
+    CHECA(!emocao_fala_pede_estado("oi"));
+    CHECA(!emocao_fala_pede_estado("o que é um buraco negro?"));
+    CHECA(emocao_fala_tem_elogio("muito bem, abr!"));
+    CHECA(emocao_fala_triste("estou triste hoje"));
+    /* Histórico em anel + persistência própria versionada. */
+    emocao_init(&e);
+    memset(&s, 0, sizeof(s));
+    s.serotonina = 0.8; s.energia = 1.0;
+    for (i = 0; i < 40; i++)
+        emocao_registrar(&e, &s);
+    CHECA(e.n == EMOCAO_HIST_MAX);
+    CHECA(e.tem_atual && e.atual.nome == EMO_CALMA);
+    CHECA(emocao_salvar(&e, "abr_teste_emocao.bin") == 0);
+    {
+        EmocaoEstado e2;
+        CHECA(emocao_carregar(&e2, "abr_teste_emocao.bin") == 0);
+        CHECA(e2.n == e.n && e2.tick == e.tick);
+        CHECA(e2.tem_atual && e2.atual.nome == EMO_CALMA);
+        /* Ausente começa vazio; corrompido também, sem derrubar. */
+        CHECA(emocao_carregar(&e2, "abr_teste_emocao_ausente.bin")
+              == 1);
+        CHECA(e2.n == 0);
+        {
+            FILE *f = fopen("abr_teste_emocao.bin", "wb");
+            CHECA(f != NULL);
+            if (f) {
+                fputs("lixo", f);
+                fclose(f);
+            }
+        }
+        CHECA(emocao_carregar(&e2, "abr_teste_emocao.bin") == -1);
+        CHECA(e2.n == 0);
+    }
+    remove("abr_teste_emocao.bin");
+    /* Categoria nova do harness. */
+    CHECA(sonda_categoria_idx("emocao") == 5);
+}
+
+/* Peça da opinião (quebra-cabeça peça 7, frontal F1+F2):
+ * valência+confiança por tema, sinais reais, anti-eco,
+ * honestidade sem experiência, persistência própria. */
+static void teste_preferencia(void)
+{
+    Preferencias p;
+    const PrefTema *t;
+    char tema[PREF_TEMA_MAX], tema2[PREF_TEMA_MAX];
+    int sinal = 0, i;
+
+    printf("\n-- preferências e opinião --\n");
+    pref_init(&p);
+    /* Sem experiência: honestidade, nunca gosto inventado. */
+    CHECA(pref_posicao(&p, "gatos") == PREF_SEM_OPINIAO);
+    /* Uma experiência forte não forma opinião (confiança). */
+    pref_registrar_sinal(&p, "gatos", 0.8, 0.30);
+    t = pref_buscar(&p, "gato"); /* singular casa */
+    CHECA(t != NULL && t->valencia > 0.2 && t->confianca < 0.35);
+    CHECA(pref_posicao(&p, "gatos") == PREF_SEM_OPINIAO);
+    /* Repetindo, forma opinião; confiança satura sem passar 1. */
+    for (i = 0; i < 10; i++)
+        pref_registrar_sinal(&p, "gato", 0.8, 0.30);
+    t = pref_buscar(&p, "gatos");
+    CHECA(pref_posicao(&p, "gato") == PREF_GOSTO);
+    CHECA(t->confianca <= 1.0 && t->valencia <= 1.0);
+    /* Experiência contrária move de volta e cruza: opinião muda. */
+    for (i = 0; i < 12; i++)
+        pref_registrar_sinal(&p, "gato", -0.7, 0.30);
+    CHECA(pref_posicao(&p, "gato") == PREF_NAO_GOSTO);
+    /* Anti-eco: posição declarada dele não move a valência. */
+    pref_init(&p);
+    pref_registrar_posicao_sergio(&p, "futebol", 1);
+    t = pref_buscar(&p, "futebol");
+    CHECA(t != NULL && t->posicao_sergio == 1);
+    CHECA(t->valencia == 0.0 && t->confianca == 0.0);
+    CHECA(pref_posicao(&p, "futebol") == PREF_SEM_OPINIAO);
+    /* Sinais de troca: elogio forma gosto, correção desgosto,
+     * validada conta pouco, declarada não move. */
+    pref_init(&p);
+    pref_sinais_troca(&p, "meu gato breg dorme no sofá",
+                      "que bom, senhor", "muito bem, perfeito",
+                      0, 1, 0.5);
+    pref_sinais_troca(&p, "o gato ronrona de manhã",
+                      "entendi, senhor", "isso mesmo, mandou bem",
+                      0, 1, 0.5);
+    CHECA(pref_posicao(&p, "gato") == PREF_GOSTO);
+    pref_sinais_troca(&p, "oi, abr", "olá, senhor",
+                      "eu gosto muito de futebol", 0, 0, 0.5);
+    pref_sinais_troca(&p, "eu gosto muito de futebol",
+                      "entendi, senhor", "o que você acha de futebol?",
+                      0, 0, 0.5);
+    /* A fala anterior declarou o gosto dele; a validação fraca
+     * da troca não forma opinião própria (anti-eco). */
+    CHECA(pref_posicao(&p, "futebol") == PREF_SEM_OPINIAO);
+    t = pref_buscar(&p, "futebol");
+    CHECA(t == NULL || t->posicao_sergio == 1);
+    /* Correções repetidas viram desgosto. */
+    pref_init(&p);
+    pref_sinais_troca(&p, "o gato arranhou o sofá", "ok",
+                      "não, você errou", 1, 0, 0.5);
+    pref_sinais_troca(&p, "o gato fez bagunça", "ok",
+                      "errado, não é isso", 1, 0, 0.5);
+    CHECA(pref_posicao(&p, "gato") == PREF_NAO_GOSTO);
+    /* Rejeição e ACAO também são experiência. */
+    pref_init(&p);
+    for (i = 0; i < 4; i++)
+        pref_sinal_acao(&p, "casa", "aproximar", 1.0);
+    CHECA(pref_posicao(&p, "aproximar") == PREF_GOSTO);
+    pref_sinal_rejeicao(&p, "falar de chuva", "resposta ruim");
+    t = pref_buscar(&p, "chuva");
+    CHECA(t != NULL && t->valencia < 0.0);
+    /* Detecção de pergunta de opinião e falsos positivos. */
+    CHECA(pref_pergunta_opiniao("o que você acha de gatos?",
+                                tema, sizeof(tema), NULL, 0));
+    CHECA(strcmp(tema, "gato") == 0);
+    CHECA(pref_pergunta_opiniao("você prefere café ou bolo?",
+                                tema, sizeof(tema),
+                                tema2, sizeof(tema2)));
+    CHECA(strcmp(tema, "café") == 0 && strcmp(tema2, "bolo") == 0);
+    CHECA(!pref_pergunta_opiniao(
+        "o que você acha que é um buraco negro?",
+        tema, sizeof(tema), NULL, 0));
+    CHECA(!pref_pergunta_opiniao("oi, tudo bem?",
+                                 tema, sizeof(tema), NULL, 0));
+    CHECA(pref_posicao_declarada("eu não gosto de barulho",
+                                 tema, sizeof(tema), &sinal));
+    CHECA(strcmp(tema, "barulho") == 0 && sinal == -1);
+    CHECA(!pref_posicao_declarada("você gosta de gatos?",
+                                  tema, sizeof(tema), &sinal));
+    /* Polaridade lexical conservadora. */
+    CHECA(pref_polaridade_texto("eu gosto de gatos, senhor") == 1);
+    CHECA(pref_polaridade_texto("não gosto de gatos") == -1);
+    CHECA(pref_polaridade_texto(
+        "ainda não tenho opinião sobre isso") == 0);
+    CHECA(pref_texto_sem_opiniao(
+        "ainda não tenho opinião sobre xadrez, senhor"));
+    /* Teto de temas despeja sem estourar. */
+    pref_init(&p);
+    for (i = 0; i < PREF_MAX_TEMAS + 20; i++) {
+        char nome[32];
+        snprintf(nome, sizeof(nome), "tema%c%c",
+                 'a' + (i / 26) % 26, 'a' + i % 26);
+        pref_registrar_sinal(&p, nome, 0.5, 0.1);
+    }
+    CHECA(p.n == PREF_MAX_TEMAS);
+    /* Persistência própria versionada. */
+    pref_init(&p);
+    pref_registrar_sinal(&p, "gato", 0.8, 0.3);
+    pref_registrar_sinal(&p, "gato", 0.8, 0.3);
+    pref_registrar_posicao_sergio(&p, "gato", -1);
+    CHECA(pref_salvar(&p, "abr_teste_preferencias.bin") == 0);
+    {
+        Preferencias p2;
+        CHECA(pref_carregar(&p2, "abr_teste_preferencias.bin") == 0);
+        t = pref_buscar(&p2, "gatos");
+        CHECA(t != NULL && t->posicao_sergio == -1);
+        CHECA(pref_posicao(&p2, "gato") == PREF_GOSTO);
+        CHECA(pref_carregar(&p2, "abr_teste_pref_ausente.bin") == 1);
+        CHECA(p2.n == 0);
+        {
+            FILE *f = fopen("abr_teste_preferencias.bin", "wb");
+            CHECA(f != NULL);
+            if (f) {
+                fputs("lixo", f);
+                fclose(f);
+            }
+        }
+        CHECA(pref_carregar(&p2, "abr_teste_preferencias.bin") == -1);
+        CHECA(p2.n == 0);
+    }
+    remove("abr_teste_preferencias.bin");
+    /* Categoria nova do harness. */
+    CHECA(sonda_categoria_idx("opiniao") == 6);
+    CHECA(sonda_eh_nao_sei("ainda não tenho opinião sobre isso"));
+}
+
+
 int main(void)
 {
     printf("ABR — testes da v0.9.3\n\n");
@@ -8834,6 +9089,8 @@ int main(void)
     teste_formato_tags();
     teste_harness_sondas();
     teste_contexto_memoria();
+    teste_emocao();
+    teste_preferencia();
     limpa_temporarios_teste();
     printf("\n%d ok, %d falharam\n", checks_ok, checks_fail);
     if (checks_fail == 0) {

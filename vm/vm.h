@@ -58,6 +58,7 @@
 #include <stdint.h>
 #include "core/nucleo5.h"
 #include "cognition/cerebro_humano.h"
+#include "cognition/preferencia.h"
 
 #define VM_ESQUEMA 1            /* versão do protocolo de sinal */
 #define VM_MAX_PLUGINS 16
@@ -240,6 +241,8 @@ typedef struct {
 typedef struct {
     Nucleo5 *n5;              /* núcleo compacto (não é dono) */
     CerebroHumano *ch;        /* sistemas humanos (não é dono) */
+    Preferencias *pref;       /* peça da opinião (não é dono;
+                               * recompensa ACAO vira sinal) */
     uint64_t tick;
     int proximo_id;
     VmPlugin plugins[VM_MAX_PLUGINS];
@@ -277,6 +280,9 @@ uint32_t vm_feature_id(const char *nome);
  * um pode ser NULL: sem núcleo não injeta; sem ch não há tálamo
  * nem hipocampo). Não é dono de nenhum dos dois. */
 void vm_init(Vm *vm, Nucleo5 *n5, CerebroHumano *ch);
+/* Liga a peça da opinião: recompensa da porta ACAO também
+ * move a valência do tema da ação (F1). NULL desliga. */
+void vm_ligar_preferencias(Vm *vm, Preferencias *pref);
 
 /* CIRURGIA: registra o plugin e agenda a entrada para a fronteira
  * do próximo tick. Retorna o plugin_id (>0) ou -1 (manifesto

@@ -108,6 +108,13 @@ static void ui_init(void)
 #include "memory/memory.h"
 #include "cognition/thinking.h"
 #include "cognition/conversa.h"
+#include "cognition/emocao.h"
+#include "cognition/preferencia.h"
+#include "cognition/modelo_pensamento.h"
+#include "cognition/modelo_calculo.h"
+#include "cognition/modelo_imaginacao.h"
+#include "cognition/aprendizado.h"
+#include "cognition/emocao_dashboard.h"
 #include "language/generation.h"
 #include "mental/simulation.h"
 #include "web/server.h"
@@ -480,7 +487,7 @@ static void usage(const char *prog)
     printf("  %s frases <base> [saida]  gera frases de treino dos conceitos (padrão: conceitos-treino.txt)\n", prog);
     printf("  %s ensinar <base> [modelo] [epocas]  treina a rede com as frases dos conceitos (padrão: abr.bin, 50 épocas)\n", prog);
     printf("  %s demo-memoria   demonstra o sistema de memória\n", prog);
-    printf("  %s conversar [memoria.txt] [conceitos.txt] [modelo.bin] [--char] [--cerebro]  conversa gerativa com o ambiente mental (testa a resposta antes de dizer; comandos: /memoria /consolidar /episodios /associar A B /identidade /autobiografia /dormir /sair; aprende com as conversas; com identidade formalizada)\n", prog);
+    printf("  %s conversar [memoria.txt] [conceitos.txt] [modelo.bin] [--char] [--cerebro]  conversa gerativa com o ambiente mental (testa a resposta antes de dizer; comandos: /memoria /consolidar /episodios /associar A B /identidade /autobiografia /preferencias /dormir /sair; aprende com as conversas; com identidade formalizada)\n", prog);
     printf("  %s memoria [memoria.txt]  mostra o estado da memória salva (padrão: memoria.txt)\n", prog);
     printf("  %s perguntar \"pergunta\" [base] [memoria.txt] [modelo.bin]  pensa e simula antes de responder (mostra os pensamentos, as hipóteses testadas e o estado interno)\n", prog);
     printf("  %s pensar [base] [memoria.txt] [modelo.bin]  modo interativo com o ambiente mental (/sair salva a memória)\n", prog);
@@ -500,6 +507,7 @@ static void usage(const char *prog)
     printf("  %s autobiografia [hipocampo.bin] [log] [vm-plugins.txt]  resume a história do ABR a partir dos episódios reais do hipocampo, do log e das associações da VM (padrão: hipocampo.bin, data/conversas.txt, vm-plugins.txt)\n", prog);
     printf("  %s servir [porta] [memoria.txt] [conceitos.txt] [modelo.bin]  interface de chat web em http://127.0.0.1:PORTA (só local; padrão: 8080, memoria.txt, data/conceitos.txt, conversa.bin)\n", prog);
     printf("  %s observar <pasta> [modelo] [epocas]  treino autônomo: treina cada .txt novo da pasta e move para <pasta>/treinados/ (padrão: conversa.bin, 50 épocas; o `servir` varre data/novos/ ao iniciar)\n", prog);
+    printf("  %s preferencias [preferencias.bin]  lista o gosto aprendido por tema (valência, confiança, experiências; padrão: preferencias.bin)\n", prog);
     printf("  %s dormir [memoria.txt] [conceitos.txt] [modelo.bin]  sono: replay dos episódios salientes do hipocampo, consolidação e poda do núcleo (ver CEREBRO-HUMANO.md)\n", prog);
     printf("  %s test             roda a suíte de testes\n", prog);
     printf("  --char  modo caracteres: gera letra por letra com alfabeto fixo de 127 caracteres (acentos, símbolos, matemática, emojis) (ver MODO-CARACTERES.md); em treinar, cria o modelo; nos demais, só valida o modo do arquivo\n");
@@ -2232,6 +2240,30 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
             printf("aviso: '%s' corrompido ou incompatível — hipocampo novo.\n",
                    CH_HIPOCAMPO_PATH);
     }
+    /* Histórico emocional curto (peça 6): arquivo próprio
+     * versionado; ausente/corrompido começa vazio, sem derrubar
+     * a conversa nem o checkpoint antigo. */
+    {
+        int rc_em = emocao_carregar(&eng.emocao, EMOCAO_PATH);
+        if (rc_em == 0 && eng.emocao.n > 0)
+            printf("emoções restauradas de '%s' (%zu estado(s) no histórico, último: %s).\n",
+                   EMOCAO_PATH, eng.emocao.n,
+                   emocao_nome(eng.emocao.atual.nome));
+        else if (rc_em < 0)
+            printf("aviso: '%s' corrompido ou incompatível — histórico emocional novo.\n",
+                   EMOCAO_PATH);
+    }
+    /* Preferências aprendidas (peça 7): arquivo próprio
+     * versionado; ausente/corrompido começa vazio. */
+    {
+        int rc_pref = pref_carregar(&eng.preferencias, PREF_PATH);
+        if (rc_pref == 0 && eng.preferencias.n > 0)
+            printf("preferências restauradas de '%s' (%zu tema(s) com experiência).\n",
+                   PREF_PATH, eng.preferencias.n);
+        else if (rc_pref < 0)
+            printf("aviso: '%s' corrompido ou incompatível — preferências novas.\n",
+                   PREF_PATH);
+    }
     /* Identidade formalizada (portada da v1.0.0 local): carrega
      * identidade.txt quando existe (formato [IDENTIDADE ABR 1]);
      * sem ele, usa a padrão — "quem é você?" passa a responder
@@ -2380,6 +2412,16 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
             printf("(só contagem e recuperação de episódios do hipocampo — nada inventado.)\n\n");
             continue;
         }
+        if (strcmp(linha, "/preferencias") == 0) {
+            char lista[8192];
+            if (eng.preferencias.n == 0)
+                printf("nenhuma preferência aprendida ainda — opinião nasce da experiência, não de frase pronta.\n\n");
+            else {
+                pref_listar(&eng.preferencias, lista, sizeof(lista));
+                printf("%s\n", lista);
+            }
+            continue;
+        }
         if (strcmp(linha, "/consolidar") == 0) {
             int n_cons = mem_consolidate(&m);
             printf("consolidados: %d | longo prazo: %d item(ns)\n",
@@ -2499,6 +2541,15 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
                UI_DIM, r.dopamina, r.acetilcolina, r.noradrenalina,
                r.serotonina, r.saliencia, ch_forca_treino(&eng.ch),
                UI_RESET);
+        if (r.usou_opiniao)
+            printf("  %s├ opinião: tema '%s' -> %s (valência %+.2f, confiança %.2f — posição da experiência, frase dos neurônios)%s\n",
+                   UI_DIM, r.opiniao_tema,
+                   pref_posicao_nome((PrefPosicao)r.opiniao_posicao),
+                   r.opiniao_valencia, r.opiniao_confianca, UI_RESET);
+        if (r.emocao_nome[0] != '\0')
+            printf("  %s├ emoção nomeada: %s (intensidade %.2f — %s; estado funcional, não sentimento humano)%s\n",
+                   UI_DIM, r.emocao_nome, r.emocao_intensidade,
+                   r.emocao_motivo, UI_RESET);
         if (r.hip_recuperado)
             printf("  %s├ hipocampo: episódio recuperado por completação (semelhança %.2f): \"%s\"%s\n",
                    UI_DIM, r.hip_similaridade, r.hip_episodio,
@@ -2686,6 +2737,14 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
     if (ch_salvar(&eng.ch, CH_HIPOCAMPO_PATH) == 0)
         printf("hipocampo salvo em '%s' (%zu episódio(s), %zu valor(es)).\n",
                CH_HIPOCAMPO_PATH, eng.ch.hip.n, eng.ch.gan.n);
+    if (emocao_salvar(&eng.emocao, EMOCAO_PATH) == 0 &&
+        eng.emocao.n > 0)
+        printf("histórico emocional salvo em '%s' (%zu estado(s)).\n",
+               EMOCAO_PATH, eng.emocao.n);
+    if (pref_salvar(&eng.preferencias, PREF_PATH) == 0 &&
+        eng.preferencias.n > 0)
+        printf("preferências salvas em '%s' (%zu tema(s)).\n",
+               PREF_PATH, eng.preferencias.n);
     if (tem_nucleo)
         brain_free(&nucleo);
     if (tem_nucleo5)
@@ -4691,6 +4750,48 @@ static int cmd_tags_provar(const char *pasta, const char *registro)
     return 0;
 }
 
+
+/* Quatro modelos pequenos (2026-12-16): pensamento, linguagem (conversa.bin),
+ * calculo, imaginacao/sonho + aprendizado/dashboard. Checkpoints proprios ao
+ * lado do conversa.bin; ausente = peca desligada honesta. */
+static int cmd_modelos(int argc, char **argv) {
+    const char *sub = argc >= 3 ? argv[2] : "ajuda";
+    if (strcmp(sub, "pensar") == 0 && argc >= 4) {
+        ModeloPensamento mp; memset(&mp,0,sizeof mp);
+        int rc = mp_carregar(&mp, "pensamento.bin");
+        MpSinal sinal; mp_pensar(rc==0?&mp:NULL, NULL, argv[3], &sinal);
+        printf("%s\n", sinal.sinal);
+        if (rc==0) mp_liberar(&mp);
+        return 0;
+    }
+    if (strcmp(sub, "calcular") == 0 && argc >= 4) {
+        McErro erro; ModeloCalculo *mc = mc_carregar("calculo.bin", &erro);
+        McVerificacao v; McVeredito ver = mc_verificar_resposta(mc, argv[3], &v);
+        printf("veredito %d: %s\n", (int)ver, v.explicacao);
+        if (ver == MC_VEREDITO_CORRIGE) printf("%s\n", v.texto_corrigido);
+        mc_liberar(mc); return 0;
+    }
+    if (strcmp(sub, "imaginar") == 0 && argc >= 4) {
+        ModeloImaginacao mi; memset(&mi,0,sizeof mi);
+        if (imaginacao_carregar(&mi, "imaginacao.bin") != 0) {
+            printf("imaginacao desligada (sem imaginacao.bin), Senhor.\n"); return 0; }
+        uint8_t grade[IMAG_CELULAS];
+        if (imaginacao_gerar(&mi, argv[3], 0, 42, grade) == 0) {
+            imaginacao_escrever_ascii("imaginacao.txt", grade);
+            printf("imaginei assim, Senhor: grade em imaginacao.txt\n");
+        } else printf("nao conheco esse conceito pra imaginar, Senhor.\n");
+        imaginacao_liberar(&mi); return 0;
+    }
+    if (strcmp(sub, "emocoes") == 0) {
+        EmocaoDashboard d; emocao_dashboard_init(&d);
+        char json[8192];
+        if (emocao_dashboard_json(&d, json, sizeof json) > 0) printf("%s\n", json);
+        return 0;
+    }
+    printf("uso: %s modelos pensar|calcular|imaginar \"texto\" | modelos emocoes\n", argv[0]);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) {
@@ -4933,6 +5034,25 @@ int main(int argc, char **argv)
             model = argv[4];
         return cmd_conversar(mem, kb, model, char_req, cerebro_req);
     }
+    if (strcmp(argv[1], "preferencias") == 0) {
+        Preferencias pref;
+        char lista[16384];
+        int rc = pref_carregar(&pref,
+                               argc >= 3 ? argv[2] : PREF_PATH);
+        if (rc == 1) {
+            printf("nenhuma preferência aprendida ainda (sem '%s').\n",
+                   argc >= 3 ? argv[2] : PREF_PATH);
+            return 0;
+        }
+        if (rc < 0) {
+            printf("aviso: '%s' corrompido ou incompatível.\n",
+                   argc >= 3 ? argv[2] : PREF_PATH);
+            return 1;
+        }
+        pref_listar(&pref, lista, sizeof(lista));
+        printf("%s", lista);
+        return 0;
+    }
     if (strcmp(argv[1], "dormir") == 0) {
         const char *mem = "memoria.txt";
         const char *kb = NULL;
@@ -4979,6 +5099,8 @@ int main(int argc, char **argv)
             model = argv[4];
         return cmd_pensar(base, mem, model);
     }
+    if (strcmp(argv[1], "modelos") == 0)
+        return cmd_modelos(argc, argv);
     if (strcmp(argv[1], "demo-integracao") == 0)
         return cmd_demo_integracao();
     if (strcmp(argv[1], "identidade") == 0) {

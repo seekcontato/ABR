@@ -97,7 +97,14 @@ void vm_init(Vm *vm, Nucleo5 *n5, CerebroHumano *ch)
     memset(vm, 0, sizeof(*vm));
     vm->n5 = n5;
     vm->ch = ch;
+    vm->pref = NULL;
     vm->proximo_id = 1;
+}
+
+void vm_ligar_preferencias(Vm *vm, Preferencias *pref)
+{
+    if (vm)
+        vm->pref = pref;
 }
 
 static VmPlugin *achar_plugin(Vm *vm, int plugin_id)
@@ -970,6 +977,10 @@ int vm_recompensar_acao(Vm *vm, int plugin_id,
     ch_gan_atualizar(vm->ch, contexto, acao, recompensa);
     ch_observar_turno(vm->ch, fabs(erro) * 0.5, fabs(erro) * 0.5,
                       recompensa < 0.0, 0);
+    /* Peça da opinião: sucesso/falha da ação é experiência
+     * sobre o tema da ação (sinal ACAO do desenho F1). */
+    if (vm->pref)
+        pref_sinal_acao(vm->pref, contexto, acao, recompensa);
     /* Marca a ocorrência mais recente no histórico. */
     for (k = 0; k < vm->n_historico_acoes; k++) {
         size_t idx = (vm->proximo_historico_acao +

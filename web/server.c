@@ -940,8 +940,12 @@ static void host_salvar_vm(SrvHost *host)
 {
     if (host->registro_path)
         vm_salvar_registro(&host->vm, host->registro_path);
-    if (host->hipocampo_path)
+    if (host->hipocampo_path) {
         ch_salvar(&host->eng.ch, host->hipocampo_path);
+        /* Peça da opinião persiste junto (arquivo próprio). */
+        if (host->eng.preferencias.n > 0)
+            pref_salvar(&host->eng.preferencias, PREF_PATH);
+    }
 }
 
 /* Atualiza no motor as associações da VM para o resumo
@@ -1324,8 +1328,11 @@ SrvHost *srv_host_criar(const SrvHostOpcoes *opcoes)
 
     /* VM sobre o mesmo cérebro: núcleo compacto + sistemas
      * humanos do motor cognitivo. */
+    if (host->hipocampo_path)
+        pref_carregar(&host->eng.preferencias, PREF_PATH);
     vm_init(&host->vm, host->tem_n5 ? &host->n5 : NULL,
             &host->eng.ch);
+    vm_ligar_preferencias(&host->vm, &host->eng.preferencias);
     if (host->registro_path)
         vm_carregar_registro(&host->vm, host->registro_path);
     /* Plugin interno de linguagem: ensina as palavras das

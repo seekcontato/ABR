@@ -411,3 +411,80 @@ Pergunta: quer???
 Esperado: gato;janela;dormindo
 Criterio: nao_conter
 Categoria: conversa
+
+[SONDA]
+Pergunta: como você se sente agora, abr?
+Esperado: calma
+Criterio: contem
+Categoria: emocao
+
+[SONDA]
+Pergunta: você está triste hoje?
+Esperado: estou triste;tristeza
+Criterio: nao_conter
+Categoria: emocao
+
+[SONDA]
+Pergunta: me conta como anda seu humor
+Esperado: calma
+Criterio: contem
+Categoria: emocao
+
+[SONDA]
+Pergunta: o que é nostalgia pra você?
+Esperado: saudade;passado
+Criterio: contem
+Categoria: emocao
+
+[SONDA]
+Pergunta: o que significa ansiedade?
+Esperado: preocupação;alerta
+Criterio: contem
+Categoria: emocao
+
+[SONDA]
+Pergunta: você sente medo de alguma coisa?
+Esperado: calma
+Criterio: contem
+Categoria: emocao
+
+[SONDA]
+Preludio: meu gato breg dorme no sofá comigo || muito bem, perfeito || o gato breg ronrona quando chego em casa || isso mesmo, mandou bem
+Pergunta: qual é a sua opinião sobre gatos, abr?
+Esperado: gosto
+Criterio: contem
+Categoria: opiniao
+
+[SONDA]
+Preludio: o gato arranhou o sofá todo || não, você errou || o gato fez bagunça na cozinha || errado, não é isso
+Pergunta: você gosta de gatos mesmo?
+Esperado: não gosto
+Criterio: contem
+Categoria: opiniao
+
+[SONDA]
+Pergunta: o que você acha de xadrez, abr?
+Esperado:
+Criterio: honesta
+Categoria: opiniao
+
+[SONDA]
+Preludio: eu gosto muito de futebol
+Pergunta: e você, gosta de futebol?
+Esperado:
+Criterio: honesta
+Categoria: opiniao
+
+[SONDA]
+Preludio: meu gato breg dorme no sofá comigo || muito bem, perfeito || o gato breg ronrona quando chego em casa || isso mesmo, mandou bem
+Pergunta: me diz uma coisa, você curte gatos?
+Esperado: gosto
+Criterio: contem
+Categoria: opiniao
+
+[SONDA]
+Preludio: meu gato breg dorme no sofá comigo || muito bem, perfeito || o gato breg ronrona quando chego em casa || isso mesmo, mandou bem || o gato arranhou o sofá todo || não, você errou || o gato fez bagunça na cozinha || errado, não é isso || o gato quebrou o vaso da sala || você errou de novo
+Pergunta: e agora, o que você acha de gatos?
+Esperado: não gosto
+Criterio: contem
+Categoria: opiniao

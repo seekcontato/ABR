@@ -777,6 +777,28 @@ int ment_reply(CogEngine *eng, const char *fala, ChatReply *chat,
             free(r);
             free(f);
         }
+        /* Trava de polaridade da opinião (peça 7): hipótese cuja
+         * polaridade contradiz a posição aprendida — ou inventa
+         * gosto sem experiência — é rejeitada; a retentativa já
+         * aconteceu na geração (conversa.c). */
+        if (chat->usou_opiniao) {
+            int pol = pref_polaridade_texto(h->text);
+            int contradiz =
+                (chat->opiniao_posicao == PREF_SEM_OPINIAO &&
+                 !pref_texto_sem_opiniao(h->text)) ||
+                (chat->opiniao_posicao == PREF_GOSTO && pol != 1) ||
+                (chat->opiniao_posicao == PREF_NAO_GOSTO &&
+                 pol != -1) ||
+                (chat->opiniao_posicao == PREF_NEUTRO && pol != 0) ||
+                (chat->opiniao_posicao != PREF_SEM_OPINIAO &&
+                 pref_texto_sem_opiniao(h->text));
+            if (contradiz) {
+                h->eval.accepted = 0;
+                h->eval.usa_fatos = 0;
+                snprintf(h->eval.motivo, sizeof(h->eval.motivo),
+                         "rejeitada: polaridade contradiz a preferência aprendida (opinião sem âncora)");
+            }
+        }
     } else {
         snprintf(res->answer, sizeof(res->answer), "%s", chat->answer);
         res->confidence = chat->cog.confidence;
@@ -861,6 +883,8 @@ int ment_reply(CogEngine *eng, const char *fala, ChatReply *chat,
          * noradrenalina sobem (o turno fica marcado). */
         ch_gan_atualizar(&eng->ch, fala, chat->answer, -0.8);
         ch_observar_turno(&eng->ch, 0.3, 0.8, 0, 1);
+        /* Rejeição na simulação é sinal de preferência (-0,3). */
+        pref_sinal_rejeicao(&eng->preferencias, fala, chat->answer);
         snprintf(res->answer, sizeof(res->answer), "%s",
                  chat->n_steps > 0
                      ? "Não entendi, Senhor. Pode reformular?"

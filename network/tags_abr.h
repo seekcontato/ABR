@@ -39,6 +39,8 @@
 #define TAG_PROPRIA_PASSADO "<|HISTORICO|>"
 #define TAG_PROPRIA_LEMBRANCA "<|MEMORIA|>"
 #define TAG_PROPRIA_OLHOS "<|VISAO|>"
+#define TAG_PROPRIA_EMOCAO "<|EMOCAO|>"
+#define TAG_PROPRIA_OPINIAO "<|OPINIAO|>"
 #define TAG_PROPRIA_LEITURA "<|TEXTO|>"
 
 #define TAG_ABR_RESPOSTA "<|ABR|>"
@@ -64,6 +66,17 @@ static inline const char *abr_tag_lembranca(int formato)
 {
     return formato == ABR_TAGS_PROPRIAS ? TAG_PROPRIA_LEMBRANCA
                                         : TAG_ANTIGA_LEMBRANCA;
+}
+static inline const char *abr_tag_emocao(int formato)
+{
+    /* Só o sistema próprio tem tag de emoção; no antigo o
+     * bloco não entra (modelo antigo não a conhece). */
+    return formato == ABR_TAGS_PROPRIAS ? TAG_PROPRIA_EMOCAO : NULL;
+}
+static inline const char *abr_tag_opiniao(int formato)
+{
+    /* Só o sistema próprio tem tag de opinião (peça 7). */
+    return formato == ABR_TAGS_PROPRIAS ? TAG_PROPRIA_OPINIAO : NULL;
 }
 static inline const char *abr_tag_olhos(int formato)
 {
