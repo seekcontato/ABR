@@ -887,6 +887,11 @@ int cog_init(CogEngine *e, KnowledgeBase *kb, Memory *mem,
     e->calculo = NULL;
     e->imaginacao = NULL;
     e->identity = NULL;
+    e->registro_adiado = 0;
+    e->registro_pendente = 0;
+    e->pend_fala[0] = '\0';
+    e->pend_resposta[0] = '\0';
+    e->pend_saliencia = 0.0;
     e->log_path = NULL;
     e->bio_vm_associacoes = 0;
     e->bio_vm_forte[0] = '\0';
@@ -965,6 +970,19 @@ void cog_usar_imaginacao(CogEngine *e, ModeloImaginacao *mi)
     e->imaginacao = mi;
 }
 
+/* Episódio "pergunta:" na memória — adiado quando o gate mental
+ * ainda vai julgar o turno (registro_adiado): a confirmação
+ * (chat_confirmar_registro) grava estímulo+pergunta+resposta
+ * final de uma vez, sem duplicar. */
+static void registrar_pergunta(CogEngine *e, const char *question)
+{
+    char episodio[1024];
+    if (!e->mem || e->registro_adiado)
+        return;
+    snprintf(episodio, sizeof(episodio), "pergunta: %.1000s", question);
+    mem_episode(e->mem, episodio);
+}
+
 int cog_ask(CogEngine *e, const char *question, CogAnswer *ans)
 {
     const Concept *c = NULL;
@@ -1005,8 +1023,9 @@ int cog_ask(CogEngine *e, const char *question, CogAnswer *ans)
                 cog_type_name(ans->type),
                 ans->target[0] ? ans->target : "(não identificado)");
 
-    /* A pergunta é um estímulo: registra na memória. */
-    if (e->mem)
+    /* A pergunta é um estímulo: registra na memória (adiado se o
+     * gate mental ainda vai julgar o turno). */
+    if (e->mem && !e->registro_adiado)
         mem_stimulus(e->mem, question);
 
     /* Conta NÃO é respondida aqui: nenhuma regra de cálculo
@@ -1039,12 +1058,7 @@ int cog_ask(CogEngine *e, const char *question, CogAnswer *ans)
             snprintf(ans->sinal, sizeof(ans->sinal), "%s", resposta);
             ans->confidence = 1.0;
             ans->identidade = 1;
-            if (e->mem) {
-                char episodio[1024];
-                snprintf(episodio, sizeof(episodio),
-                         "pergunta: %.1000s", question);
-                mem_episode(e->mem, episodio);
-            }
+            registrar_pergunta(e, question);
             free(pergunta_exp);
             return 0;
         }
@@ -1080,12 +1094,7 @@ int cog_ask(CogEngine *e, const char *question, CogAnswer *ans)
                 ans->confidence = 0.0;
                 ans->nao_conhece = 1;
             }
-            if (e->mem) {
-                char episodio[1024];
-                snprintf(episodio, sizeof(episodio),
-                         "pergunta: %.1000s", question);
-                mem_episode(e->mem, episodio);
-            }
+            registrar_pergunta(e, question);
             free(pergunta_exp);
             return 0;
         }
@@ -1126,12 +1135,7 @@ int cog_ask(CogEngine *e, const char *question, CogAnswer *ans)
                 ans->sinal[alen] = '\0';
                 ans->confidence = 1.0;
                 ans->bio = 1;
-                if (e->mem) {
-                    char episodio[1024];
-                    snprintf(episodio, sizeof(episodio),
-                             "pergunta: %.1000s", question);
-                    mem_episode(e->mem, episodio);
-                }
+                registrar_pergunta(e, question);
                 free(pergunta_exp);
                 return 0;
             }
@@ -1301,11 +1305,7 @@ int cog_ask(CogEngine *e, const char *question, CogAnswer *ans)
     }
 
     /* A troca vira um episódio da memória. */
-    if (e->mem) {
-        char episodio[1024];
-        snprintf(episodio, sizeof(episodio), "pergunta: %.1000s", question);
-        mem_episode(e->mem, episodio);
-    }
+    registrar_pergunta(e, question);
     free(pergunta_exp);
     return 0;
 }

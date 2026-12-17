@@ -149,6 +149,18 @@ typedef struct {
     const Identity *identity;       /* NULL = sem identidade
                                      * formalizada ("quem é você?"
                                      * segue o caminho de antes) */
+    /* Registro adiado (2026-12-17): quem roda o gate mental
+     * (ment_reply) liga antes do chat_reply; episódio do
+     * hipocampo e episódios da memória só são gravados na
+     * confirmação, com a resposta FINAL (aceita ou o "não sei"
+     * honesto) — resposta rejeitada/inventada nunca vira
+     * histórico/assunto. Chamador direto do chat_reply não liga
+     * e o registro segue imediato, como sempre. */
+    int registro_adiado;
+    int registro_pendente;          /* 1 = turno aguardando gate */
+    char pend_fala[512];            /* fala original do turno */
+    char pend_resposta[2048];       /* resposta gerada (pré-gate) */
+    double pend_saliencia;
     const char *log_path;           /* NULL = sem log de conversas
                                      * no resumo autobiográfico */
     size_t bio_vm_associacoes;      /* associações da VM p/ o resumo */

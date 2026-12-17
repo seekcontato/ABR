@@ -482,7 +482,9 @@ static int fala_pede_historico(const CogEngine *eng, const char *fala)
     static const char *const marcadores[] = {
         "ele", "ela", "eles", "elas", "isso", "esse", "essa",
         "esses", "essas", "aquele", "aquela", "aquilo", "nele",
-        "nela", "aonde", "depois", "então", "entao", NULL
+        "nela", "aonde", "depois", "então", "entao", "dele", "dela",
+        "nisso", "mesmo", "também", "tambem", "outro", "outra",
+        "aí", "ai", "lá", "la", "continua", NULL
     };
     static const char *const fracas[] = {
         "para", "como", "qual", "quem", "onde", "quando",
@@ -505,6 +507,26 @@ static int fala_pede_historico(const CogEngine *eng, const char *fala)
             ini++;
         if (eh_saudacao(ini))
             return 0;
+    }
+    /* Elipse curta de seguimento ("q?", "certo", "e amanhã?",
+     * "por quê?"): fala sem assunto próprio continua o assunto
+     * anterior — sem histórico ela cai em atrator (medido no
+     * telefone: "q?" -> "dá 20, senhor."). */
+    {
+        int palavras = 0;
+        const char *q = dobrada;
+        while (*q) {
+            while (*q && !((*q >= 'a' && *q <= 'z') ||
+                           (unsigned char)*q >= 0x80))
+                q++;
+            if (!*q) break;
+            palavras++;
+            while (*q && ((*q >= 'a' && *q <= 'z') ||
+                          (unsigned char)*q >= 0x80))
+                q++;
+        }
+        if (palavras > 0 && palavras <= 3)
+            return 1;
     }
     for (i = 0; marcadores[i]; i++)
         if (palavra_no_texto(dobrada, marcadores[i]))
@@ -542,8 +564,7 @@ static int fala_pede_historico(const CogEngine *eng, const char *fala)
                 char ep_txt[2048];
                 if (!ep)
                     continue;
-                snprintf(ep_txt, sizeof(ep_txt), "%s %s",
-                         ep->fala, ep->resposta);
+                snprintf(ep_txt, sizeof(ep_txt), "%s", ep->fala);
                 dobrar_local(ep_txt);
                 if (palavra_no_texto(ep_txt, tok))
                     return 1;
@@ -1276,17 +1297,266 @@ static int alvo_conhecido(const CogEngine *eng, const char *alvo)
  * não por fé. Peça NULL = desligada com fallback honesto
  * declarado no ChatReply; nada é fingido. */
 
+/* ---------------- antecedente (manter conversa) ----------------
+ * Fala curta/elíptica ("e ele?", "dele mesmo?", "q?") não tem
+ * assunto próprio: o assunto é o das falas recentes do Senhor.
+ * Resolver ANTES da rota do pensamento e do cog_ask (medido
+ * 2026-12-17: sem isso, 0/25 sondas de antecedente e 14
+ * invenções — o antecedente não chegava em quem decide). A fala
+ * ORIGINAL continua sendo a da conta, da identidade e do
+ * registro: o antecedente é contexto, nunca substitui a fala
+ * (substituir reextraía a conta anterior e quebrava identidade).
+ * Saudação e assunto novo não resolvem antecedente
+ * (fala_pede_historico já barra). Devolve 1 se resolveu. */
+static int antecedente_cobre_alvo(const char *antecedente,
+                                  const char *alvo);
+
+/* 1 se a fala referencia o antecedente de verdade: pronome/
+ * elipse ("dele mesmo?", "e ele?"), fala curtíssima sem assunto
+ * ("q?") ou lembrança pedida. Fala curta COM assunto próprio
+ * ("quem é você?", "e a casa?") não é elipse — tratá-la como
+ * tal fazia o gate de entidade punir identidade/conversa nova
+ * (suíte 2026-12-17). Overlap de assunto é checado à parte. */
+static int fala_referencia_antecedente(const char *fala)
+{
+    static const char *const marcadores[] = {
+        "ele", "ela", "eles", "elas", "isso", "esse", "essa",
+        "esses", "essas", "aquele", "aquela", "aquilo", "nele",
+        "nela", "dele", "dela", "nisso", "mesmo", "mesma",
+        "lá", "la", "aí", "ai", "continua", NULL
+    };
+    char dobrada[1024];
+    size_t i;
+    int palavras = 0;
+    const char *q;
+    if (pede_memoria(fala))
+        return 1;
+    snprintf(dobrada, sizeof(dobrada), "%s", fala ? fala : "");
+    dobrar_local(dobrada);
+    for (i = 0; marcadores[i]; i++)
+        if (palavra_no_texto(dobrada, marcadores[i]))
+            return 1;
+    q = dobrada;
+    while (*q) {
+        while (*q && !((*q >= 'a' && *q <= 'z') ||
+                       (unsigned char)*q >= 0x80))
+            q++;
+        if (!*q)
+            break;
+        palavras++;
+        while (*q && ((*q >= 'a' && *q <= 'z') ||
+                      (unsigned char)*q >= 0x80))
+            q++;
+    }
+    return palavras > 0 && palavras <= 2;
+}
+
+static int resolver_antecedente(const CogEngine *eng,
+                                const char *fala,
+                                char *out, size_t out_size)
+{
+    char falas[3][160];
+    int n = 0, i;
+    size_t k;
+    out[0] = '\0';
+    if (!eng || !fala_pede_historico(eng, fala))
+        return 0;
+    for (k = 0; k < 3 && k < eng->ch.hip.n; k++) {
+        const ChEpisodio *ep =
+            hip_cronologico(&eng->ch, eng->ch.hip.n - 1 - k);
+        if (!ep || !ep->fala[0])
+            continue;
+        limpar_para_contexto(ep->fala, falas[n], sizeof(falas[0]));
+        n++;
+    }
+    if (n == 0)
+        return 0;
+    for (i = n - 1; i >= 0; i--) { /* cronológico */
+        size_t len = strlen(out);
+        if (len > 0 && len + 3 < out_size)
+            strncat(out, " | ", out_size - len - 1);
+        strncat(out, falas[i], out_size - strlen(out) - 1);
+    }
+    if (out[0] == '\0')
+        return 0;
+    /* Sem referência nem overlap de assunto, a fala tem assunto
+     * próprio: histórico pode entrar no prompt (regra antiga),
+     * mas antecedente não resolve — rota e gate seguem a fala. */
+    if (!fala_referencia_antecedente(fala) &&
+        !antecedente_cobre_alvo(out, fala)) {
+        out[0] = '\0';
+        return 0;
+    }
+    return 1;
+}
+
+/* 1 se a resposta carrega alguma palavra-entidade do
+ * antecedente: palavra de conteúdo (>=5 bytes, não stopword)
+ * dita pelo Senhor nas falas recentes e AUSENTE da fala atual
+ * (nome/cor/cidade que só existe no histórico). Sem candidata,
+ * nada a exigir (1). É o critério que faltava: antes bastava
+ * qualquer palavra do histórico ("gato") e o nome ("torrada")
+ * nunca era exigido — nem no retry, nem no gate final. */
+static int resposta_tem_entidade_historico(const char *antecedente,
+                                           const char *fala,
+                                           const char *resposta)
+{
+    char ant[1024], f[1024], r[2048];
+    char *p;
+    int candidatas = 0;
+    if (!antecedente || !antecedente[0])
+        return 1;
+    snprintf(ant, sizeof(ant), "%s", antecedente);
+    snprintf(f, sizeof(f), "%s", fala ? fala : "");
+    snprintf(r, sizeof(r), "%s", resposta ? resposta : "");
+    dobrar_local(ant);
+    dobrar_local(f);
+    dobrar_local(r);
+    p = ant;
+    while (*p) {
+        char *ini;
+        size_t len;
+        while (*p && !((*p >= 'a' && *p <= 'z') ||
+                       (unsigned char)*p >= 0x80))
+            p++;
+        if (!*p)
+            break;
+        ini = p;
+        while (*p && ((*p >= 'a' && *p <= 'z') ||
+                      (unsigned char)*p >= 0x80))
+            p++;
+        len = (size_t)(p - ini);
+        if (*p)
+            *p++ = '\0';
+        if (len < 5 || eh_stopword(ini) ||
+            strcmp(ini, "senhor") == 0 || strcmp(ini, "abr") == 0 ||
+            strcmp(ini, "você") == 0 || strcmp(ini, "voce") == 0 ||
+            strcmp(ini, "quem") == 0 || strcmp(ini, "qual") == 0 ||
+            strcmp(ini, "como") == 0 || strcmp(ini, "onde") == 0 ||
+            strcmp(ini, "quando") == 0 ||
+            strcmp(ini, "porque") == 0 ||
+            strcmp(ini, "está") == 0 || strcmp(ini, "esta") == 0)
+            continue;
+        if (palavra_no_texto(f, ini))
+            continue; /* já está na fala: não é entidade nova */
+        candidatas++;
+        if (palavra_no_texto(r, ini))
+            return 1;
+    }
+    return candidatas == 0;
+}
+
+/* 1 se alguma palavra de conteúdo do alvo do cog_ask aparece no
+ * antecedente: o "não conheço X" é falso quando X foi dito pelo
+ * Senhor dois turnos atrás — o assunto é da conversa, não da
+ * base, e quem responde é a geração com histórico + cópia. */
+static int antecedente_cobre_alvo(const char *antecedente,
+                                  const char *alvo)
+{
+    char ant[1024], a[256];
+    char *p;
+    if (!antecedente || !antecedente[0] || !alvo || !alvo[0])
+        return 0;
+    snprintf(ant, sizeof(ant), "%s", antecedente);
+    snprintf(a, sizeof(a), "%s", alvo);
+    dobrar_local(ant);
+    dobrar_local(a);
+    p = a;
+    while (*p) {
+        char *ini;
+        size_t len;
+        while (*p && !((*p >= 'a' && *p <= 'z') ||
+                       (unsigned char)*p >= 0x80))
+            p++;
+        if (!*p)
+            break;
+        ini = p;
+        while (*p && ((*p >= 'a' && *p <= 'z') ||
+                      (unsigned char)*p >= 0x80))
+            p++;
+        len = (size_t)(p - ini);
+        if (*p)
+            *p++ = '\0';
+        /* Interrogativo/pronome não é assunto: "quem é você?"
+         * não vira elipse só porque "você" apareceu antes. */
+        if (len >= 4 && !eh_stopword(ini) &&
+            strcmp(ini, "você") != 0 && strcmp(ini, "voce") != 0 &&
+            strcmp(ini, "quem") != 0 && strcmp(ini, "qual") != 0 &&
+            strcmp(ini, "como") != 0 && strcmp(ini, "onde") != 0 &&
+            strcmp(ini, "quando") != 0 &&
+            strcmp(ini, "porque") != 0 &&
+            strcmp(ini, "está") != 0 && strcmp(ini, "esta") != 0 &&
+            palavra_no_texto(ant, ini))
+            return 1;
+    }
+    return 0;
+}
+
+/* Rascunho de conversa p/ a cabeça de cópia (2ª chance): as
+ * falas recentes do Senhor (até 3, cronológico), truncadas em
+ * fronteira de palavra para a fonte caber no l_max da cabeça
+ * (96; fonte maior era rejeitada em silêncio e o viés zerava —
+ * a entidade de 2 turnos atrás nunca era copiável). Orçamento
+ * dividido entre as falas: a entidade da 1ª fala e o atributo
+ * da 2ª cabem juntos. Quem gera continua sendo a rede. */
+static void montar_rascunho_historico(const CogEngine *eng,
+                                      char *out, size_t out_size)
+{
+    char falas[3][160];
+    int n = 0, i;
+    size_t k, por_fala;
+    out[0] = '\0';
+    if (!eng)
+        return;
+    for (k = 0; k < 3 && k < eng->ch.hip.n; k++) {
+        const ChEpisodio *ep =
+            hip_cronologico(&eng->ch, eng->ch.hip.n - 1 - k);
+        if (!ep || !ep->fala[0])
+            continue;
+        limpar_para_contexto(ep->fala, falas[n], sizeof(falas[0]));
+        n++;
+    }
+    if (n == 0)
+        return;
+    por_fala = 88 / (size_t)n;
+    for (i = n - 1; i >= 0; i--) {
+        char trecho[160];
+        size_t len;
+        snprintf(trecho, sizeof(trecho), "%s", falas[i]);
+        if (strlen(trecho) > por_fala) {
+            char *espaco;
+            trecho[por_fala] = '\0';
+            espaco = strrchr(trecho, ' ');
+            if (espaco && espaco != trecho)
+                *espaco = '\0';
+        }
+        len = strlen(out);
+        if (len > 0 && len + 2 < out_size)
+            strncat(out, ". ", out_size - len - 1);
+        strncat(out, trecho, out_size - strlen(out) - 1);
+    }
+    if (strlen(out) > 90)
+        out[90] = '\0';
+}
+
 /* Contexto das peças para o pensamento, só quando a fala pede
  * (mesma lição do histórico/emoção no prompt: contexto em toda
- * fala desloca a distribuição que a peça aprendeu). */
+ * fala desloca a distribuição que a peça aprendeu). Fala
+ * elíptica leva o antecedente resolvido como <|HISTORICO|> —
+ * antes o pensamento só via emoção ou o último episódio em
+ * pede_memoria, e roteava "e ele?" sem assunto. */
 static void montar_contexto_pensamento(const CogEngine *eng,
                                        const char *fala,
+                                       const char *antecedente,
                                        char *out, size_t out_size)
 {
     out[0] = '\0';
     if (emocao_fala_pede_estado(fala)) {
         snprintf(out, out_size, "<|EMOCAO|> estado: %s",
                  emocao_nome(eng->emocao.atual.nome));
+    } else if (antecedente && antecedente[0]) {
+        snprintf(out, out_size, "<|HISTORICO|> senhor: %.170s",
+                 antecedente);
     } else if (pede_memoria(fala) && eng->ch.hip.n > 0) {
         const ChEpisodio *ep =
             hip_cronologico(&eng->ch, eng->ch.hip.n - 1);
@@ -1351,10 +1621,11 @@ static void disparar_imaginacao(CogEngine *eng, const char *fala,
  * o sinal (ou o fallback honesto) fica no ChatReply para o host
  * exibir. Rota imaginação dispara a grade já aqui. */
 static void pensar_turno(CogEngine *eng, const char *fala,
+                         const char *antecedente,
                          ChatReply *out, MpSinal *sinal)
 {
     char contexto[512];
-    montar_contexto_pensamento(eng, fala, contexto,
+    montar_contexto_pensamento(eng, fala, antecedente, contexto,
                                sizeof(contexto));
     mp_pensar(eng->pensamento, contexto[0] ? contexto : NULL,
               fala, sinal);
@@ -1677,6 +1948,40 @@ int chat_ensinar(CogEngine *eng, const char *alvo,
     return rc;
 }
 
+void chat_registro_adia(CogEngine *eng, int adia)
+{
+    if (eng)
+        eng->registro_adiado = adia ? 1 : 0;
+}
+
+/* Confirma o turno pendente com a resposta FINAL do gate:
+ * episódio do hipocampo (fala + resposta que passou, ou o
+ * "não sei" honesto) e memória (estímulo + pergunta + abr
+ * disse), uma vez só. Sem pendente, no-op. resposta_final NULL
+ * usa a resposta gerada guardada (pendente esquecido pelo host
+ * é confirmado no próximo turno, sem perder nem duplicar). */
+void chat_confirmar_registro(CogEngine *eng,
+                             const char *resposta_final)
+{
+    const char *resp;
+    if (!eng || !eng->registro_pendente)
+        return;
+    eng->registro_pendente = 0;
+    resp = resposta_final ? resposta_final : eng->pend_resposta;
+    ch_hip_registrar(&eng->ch, eng->nucleo5, eng->pend_fala, resp,
+                     eng->pend_saliencia);
+    if (eng->mem) {
+        char episodio[2048];
+        mem_stimulus(eng->mem, eng->pend_fala);
+        snprintf(episodio, sizeof(episodio), "pergunta: %.500s",
+                 eng->pend_fala);
+        mem_episode(eng->mem, episodio);
+        snprintf(episodio, sizeof(episodio), "abr disse: %.2030s",
+                 resp);
+        mem_episode(eng->mem, episodio);
+    }
+}
+
 int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
 {
     char memoria_fala[256] = "";
@@ -1696,16 +2001,33 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
     int conta_op = 0;
     int conta_afirmada = 0, conta_afirmada_errada = 0;
     int limite_conhecido = 0;
+    /* Antecedente resolvido (manter conversa): assunto das falas
+     * recentes quando a fala atual é curta/elíptica. Contexto
+     * para rota/conceito/geração — a fala original segue sendo
+     * a da conta, da identidade e do registro. */
+    char antecedente[384] = "";
+    int antecedente_usado = 0;
     if (!eng || !fala || !out)
         return -1;
     memset(out, 0, sizeof(*out));
     memset(&rec, 0, sizeof(rec));
     memset(&sinal_modelo, 0, sizeof(sinal_modelo));
+    /* Turno pendente esquecido pelo host (gate não confirmou):
+     * confirma com a resposta guardada antes de começar outro —
+     * episódio não se perde nem duplica. */
+    chat_confirmar_registro(eng, NULL);
+    antecedente_usado = resolver_antecedente(eng, fala, antecedente,
+                                             sizeof(antecedente));
+    out->antecedente_usado = antecedente_usado;
+    snprintf(out->antecedente, sizeof(out->antecedente), "%s",
+             antecedente);
     /* Pensamento sempre ativo, antes de tudo: sinal rota/estilo/
      * plano no ChatReply (exibido pelo host) e rota imaginação
      * já dispara a grade. Sem a peça, fallback honesto e o turno
-     * segue exatamente como hoje. */
-    pensar_turno(eng, fala, out, &sinal_modelo);
+     * segue exatamente como hoje. A fala elíptica leva o
+     * antecedente no contexto da rota. */
+    pensar_turno(eng, fala, antecedente_usado ? antecedente : NULL,
+                 out, &sinal_modelo);
     if (cog_ask(eng, fala, &out->cog) != 0)
         return -1;
 
@@ -1854,7 +2176,9 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                  "<|MEMORIA|> %s: %.1800s\n",
                  out->cog.identidade ? "identidade" : "autobiografia",
                  out->cog.sinal);
-    } else if (out->cog.nao_conhece && !referencia_opiniao) {
+    } else if (out->cog.nao_conhece && !referencia_opiniao &&
+               !antecedente_cobre_alvo(antecedente,
+                                       out->cog.target)) {
         limite_conhecido = 1;
         snprintf(sinal_contexto, sizeof(sinal_contexto),
                  "<|MEMORIA|> limite: não conheço %.120s\n",
@@ -2041,6 +2365,7 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
      * contexto para a geração admitir honestamente; se ela
      * inventar, o gate factual rejeita. Nada de frase pronta. */
     if (!referencia_opiniao && !sinal_contexto[0] &&
+        !antecedente_usado &&
         (out->cog.type == COG_O_QUE || out->cog.type == COG_QUEM) &&
         !alvo_eh_voce(out->cog.target) &&
         !alvo_conhecido(eng, out->cog.target)) {
@@ -2059,6 +2384,7 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
         /* Fala + contexto injetado: âncora do gate de entidade. */
         char contexto_ancora[8192];
         char prompt_base_tags[8192] = "";
+        char historico_rascunho[256] = "";
         char emocao_estado[48] = "";
         int opiniao_posicao_local = PREF_SEM_OPINIAO;
         snprintf(contexto_ancora, sizeof(contexto_ancora), "%s",
@@ -2130,6 +2456,33 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                 size_t reserva = strlen(pronta) + 100;
                 size_t orcamento = janela > reserva
                     ? janela - reserva : 0;
+                /* JANELA PROTEGIDA (2026-12-17): o orçamento é
+                 * deduzido bloco a bloco e o total nunca passa da
+                 * janela — antes o histórico não era deduzido,
+                 * opinião/emoção entravam estourando e o sinal
+                 * expandia p/ 320; prompt > janela fazia a atenção
+                 * descartar a metade antiga (sinal/histórico
+                 * sumiam). Ordem: histórico protegido primeiro
+                 * (reservando espaço p/ o sinal), depois memória,
+                 * opinião, emoção e sinal com o que sobrar. */
+                historico[0] = '\0';
+                {
+                    size_t reserva_sinal = sinal_contexto[0]
+                        ? (orcamento / 2 < 170 ? orcamento / 2 : 170)
+                        : 0;
+                    size_t orc_hist = orcamento > reserva_sinal
+                        ? orcamento - reserva_sinal : 0;
+                    out->n_historico = fala_pede_historico(eng, fala)
+                        ? montar_historico(eng,
+                                           eng->net->formato_tags,
+                                           orc_hist, historico,
+                                           sizeof(historico))
+                        : 0;
+                    if (strlen(historico) <= orcamento)
+                        orcamento -= strlen(historico);
+                    else
+                        orcamento = 0;
+                }
                 memoria[0] = '\0';
                 if (memoria_fala[0] && memoria_sim >= 0.35 &&
                     pede_memoria(fala) && orcamento > 80) {
@@ -2148,15 +2501,6 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                         out->usou_memoria_episodica = 1;
                     }
                 }
-                /* Histórico só com referência/continuação
-                 * (fala_pede_historico): saudação e assunto novo
-                 * geram sem o episódio pendurado no prompt. */
-                historico[0] = '\0';
-                out->n_historico = fala_pede_historico(eng, fala)
-                    ? montar_historico(eng, eng->net->formato_tags,
-                                       orcamento, historico,
-                                       sizeof(historico))
-                    : 0;
                 /* Opinião (peça 7): posição aprendida do tema
                  * (+ episódio real + emoção nomeada) entra como
                  * <|OPINIAO|> só na pergunta de opinião. Sem
@@ -2223,7 +2567,6 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                                      : "",
                                  "");
                         opiniao_posicao_local = (int)pos;
-                        out->usou_opiniao = 1;
                         snprintf(out->opiniao_tema,
                                  sizeof(out->opiniao_tema), "%s",
                                  tema_usado);
@@ -2232,8 +2575,11 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                             pt ? pt->valencia : 0.0;
                         out->opiniao_confianca =
                             pt ? pt->confianca : 0.0;
-                        if (strlen(opiniao_bloco) <= orcamento)
+                        if (strlen(opiniao_bloco) <= orcamento) {
                             orcamento -= strlen(opiniao_bloco);
+                            out->usou_opiniao = 1;
+                        } else
+                            opiniao_bloco[0] = '\0';
                     }
                 }
                 /* Emoção nomeada: estado atual do motor (turno
@@ -2261,10 +2607,10 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                                      "%s estado: %s\n",
                                      tag_emo,
                                      emocao_nome(atual.nome));
-                            if (strlen(emocao_bloco) > orcamento &&
-                                !referencia_emocao)
+                            if (strlen(emocao_bloco) > orcamento)
                                 emocao_bloco[0] = '\0';
                             else {
+                                orcamento -= strlen(emocao_bloco);
                                 out->usou_emocao = 1;
                                 snprintf(emocao_estado,
                                          sizeof(emocao_estado), "%s",
@@ -2279,8 +2625,10 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                  * A resposta continua sendo gerada. */
                 char sinal_curto[1024] = "";
                 if (sinal_contexto[0]) {
-                    size_t max_sinal = orcamento > 40
-                        ? orcamento : 320;
+                    /* -55: o invólucro do bloco também conta
+                     * na janela. */
+                    size_t max_sinal = orcamento > 55
+                        ? orcamento - 55 : 0;
                     if (max_sinal >= sizeof(sinal_curto))
                         max_sinal = sizeof(sinal_curto) - 1;
                     {
@@ -2315,6 +2663,19 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                          "%s %s %s %s %s %s", fala, sinal_curto,
                          memoria, historico, opiniao_bloco,
                          emocao_bloco);
+                snprintf(out->contexto_ancora,
+                         sizeof(out->contexto_ancora),
+                         "%s %s", memoria, historico);
+                if (out->n_historico > 0) {
+                    /* Rascunho = falas recentes do Senhor
+                     * (entidade de até 3 turnos atrás), fonte
+                     * <=90 p/ caber no l_max da cabeça de cópia. */
+                    montar_rascunho_historico(eng,
+                        historico_rascunho,
+                        sizeof(historico_rascunho));
+                    snprintf(out->rascunho, sizeof(out->rascunho),
+                             "%s", historico_rascunho);
+                }
                 snprintf(com_tags, sizeof(com_tags),
                          "%s%s%s%s%s%s %s\n%s",
                          sinal_curto, memoria, historico,
@@ -2322,6 +2683,7 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                          abr_tag_fala(eng->net->formato_tags), pronta,
                          abr_tag_pensamento(eng->net->formato_tags));
                 snprintf(pronta, sizeof(pronta), "%s", com_tags);
+                out->tamanho_prompt = (int)strlen(com_tags);
             snprintf(prompt_base_tags, sizeof(prompt_base_tags),
                      "%s", pronta);
             } else {
@@ -2382,6 +2744,7 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
              * os neurônios — nenhum texto pronto vira resposta. */
             if (tentativa == 2 && prompt_base_tags[0] &&
                 (conta_do_modelo || out->from_identity ||
+                 historico_rascunho[0] ||
                  (out->from_fact && getenv("ABR_COPIA_FATO") &&
                   strcmp(getenv("ABR_COPIA_FATO"), "1") == 0))) {
                 char com_rascunho[8192];
@@ -2404,6 +2767,15 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                              sizeof(pensamento_semeado),
                              "Sou o ABR, cérebro artificial "
                              "criado pelo Sergio.");
+                } else if (historico_rascunho[0]) {
+                    /* Conversa: rascunho = falas recentes do
+                     * Senhor (entidade do assunto, fonte <=90);
+                     * a cabeça de cópia ajuda a rede a copiar o
+                     * nome raro, quem gera continua sendo a rede.
+                     * Prioridade: conta > identidade > histórico. */
+                    snprintf(pensamento_semeado,
+                             sizeof(pensamento_semeado),
+                             "%.120s", historico_rascunho);
                 } else {
                     /* Fato: rascunho = primeira frase da definição
                      * do sinal (curta, cabe na cabeça de cópia). */
@@ -2438,6 +2810,9 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                     int nc = codificar_prompt_modo(
                         eng->vocab, pensamento_semeado,
                         copia_ids, 256);
+                    if (nc > 96)
+                        nc = 96; /* l_max da cabeça: fonte maior
+                                  * era rejeitada em silêncio */
                     if (nc > 0)
                         n_copia = (size_t)nc;
                     vies_copia = env ? (float)atof(env) : 3.0f; /* varredura etapa7: vies 3 = conta 1/6 */
@@ -2461,7 +2836,14 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                         copia_ids, n_copia,
                         cc ? 0.0f : vies_copia,
                         cc ? copia_dist_cb : NULL, &cctx,
-                        env_gate ? (float)atof(env_gate) : 0.5f /* varredura: conta 3/6 */);
+                        env_gate ? (float)atof(env_gate) : 0.5f
+                        /* varredura: conta 3/6. Gate maior só p/
+                         * histórico foi medido e rejeitado
+                         * (2026-12-17): 0,75/1,0 copiam entidade
+                         * no expandido mas derrubam a matriz da
+                         * fatia1 40->38 e geram loop na conversa
+                         * real; 0,5 mantém matriz/conta e a
+                         * fatia1 já copia entidade. */);
                 }
             }
             n_steps = n_passos_atn;
@@ -2500,6 +2882,12 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                     out->n_steps = 0;
                     goto fim;
                 }
+                /* Último critério: conversa com antecedente sem
+                 * entidade do histórico na resposta retenta até a
+                 * 2ª chance com rascunho — inclusive quando a
+                 * geração foi honesta ("não sei" gerado não pode
+                 * pular a chance de copiar o nome; honesto só é
+                 * final depois da 2ª chance, no gate). */
                 if (tentativa < 2 &&
                     (geracao_sem_ancora(out->pensamento, out->answer,
                                         contexto_ancora) ||
@@ -2527,7 +2915,11 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                      (sinal_contexto[0] && !conta_do_modelo &&
                       !limite_conhecido &&
                       !sinal_ancorado(sinal_contexto,
-                                      out->answer))))
+                                      out->answer)) ||
+                     (historico_rascunho[0] &&
+                      !sinal_contexto[0] && !conta_do_modelo &&
+                      !resposta_tem_entidade_historico(
+                          antecedente, fala, out->answer))))
                     continue;
                 if (semeou_pensamento)
                     snprintf(out->pensamento,
@@ -2774,6 +3166,19 @@ fim:
         out->nao_sei = 1;
         snprintf(out->answer, sizeof(out->answer), "%s",
                  CHAT_FALLBACK);
+    } else if (!out->nao_sei && antecedente_usado &&
+               !sinal_contexto[0] && !conta_do_modelo &&
+               !texto_honesto(out->answer) &&
+               !resposta_tem_entidade_historico(antecedente, fala,
+                                                out->answer)) {
+        /* Gate final de entidade (manter conversa): pergunta
+         * elíptica cuja resposta não carrega nenhuma entidade do
+         * histórico é invenção sobre outra coisa — vira honesto,
+         * nunca o nome inventado. Conta/identidade/fato têm o
+         * sinal próprio e não passam por aqui. */
+        out->nao_sei = 1;
+        snprintf(out->answer, sizeof(out->answer), "%s",
+                 CHAT_FALLBACK);
     }
     if (texto_honesto(out->answer))
         out->nao_sei = 1;
@@ -2840,8 +3245,20 @@ fim:
                 fala, auto_eh_correcao(fala),
                 emocao_fala_tem_elogio(fala), out->saliencia);
         }
-        ch_hip_registrar(&eng->ch, eng->nucleo5, fala, out->answer,
-                         out->saliencia);
+        if (eng->registro_adiado) {
+            /* Gate mental ainda vai julgar: episódio fica
+             * pendente e só grava na confirmação, com a resposta
+             * final — inventado/rejeitado não vira histórico. */
+            snprintf(eng->pend_fala, sizeof(eng->pend_fala),
+                     "%s", fala);
+            snprintf(eng->pend_resposta,
+                     sizeof(eng->pend_resposta), "%s",
+                     out->answer);
+            eng->pend_saliencia = out->saliencia;
+            eng->registro_pendente = 1;
+        } else
+            ch_hip_registrar(&eng->ch, eng->nucleo5, fala,
+                             out->answer, out->saliencia);
         ch_homeostase_turno(&eng->ch,
                             out->n_steps > 0
                                 ? (double)out->n_steps / 40.0
@@ -2871,8 +3288,9 @@ fim:
     }
     /* A resposta vira episódio na memória, para a troca ficar
      * registrada (a pergunta já virou estímulo/episódio no
-     * cog_ask). */
-    if (eng->mem) {
+     * cog_ask). Com registro adiado, quem grava é a confirmação
+     * pós-gate, com a resposta final. */
+    if (eng->mem && !eng->registro_adiado) {
         char episodio[2048];
         snprintf(episodio, sizeof(episodio), "abr disse: %.2030s",
                  out->answer);

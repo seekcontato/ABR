@@ -95,6 +95,8 @@ typedef struct {
     int usou_tags;              /* 1 = prompt/parse com tags */
     int n_historico;            /* trocas anteriores no prompt
                                  * (<|HISTORICO|>, contexto maior) */
+    char contexto_ancora[1536]; /* historico+memoria injetados:
+                                 * gate mental ancora neles tambem */
     int usou_memoria_episodica; /* 1 = episódio do hipocampo entrou
                                  * como <|MEMORIA|> no prompt */
     int usou_emocao;            /* 1 = estado emocional entrou
@@ -144,10 +146,35 @@ typedef struct {
     char imaginacao_conceitos[256]; /* conceitos imaginados, ", " */
     char imaginacao_aviso[256]; /* honesto: desligada/desconhecido */
     uint8_t imaginacao_grade[IMAG_CELULAS];
+    /* --- Manter conversa (2026-12-17) --- */
+    int antecedente_usado;      /* 1 = fala curta/elíptica carregou
+                                 * o assunto anterior resolvido
+                                 * antes da rota (pensamento) e do
+                                 * cog_ask */
+    char antecedente[384];      /* falas recentes do Senhor que
+                                 * resolvem o antecedente */
+    int tamanho_prompt;         /* chars do prompt com tags
+                                 * (janela protegida: nunca passa
+                                 * da janela de atenção) */
+    char rascunho[128];         /* fonte da cabeça de cópia na 2ª
+                                 * chance de conversa (entidade do
+                                 * histórico, <=90 chars: l_max da
+                                 * cabeça é 96) */
     GenStep steps[CHAT_MAX_STEPS];
     size_t n_steps;             /* passos verbosos (0 quando é fato
                                  * ou "não sei") */
 } ChatReply;
+
+/* Registro adiado até o gate mental (2026-12-17): ment_reply liga
+ * antes do chat_reply e confirma depois do veredito com a resposta
+ * FINAL — episódio do hipocampo e da memória gravam fala +
+ * resposta que passou (ou o "não sei" honesto), nunca o texto
+ * rejeitado/inventado. Confirmar sem pendente é no-op (sem
+ * duplicar); turno pendente esquecido é confirmado no início do
+ * próximo chat_reply (sem perder). Chamador direto não liga:
+ * registro imediato, como sempre. */
+void chat_registro_adia(CogEngine *eng, int adia);
+void chat_confirmar_registro(CogEngine *eng, const char *resposta_final);
 
 /* Responde a uma fala: pensa com o motor cognitivo e, se não achar
  * conceito, gera com a rede (quando o motor tem uma). A resposta

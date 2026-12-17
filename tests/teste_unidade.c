@@ -8711,6 +8711,11 @@ static void teste_contexto_memoria(void)
         CHECA(r.n_historico == 0);
         CHECA(chat_reply(&eng, "e ele, como tá?", &r) == 0);
         CHECA(r.n_historico >= 1);
+        CHECA(r.contexto_ancora[0] != '\0');
+        /* Elipse curta continua o assunto (telefone: "q?" caia
+         * em atrator de conta sem historico). */
+        CHECA(chat_reply(&eng, "q?", &r) == 0);
+        CHECA(r.n_historico >= 1);
         CHECA(strstr(r.answer, "<|HISTORICO|>") == NULL);
         CHECA(strstr(r.answer, "<|MEMORIA|>") == NULL);
         ar_free(&net);
@@ -8726,6 +8731,102 @@ static void teste_contexto_memoria(void)
                           "Criterio: contem\nCategoria: conversa\n",
                           &s) == 1);
         CHECA(strcmp(s.preludio, "meu gato é o thor") == 0);
+    }
+    {
+        /* Manter conversa (2026-12-17): antecedente resolvido
+         * antes da rota, janela protegida, rascunho de entidade
+         * e registro só depois do gate. */
+        KnowledgeBase kb;
+        Memory mem;
+        AutoregressiveNet net;
+        Vocabulary v;
+        CogEngine eng;
+        ChatReply r;
+        char texto[8192];
+        int *tids;
+        size_t n_tids = 0, n0;
+        int i;
+        texto[0] = '\0';
+        for (i = 0; i < 100; i++)
+            strcat(texto, "<|FALA|> Oi!\n<|PENSAMENTO|> Cumprimento "
+                          "o Senhor.\n<|ABR|> Oi, senhor!\n<|FIM|>\n\n");
+        kb_init(&kb);
+        mem_init(&mem);
+        CHECA(ar_init(&net, 64, 32, 0) == 0);
+        net.char_mode = 1;
+        net.formato_tags = 2;
+        vocab_init(&v, 0);
+        tokenizer_vocab_init_char(&v);
+        net.attn = (AtencaoNet *)calloc(1, sizeof(AtencaoNet));
+        CHECA(net.attn != NULL);
+        CHECA(atn_init(net.attn, 129, 224, 32, 2, 2, 64) == 0);
+        CHECA(ar_atencao_expandir_contexto(&net, 448) == 0);
+        tids = cont_encode_text(&net, &v, texto, &n_tids);
+        CHECA(tids != NULL && n_tids > 100);
+        net.lr = 0.003f;
+        CHECA(ar_train_ids(&net, &v, tids, n_tids, 30) > 0.0);
+        free(tids);
+        cog_init(&eng, &kb, &mem, &net, &v);
+        /* Saudação não resolve antecedente (assunto novo). */
+        CHECA(chat_reply(&eng, "oi", &r) == 0);
+        CHECA(r.antecedente_usado == 0);
+        CHECA(chat_reply(&eng, "meu gato se chama torrada, ele "
+                               "dorme na varanda", &r) == 0);
+        CHECA(chat_reply(&eng, "ele comeu agora pouco", &r) == 0);
+        /* Fala elíptica carrega o assunto anterior resolvido. */
+        CHECA(chat_reply(&eng, "qual é o nome dele mesmo?",
+                         &r) == 0);
+        CHECA(r.antecedente_usado == 1);
+        CHECA(strstr(r.antecedente, "torrada") != NULL);
+        CHECA(r.n_historico >= 1);
+        /* Janela protegida: prompt nunca passa da janela. */
+        CHECA(r.tamanho_prompt > 0 && r.tamanho_prompt <= 448);
+        /* Rascunho de entidade cabe no l_max da cabeça (96) e
+         * traz a entidade de 2 turnos atrás. */
+        CHECA(r.rascunho[0] != '\0');
+        CHECA(strlen(r.rascunho) <= 90);
+        CHECA(strstr(r.rascunho, "torrada") != NULL);
+        /* Registro adiado: nada grava antes da confirmação;
+         * confirma com a resposta final, uma vez só. */
+        n0 = eng.ch.hip.n;
+        chat_registro_adia(&eng, 1);
+        CHECA(chat_reply(&eng, "e ele, tá bem?", &r) == 0);
+        CHECA(eng.ch.hip.n == n0);
+        chat_confirmar_registro(&eng, "não sei");
+        CHECA(eng.ch.hip.n == n0 + 1);
+        CHECA(strcmp(eng.ch.hip.eps[eng.ch.hip.n - 1].resposta,
+                     "não sei") == 0);
+        chat_confirmar_registro(&eng, "não sei");
+        CHECA(eng.ch.hip.n == n0 + 1); /* sem duplicar */
+        chat_registro_adia(&eng, 0);
+        /* Chamador direto: registro imediato, como sempre. */
+        CHECA(chat_reply(&eng, "oi", &r) == 0);
+        CHECA(eng.ch.hip.n == n0 + 2);
+        ar_free(&net);
+        vocab_free(&v);
+        mem_free(&mem);
+        kb_free(&kb);
+    }
+    {
+        /* Gate mental: turno sem modelo vira "não sei" e o
+         * episódio gravado é fala + honesto, nunca inventado. */
+        KnowledgeBase kb;
+        Memory mem;
+        CogEngine eng;
+        ChatReply r;
+        MentResult sim;
+        kb_init(&kb);
+        mem_init(&mem);
+        CHECA(cog_init(&eng, &kb, &mem, NULL, NULL) == 0);
+        CHECA(ment_reply(&eng, "meu gato se chama torrada",
+                         &r, &sim) == 0);
+        CHECA(eng.ch.hip.n == 1);
+        CHECA(strstr(eng.ch.hip.eps[0].fala, "torrada") != NULL);
+        CHECA(strstr(eng.ch.hip.eps[0].resposta, "não sei") != NULL);
+        CHECA(eng.registro_adiado == 0);
+        CHECA(eng.registro_pendente == 0);
+        mem_free(&mem);
+        kb_free(&kb);
     }
 }
 

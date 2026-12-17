@@ -566,6 +566,17 @@ static int resposta_honesta(const char *resposta)
     return honesta;
 }
 
+/* Fecha o registro adiado do turno com a resposta FINAL do
+ * gate e desliga o adiamento: episódio/histórico gravam só o
+ * que passou (ou o "não sei" honesto), nunca o texto rejeitado
+ * — antes o chat_reply gravava antes do gate e a rejeição só
+ * acrescentava um episódio, com o inventado já virando assunto. */
+static void confirmar_turno(CogEngine *eng, const MentResult *res)
+{
+    chat_confirmar_registro(eng, res->answer);
+    chat_registro_adia(eng, 0);
+}
+
 int ment_reply(CogEngine *eng, const char *fala, ChatReply *chat,
                MentResult *res)
 {
@@ -575,8 +586,11 @@ int ment_reply(CogEngine *eng, const char *fala, ChatReply *chat,
         return -1;
     memset(res, 0, sizeof(*res));
     res->chosen = -1;
-    if (chat_reply(eng, fala, chat) != 0)
+    chat_registro_adia(eng, 1);
+    if (chat_reply(eng, fala, chat) != 0) {
+        chat_registro_adia(eng, 0);
         return -1;
+    }
 
     append_chain_thoughts(eng, &chat->cog);
 
@@ -597,6 +611,7 @@ int ment_reply(CogEngine *eng, const char *fala, ChatReply *chat,
                  "rejeitada no gate de cálculo/verbalização: %.400s",
                  chat->calculo_explicacao);
         ch_gan_atualizar(&eng->ch, fala, chat->answer, -0.8);
+        confirmar_turno(eng, res);
         return 0;
     }
 
@@ -608,6 +623,7 @@ int ment_reply(CogEngine *eng, const char *fala, ChatReply *chat,
         res->state = MENT_CONFUSO;
         snprintf(res->motivo, sizeof(res->motivo),
                  "não há conceito nem geração para testar");
+        confirmar_turno(eng, res);
         return 0;
     }
 
@@ -643,7 +659,8 @@ int ment_reply(CogEngine *eng, const char *fala, ChatReply *chat,
          * entendi / pode reformular" honesto. Fato da base, conta,
          * identidade e conversa não passam por aqui. */
         if (pergunta_factual(fala) && !resposta_honesta(h->text) &&
-            !resposta_ancorada(fala, h->text)) {
+            !resposta_ancorada(fala, h->text) &&
+            !resposta_ancorada(chat->contexto_ancora, h->text)) {
             h->eval.accepted = 0;
             h->eval.usa_fatos = 0;
             snprintf(h->eval.motivo, sizeof(h->eval.motivo),
@@ -661,6 +678,8 @@ int ment_reply(CogEngine *eng, const char *fala, ChatReply *chat,
                 (strstr(r, "dormindo na janela") ||
                  strstr(r, "deve estar bem, senhor, dormindo")) &&
                 !strstr(f, "gato") && !strstr(f, "janela") &&
+                !strstr(chat->contexto_ancora, "gato") &&
+                !strstr(chat->contexto_ancora, "janela") &&
                 !resposta_honesta(h->text)) {
                 h->eval.accepted = 0;
                 h->eval.usa_fatos = 0;
@@ -699,6 +718,7 @@ int ment_reply(CogEngine *eng, const char *fala, ChatReply *chat,
         res->state = MENT_CONFUSO;
         snprintf(res->motivo, sizeof(res->motivo),
                  "sem modelo para gerar");
+        confirmar_turno(eng, res);
         return 0;
     }
 
@@ -745,7 +765,8 @@ int ment_reply(CogEngine *eng, const char *fala, ChatReply *chat,
              * honesto "não entendi" do que alucinar. Ancoragem =
              * palavra de conteúdo da fala aparece na resposta. */
             if (h->confidence < MENT_SEGUNDA_CHANCE_MIN &&
-                !resposta_ancorada(fala, h->text))
+                !resposta_ancorada(fala, h->text) &&
+                !resposta_ancorada(chat->contexto_ancora, h->text))
                 continue;
             if (h->eval.score > melhor_nota) {
                 melhor_nota = h->eval.score;
@@ -769,6 +790,7 @@ int ment_reply(CogEngine *eng, const char *fala, ChatReply *chat,
             res->state = ment_state_for(res->confidence,
                                         res->n_rejected,
                                         used_inference, 1);
+            confirmar_turno(eng, res);
             return 0;
         }
         /* A geração foi rejeitada: responde o "não sei" em vez de
@@ -785,10 +807,10 @@ int ment_reply(CogEngine *eng, const char *fala, ChatReply *chat,
         res->confidence = 0.0;
         res->rejeitou_tudo = 1;
         join_rejected_motives(res, res->motivo, sizeof(res->motivo));
-        /* A rejeição fica registrada na memória: o episódio "abr
-         * disse" já foi gravado pelo chat_reply com o texto
-         * gerado — este segundo episódio deixa claro que a
-         * resposta não foi dita. */
+        /* A rejeição fica registrada na memória como metadado;
+         * o episódio do turno grava na confirmação abaixo, com
+         * o "não sei" final — o texto rejeitado nunca vira
+         * histórico/assunto. */
         if (eng->mem) {
             char episodio[2048];
             snprintf(episodio, sizeof(episodio),
@@ -799,5 +821,6 @@ int ment_reply(CogEngine *eng, const char *fala, ChatReply *chat,
     }
     res->state = ment_state_for(res->confidence, n_rejected,
                                 used_inference, accepted_any);
+    confirmar_turno(eng, res);
     return 0;
 }
