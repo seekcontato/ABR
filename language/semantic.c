@@ -42,7 +42,7 @@ int sem_ask(CogEngine *eng, const char *fala, SemResult *out)
     out->identidade = ans.identidade;
     out->bio = ans.bio;
     out->confidence = ans.confidence;
-    snprintf(out->answer, sizeof(out->answer), "%s", ans.answer);
+    snprintf(out->sinal, sizeof(out->sinal), "%s", ans.sinal);
 
     /* Fatos: os pensamentos que vieram da base ou da memória. */
     for (i = 0; i < ans.n_thoughts; i++) {

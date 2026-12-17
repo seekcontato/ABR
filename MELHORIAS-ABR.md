@@ -1,5 +1,30 @@
 # MELHORIAS-ABR.md — Histórico do ABR
 
+## Remoção do pré-programado — 2026-12-16 (local, não publicado)
+
+Ordem do Sergio: "não quero nada de pré programada quero real".
+Saíram da conversa: conta por regra (`cognition/calculo.c/.h`
+apagados; o modelo de cálculo calcula dígito a dígito e a regra
+exata é só conferente interno declarado, nunca resposta), fato
+da base pronto, identidade/autobiografia prontas, hábito
+repetido, lista pronta de conceitos da imaginação e templates
+de "não conheço/não sei o que é X". Tudo isso virou sinal
+interno (`CogAnswer.sinal`) no contexto; quem fala é a rede de
+linguagem. Gate: sem ancoragem no sinal, invenção apesar de
+limite conhecido ou resultado do cálculo não verbalizado viram
+só "não sei" (admissão mínima, não conteúdo). Comandos de
+diagnóstico (`/identidade`, `/autobiografia`, `modelos
+calcular`) continuam mostrando o registro da peça, fora da
+conversa. Matriz 78 sondas, mesmo harness/cópias, antes→depois
+com o v9: fato 15/16→0/16, fato_fora honesto 10/12→12/12,
+identidade 6/9→1/9, conta 6/6→0/6, conversa 13/23→13/23,
+emoção 4/6→2/6, opinião 2/6→2/6, total 56/78→30/78,
+tag-leak/atratores 0. A queda é real: o v9 não aprendeu a
+verbalizar o sinal interno, então o gate prefere admitir a
+inventar. Build 0 warnings; suíte 3965 ok (testes da regra de
+conta removidos junto com ela). Checkpoints preservados por
+hash; nada publicado sem o "Publica" do Sergio.
+
 ## Quatro modelos pequenos ligados no turno — 2026-12-16 (local, não publicado)
 
 Ligação das peças no `chat_reply` (antes só existiam no comando

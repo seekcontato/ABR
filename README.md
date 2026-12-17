@@ -356,15 +356,13 @@ runtime e a integração geral — isso vem nas próximas versões
   pensamentos — o que entendeu, qual conceito, o que lembrou
   da memória, que inferência fez. É a "noção do que está
   processando": pensamentos explícitos, não consciência.
-- **Três tipos de resposta** (mais a conta): fato da base, quando acha o
-  conceito ("o que é a Terra?" → a definição); conta calculada
-  pela regra, quando a pergunta é aritmética simples ("2+2" →
-  "2 + 2 = 4, Senhor."); "não sei" honesto, quando a pergunta é
-  "o que é / quem é" sem conceito ("o que é abacaxi?" → "Não
-  sei o que é 'abacaxi', Senhor. Me ensina?") ou a fala não tem
-  nenhuma palavra conhecida de conteúdo ("morango" → "Não sei
-  o que é 'morango', Senhor."); e texto gerado palavra por
-  palavra com a rede, quando é conversa livre.
+- **Sem resposta pré-programada**: fato, identidade,
+  autobiografia, hábito, limite e resultado do modelo de cálculo
+  entram só como sinal interno no contexto; quem fala é a rede de
+  linguagem, gerando pelos neurônios. Se ela não ancora no sinal
+  ou não verbaliza o resultado calculado, o gate admite só
+  "não sei". A regra aritmética é apenas conferente interno
+  declarado do modelo de cálculo, nunca a resposta.
 - **Geração verbosa** (`language/generation.c`): cada palavra
   gerada mostra as 3 candidatas mais prováveis com as
   probabilidades — dá para VER a rede escolhendo ("tudo"
@@ -384,9 +382,9 @@ runtime e a integração geral — isso vem nas próximas versões
   não aprende 2.862 perguntas e respostas diversas. O modelo
   de palavras (K=4, vocabulário 7.116, 80 épocas, perda
   2,0313) foi medido e também gerava lixo com atratores
-  ("seguro"). Identidade, conta, fato da base e "não
-  conheço X" funcionam; geração de conhecimento do dataset,
-  ainda não. Ver MELHORIAS-ABR.md.
+  ("seguro"). Na época, identidade, conta e fato
+  ainda eram atalhos prontos; foram removidos em 2026-12-16
+  (ver MELHORIAS-ABR.md). Ver MELHORIAS-ABR.md.
 - **Comandos**: `abr treinar data/dataset-v1-treino.txt 250
   conversa.bin --char --mlp=16` e depois `abr retomar
   conversa.bin data/dataset-v1-treino.txt 250 conversa.bin
@@ -739,11 +737,11 @@ honesta sem conceito, associação transitiva, memória com episódio
 e lembrar na segunda pergunta, sugestão do modelo com
 probabilidade) e conversa gerativa (geração verbosa com as 3
 candidatas de cada passo e corte na primeira frase, prompt só com
-palavras conhecidas, resposta com fato, "não sei" ou texto gerado,
+palavras conhecidas, sinal interno + geração ou "não sei" do gate,
 corpus de conversa com 582 linhas e treino sem marcadores),
 ambiente mental (hipóteses avaliadas, encadeamento de
 inferências, estados internos, rejeição honesta), conversa
-melhorada (gírias, contexto da conversa, conta por regra) e
+melhorada (gírias, contexto da conversa, conta pelo modelo) e
 interface de chat web (parse HTTP, escape JSON, endpoint
 /api/chat, página de chat) e treino autônomo (aprender das
 conversas com validação por não-correção, `abr observar`

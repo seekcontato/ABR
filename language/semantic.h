@@ -33,7 +33,7 @@ typedef struct {
     const Concept *concept;         /* conceito identificado (NULL se nenhum) */
     size_t n_fatos;                 /* pensamentos de fato/memória */
     size_t n_links;                 /* associações ativadas */
-    char answer[COG_ANSWER_MAX];    /* resposta do motor cognitivo */
+    char sinal[COG_ANSWER_MAX];     /* sinal interno do motor, não resposta */
     double confidence;              /* confiança da resposta */
     int found;                      /* 1 se achou o conceito */
     int identidade;                 /* 1 = resposta da identidade */

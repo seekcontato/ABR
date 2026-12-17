@@ -2636,23 +2636,15 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
                        UI_DIM, r.disp_n5[0], r.disp_n5[1],
                        r.disp_n5[2], UI_RESET);
         }
-        if (r.from_identity) {
-            printf("  %s└ via identidade formalizada (confiança %.2f)%s\n",
-                   UI_DIM, sim.confidence, UI_RESET);
-            printf("%sABR ›%s %s\n", UI_ABR, UI_RESET, sim.answer);
-        } else if (r.bio) {
-            printf("  %s└ via memória autobiográfica — hipocampo (confiança %.2f)%s\n",
-                   UI_DIM, sim.confidence, UI_RESET);
-            printf("%sABR ›%s %s\n", UI_ABR, UI_RESET, sim.answer);
-        } else if (r.conta) {
-            printf("  %s└ via cálculo%s%s\n", UI_DIM,
-                   r.calculo_conferiu
-                       ? " (peça de cálculo conferiu)" : "",
+        if (r.from_identity || r.bio || r.conta || r.from_fact) {
+            printf("  %s├ sinal interno (%s) → geração dos neurônios%s\n",
+                   UI_DIM,
+                   r.conta ? "modelo de cálculo" :
+                   r.from_identity ? "identidade" :
+                   r.bio ? "autobiografia" : "fato",
                    UI_RESET);
-            printf("%sABR ›%s %s\n", UI_ABR, UI_RESET, sim.answer);
-        } else if (r.from_fact) {
-            printf("  %s└ via base de conceitos (confiança %.2f)%s\n",
-                   UI_DIM, sim.confidence, UI_RESET);
+            if (r.n_steps > 0 && has_net && net.char_mode)
+                print_passos_char(r.steps, r.n_steps);
             printf("%sABR ›%s %s\n", UI_ABR, UI_RESET, sim.answer);
         } else if (r.nao_sei) {
             printf("  %s└ não sei%s\n", UI_DIM, UI_RESET);
@@ -3303,7 +3295,7 @@ static int cmd_demo_integracao(void)
                sem.concept ? sem.concept->name : "(nenhum)",
                sem.concept && sem.concept->category ? sem.concept->category : "",
                (int)sem.n_fatos, (int)sem.n_links, sem.confidence);
-        printf("  resposta: %s\n", sem.answer);
+        printf("  sinal interno: %s\n", sem.sinal);
         struct_fix_sentence("o gato dorme no sofá", arrumada, sizeof(arrumada));
         printf("via estrutural: \"o gato dorme no sofá\" -> \"%s\"\n", arrumada);
         struct_fix_sentence("olá , mundo!!", arrumada, sizeof(arrumada));

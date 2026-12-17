@@ -1,27 +1,9 @@
 /* ABR — Artificial Brain Runtime
- * mental/simulation.c — Simulação do ambiente mental (PLANO.md §9,
- * etapa 11)
+ * mental/simulation.c — Simulação do ambiente mental
  *
- * A simulação testa as respostas candidatas antes de responder
- * (ver simulation.h e MODELO.md §18):
- *
- *   - `ment_ask`: fato da base (sempre aceito — veio da base) e
- *     frase do modelo (avaliada por regras). A melhor aceita vira
- *     a resposta; se nenhuma passa, fica o "não sei" honesto do
- *     motor cognitivo, com o motivo da rejeição.
- *   - `ment_reply`: o mesmo para a conversa gerativa — a resposta
- *     gerada é avaliada (regra leve para conversa livre, estrita
- *     quando afirma algo sobre um conceito conhecido) e, se for
- *     rejeitada, vira "não sei responder isso, Senhor.".
- *
- * O encadeamento (`ment_infer_chain`) é R1 sobre as ligações
- * derivadas de R2/R3/R4: uma ligação que só existe por inferência
- * (ex.: Terra–Marte, porque Marte relaciona a Terra) vira premissa
- * para outra inferência (Marte tem poeira -> "Terra se relaciona
- * com poeira (por meio de Marte)"). Ligações diretas não geram
- * nível 2 — R1 já as cobre no nível 1. O nível 2 para por
- * construção: as ligações dele apontam para propriedades, que não
- * têm propriedades.
+ * Só testa texto gerado pelos neurônios. Fato, identidade, conta
+ * e hábito são sinal interno no contexto, nunca hipótese pronta.
+ * Sem geração aceita, o gate admite só "não sei".
  */
 #include <stdarg.h>
 #include <stdio.h>
@@ -401,50 +383,10 @@ int ment_ask(CogEngine *eng, const char *question, CogAnswer *cog,
     if (cog_ask(eng, question, cog) != 0)
         return -1;
 
-    /* Conta calculada pela regra: não há hipótese para testar —
-     * o cálculo é a resposta, com confiança 1.0 (MODELO.md
-     * §19.3). */
-    if (cog->conta) {
-        snprintf(res->answer, sizeof(res->answer), "%s", cog->answer);
-        res->confidence = cog->confidence;
-        res->chosen = -1;
-        res->rejeitou_tudo = 0;
-        res->state = MENT_CALMO;
-        snprintf(res->motivo, sizeof(res->motivo),
-                 "conta calculada pela regra");
-        return 0;
-    }
-
-    /* Identidade/autobiografia: resposta pronta do motor (dado
-     * formalizado / contagem do hipocampo), sem hipótese para
-     * testar — como a conta. */
-    if (cog->identidade || cog->bio) {
-        snprintf(res->answer, sizeof(res->answer), "%s", cog->answer);
-        res->confidence = cog->confidence;
-        res->chosen = -1;
-        res->rejeitou_tudo = 0;
-        res->state = MENT_CALMO;
-        snprintf(res->motivo, sizeof(res->motivo), "%s",
-                 cog->identidade ? "identidade formalizada"
-                                 : "memória autobiográfica (hipocampo)");
-        return 0;
-    }
-
-    /* O encadeamento acontece antes da resposta: os pensamentos
-     * do nível 2 entram na lista do motor. */
+    /* Sem pré-programado: conta/fato/identidade são sinal
+     * interno (cog->sinal), nunca hipótese pronta. Só a frase
+     * gerada pelos neurônios é avaliada. */
     append_chain_thoughts(eng, cog);
-
-    /* Hipótese 1: a resposta com fatos da base. */
-    if (cog->found && res->n_hyps < MENT_MAX_HIP) {
-        MentHypothesis *h = &res->hyps[res->n_hyps++];
-        h->kind = MENT_HIP_FATO;
-        h->level = 0;
-        snprintf(h->text, sizeof(h->text), "%s", cog->answer);
-        h->confidence = cog->confidence;
-        snprintf(h->origem, sizeof(h->origem), "fato da base");
-        ment_eval_hypothesis(eng->kb, cog->concept, cog->target,
-                             h->text, h->confidence, h->kind, &h->eval);
-    }
 
     /* Hipótese 2: a frase do modelo — a partir da definição do
      * conceito, ou da pergunta quando não há conceito. */
@@ -493,8 +435,9 @@ int ment_ask(CogEngine *eng, const char *question, CogAnswer *cog,
         /* Nenhuma passou: a resposta é o "não sei" honesto do
          * motor, com o motivo da rejeição. */
         res->chosen = -1;
-        snprintf(res->answer, sizeof(res->answer), "%s", cog->answer);
-        res->confidence = cog->confidence;
+        snprintf(res->answer, sizeof(res->answer), "%s",
+                 CHAT_FALLBACK);
+        res->confidence = 0.0;
         res->rejeitou_tudo = (res->n_hyps > 0) ? 1 : 0;
         if (res->n_hyps > 0)
             join_rejected_motives(res, res->motivo, sizeof(res->motivo));
@@ -651,37 +594,9 @@ int ment_reply(CogEngine *eng, const char *fala, ChatReply *chat,
         res->rejeitou_tudo = 1;
         res->state = MENT_CONFUSO;
         snprintf(res->motivo, sizeof(res->motivo),
-                 "rejeitada pelo cálculo (não sei conferir): %.400s",
+                 "rejeitada no gate de cálculo/verbalização: %.400s",
                  chat->calculo_explicacao);
         ch_gan_atualizar(&eng->ch, fala, chat->answer, -0.8);
-        return 0;
-    }
-
-    /* Conta calculada pela regra: não há hipótese para testar —
-     * o cálculo é a resposta, com confiança 1.0 (MODELO.md
-     * §19.3). */
-    if (chat->conta) {
-        snprintf(res->answer, sizeof(res->answer), "%s", chat->answer);
-        res->confidence = chat->cog.confidence;
-        res->chosen = -1;
-        res->rejeitou_tudo = 0;
-        res->state = MENT_CALMO;
-        snprintf(res->motivo, sizeof(res->motivo),
-                 "conta calculada pela regra");
-        return 0;
-    }
-
-    /* Identidade/autobiografia: resposta pronta do motor, sem
-     * hipótese para testar — como a conta. */
-    if (chat->from_identity || chat->bio) {
-        snprintf(res->answer, sizeof(res->answer), "%s", chat->answer);
-        res->confidence = chat->cog.confidence;
-        res->chosen = -1;
-        res->rejeitou_tudo = 0;
-        res->state = MENT_CALMO;
-        snprintf(res->motivo, sizeof(res->motivo), "%s",
-                 chat->from_identity ? "identidade formalizada"
-                                     : "memória autobiográfica (hipocampo)");
         return 0;
     }
 
@@ -696,51 +611,9 @@ int ment_reply(CogEngine *eng, const char *fala, ChatReply *chat,
         return 0;
     }
 
-    /* Hábito dos gânglios da base: resposta aprendida por
-     * recompensa, já validada nas vezes anteriores — aceita com
-     * a confiança do valor aprendido, sem passar pela avaliação
-     * de geração (não houve geração). */
-    if (chat->habito) {
-        MentHypothesis *h = &res->hyps[res->n_hyps++];
-        h->kind = MENT_HIP_MODELO;
-        h->level = 0;
-        snprintf(h->origem, sizeof(h->origem),
-                 "gânglios da base (hábito)");
-        snprintf(h->text, sizeof(h->text), "%s", chat->answer);
-        h->confidence = 0.9;
-        h->eval.accepted = 1;
-        h->eval.score = 0.9;
-        h->eval.nao_vazio = 1;
-        h->eval.sem_contradicao = 1;
-        h->eval.usa_fatos = 1;
-        h->eval.confianca_ok = 1;
-        snprintf(h->eval.motivo, sizeof(h->eval.motivo),
-                 "aceita: hábito aprendido por recompensa");
-        res->chosen = 0;
-        snprintf(res->answer, sizeof(res->answer), "%s", chat->answer);
-        res->confidence = 0.9;
-        res->rejeitou_tudo = 0;
-        res->state = MENT_CALMO;
-        snprintf(res->motivo, sizeof(res->motivo),
-                 "hábito dos gânglios da base");
-        ch_gan_atualizar(&eng->ch, fala, res->answer, 0.3);
-        return 0;
-    }
-
-    /* Hipótese: a resposta do chat (fato da base ou texto gerado
-     * pela rede). Sem modelo não há geração para testar: a
-     * resposta honesta do motor é a final. */
-    if (chat->from_fact) {
-        MentHypothesis *h = &res->hyps[res->n_hyps++];
-        h->kind = MENT_HIP_FATO;
-        h->level = 0;
-        snprintf(h->origem, sizeof(h->origem), "fato da base");
-        snprintf(h->text, sizeof(h->text), "%s", chat->answer);
-        h->confidence = chat->cog.confidence;
-        ment_eval_hypothesis(eng->kb, chat->cog.concept,
-                             chat->cog.target,
-                             h->text, h->confidence, h->kind, &h->eval);
-    } else if (eng->net && eng->vocab) {
+    /* Hipótese única: texto gerado pelos neurônios (fato,
+     * identidade, conta e hábito foram só sinal no contexto). */
+    if (eng->net && eng->vocab) {
         MentHypothesis *h = &res->hyps[res->n_hyps++];
         double conf = 0.0;
         size_t i;
@@ -820,8 +693,9 @@ int ment_reply(CogEngine *eng, const char *fala, ChatReply *chat,
             }
         }
     } else {
-        snprintf(res->answer, sizeof(res->answer), "%s", chat->answer);
-        res->confidence = chat->cog.confidence;
+        snprintf(res->answer, sizeof(res->answer), "%s",
+                 CHAT_FALLBACK);
+        res->confidence = 0.0;
         res->state = MENT_CONFUSO;
         snprintf(res->motivo, sizeof(res->motivo),
                  "sem modelo para gerar");
@@ -907,9 +781,7 @@ int ment_reply(CogEngine *eng, const char *fala, ChatReply *chat,
         /* Rejeição na simulação é sinal de preferência (-0,3). */
         pref_sinal_rejeicao(&eng->preferencias, fala, chat->answer);
         snprintf(res->answer, sizeof(res->answer), "%s",
-                 chat->n_steps > 0
-                     ? "Não entendi, Senhor. Pode reformular?"
-                     : CHAT_FALLBACK);
+                 CHAT_FALLBACK);
         res->confidence = 0.0;
         res->rejeitou_tudo = 1;
         join_rejected_motives(res, res->motivo, sizeof(res->motivo));

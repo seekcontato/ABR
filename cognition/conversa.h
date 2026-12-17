@@ -1,42 +1,15 @@
 /* ABR — Artificial Brain Runtime
- * cognition/conversa.h — Conversa gerativa (PLANO.md §8 e §5,
- * etapa 11 da v0.8.0)
+ * cognition/conversa.h — Conversa gerativa
  *
- * Junta o motor cognitivo da v0.7.0 com a rede autorregressiva
- * treinada no corpus de conversa da v0.8.0:
- *
- *   1. o motor cognitivo interpreta a fala (`cog_ask`) e mostra os
- *      pensamentos — o que entendeu, qual conceito, o que lembrou
- *      da memória, que inferência fez. É a "noção do que está
- *      processando": pensamentos explícitos, não consciência;
- *   2. se a fala é uma conta simples, a resposta é o cálculo
- *      (regra do motor cognitivo — `cog_calcular`, v0.9.1);
- *   3. se achou um conceito na base, a resposta é o fato da base
- *      (como o `perguntar` já fazia);
- *   4. se a pergunta é "o que é / quem é" e não achou conceito, a
- *      resposta é "não sei" com o alvo — a rede, com K=4, não vê
- *      a palavra perguntada (ela fica fora do contexto e, se é
- *      nova, nem está no vocabulário), então gerar seria
- *      inventar. O mesmo vale quando a fala não tem nenhuma
- *      palavra conhecida de conteúdo (só enchimento e
- *      pontuação);
- *   5. senão, a resposta é gerada palavra por palavra pela rede,
- *      a partir da fala com o contexto da conversa (a última
- *      palavra de conteúdo da resposta anterior, só quando a
- *      fala é uma pergunta — v0.9.1, MODELO.md §19.2) e com as
- *      gírias expandidas (v0.9.1). Cada passo guarda as 3
- *      palavras mais prováveis, para mostrar a escolha;
- *   6. sem rede, a resposta é a do motor cognitivo (o "não
- *      encontrei" honesto do `perguntar`).
- *
- * A resposta gerada é cortada na primeira frase completa
- * (`gen_cut_sentence`). Se não sobrar nada aproveitável, a
- * resposta é "não sei responder isso, Senhor." — nunca silêncio.
- *
- * O motor não é dono da base, da memória nem da rede: `chat_reply`
- * só lê (a pergunta já vira estímulo/episódio dentro do
- * `cog_ask`; a resposta gerada vira episódio aqui, para a
- * memória guardar a troca).
+ * Sem resposta pré-programada: fato, identidade, autobiografia,
+ * hábito, limite e resultado do modelo de cálculo entram só como
+ * sinal interno no contexto; quem fala é a rede de linguagem,
+ * gerando pelos neurônios. Se ela não ancora no sinal, inventa
+ * apesar de um limite conhecido ou não verbaliza o resultado que
+ * o modelo de cálculo calculou, o gate admite só "não sei".
+ * A regra aritmética nunca responde: é apenas conferente interno
+ * declarado do modelo de cálculo. Sem rede de linguagem, também
+ * só resta a admissão mínima do gate.
  */
 #ifndef ABR_CONVERSA_H
 #define ABR_CONVERSA_H
@@ -50,20 +23,17 @@
 #define CHAT_MAX_TOKENS 200     /* maior resposta gerada, em tokens (caracteres: a resposta média do dataset tem ~73; 40 cortava no meio) */
 #define CHAT_MAX_STEPS 224      /* maior geração verbosa, em passos */
 #define CHAT_ANSWER_MAX 2048    /* maior resposta final, em bytes */
-#define CHAT_FALLBACK "não sei responder isso, Senhor."
+#define CHAT_FALLBACK "não sei" /* admissão mínima do gate; não é resposta pronta */
 
 /* O resultado de uma fala na conversa. */
 typedef struct {
     CogAnswer cog;              /* pensamentos do motor cognitivo */
-    int from_fact;              /* 1 = fato da base, 0 = gerado pela rede */
+    int from_fact;              /* 1 = sinal de fato usado na geração */
     int nao_sei;                /* 1 = "não sei" (pergunta sem conceito
                                  * ou fala sem palavra conhecida) */
-    int from_identity;          /* 1 = resposta da identidade
-                                 * formalizada ("quem é você?") */
-    int bio;                    /* 1 = resposta autobiográfica
-                                 * (hipocampo real) */
-    int conta;                  /* 1 = conta calculada pela regra
-                                 * (v0.9.1, MODELO.md §19.3) */
+    int from_identity;          /* 1 = sinal de identidade usado */
+    int bio;                    /* 1 = sinal autobiográfico usado */
+    int conta;                  /* 1 = fala com conta p/ o modelo */
     int usou_conhecimento;      /* 1 = a geração consultou o
                                  * conhecimento (conceitos/memória) e
                                  * reforçou palavras (v1.0.0) */

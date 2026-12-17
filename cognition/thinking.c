@@ -13,7 +13,6 @@
 #include "thinking.h"
 #include "association.h"
 #include "reasoning.h"
-#include "calculo.h"
 #include "language/giria.h"
 #include "language/tokenizer.h"
 #include "identity/autobiografia.h"
@@ -1000,34 +999,15 @@ int cog_ask(CogEngine *e, const char *question, CogAnswer *ans)
     if (e->mem)
         mem_stimulus(e->mem, question);
 
-    /* Conta simples: regra do motor cognitivo, antes de procurar
-     * conceito — "2+2" não é um conceito e a rede não sabe somar
-     * (MODELO.md §19.3). Se reconheceu, a resposta é o cálculo. */
-    {
-        char conta_resposta[512];
-        if (cog_calcular(question, conta_resposta,
-                         sizeof(conta_resposta))) {
-            add_thought(ans, COG_PENS_FATO, 1.0, "conta calculada: %s",
-                        conta_resposta);
-            snprintf(ans->answer, sizeof(ans->answer), "%s",
-                     conta_resposta);
-            ans->confidence = 1.0;
-            ans->conta = 1;
-            ans->found = 0;
-            if (e->mem) {
-                char episodio[1024];
-                snprintf(episodio, sizeof(episodio), "pergunta: %.1000s",
-                         question);
-                mem_episode(e->mem, episodio);
-            }
-            free(pergunta_exp);
-            return 0;
-        }
-    }
+    /* Conta NÃO é respondida aqui: nenhuma regra de cálculo
+     * passa na frente dos neurônios. Quem calcula é o modelo de
+     * cálculo (cognition/modelo_calculo.c), no turno da conversa;
+     * o conferente exato só valida internamente. cog_ask só
+     * interpreta a fala e recupera sinais. */
 
     /* Identidade e autobiografia (portadas da v1.0.0 local):
      * perguntas sobre o próprio ABR não passam pela base — a
-     * resposta é a identidade formalizada ou o resumo dos
+     * sinal interno é a identidade formalizada ou o resumo dos
      * episódios REAIS do hipocampo (anel de 512, incluindo os
      * sensoriais da VM). Sem identidade anexada, "quem é você?"
      * segue o caminho de antes (o corpus de conversa, via
@@ -1045,8 +1025,8 @@ int cog_ask(CogEngine *e, const char *question, CogAnswer *ans)
         char resposta[ID_ANSWER_MAX];
         if (id_answer(e->identity, resposta, sizeof(resposta)) == 0) {
             add_thought(ans, COG_PENS_FATO, 1.0,
-                        "identidade: respondo com a minha identidade formalizada.");
-            snprintf(ans->answer, sizeof(ans->answer), "%s", resposta);
+                        "identidade: sinal interno da identidade formalizada para os neurônios verbalizarem.");
+            snprintf(ans->sinal, sizeof(ans->sinal), "%s", resposta);
             ans->confidence = 1.0;
             ans->identidade = 1;
             if (e->mem) {
@@ -1061,10 +1041,8 @@ int cog_ask(CogEngine *e, const char *question, CogAnswer *ans)
         }
     }
     /* Intenção conhece/sabe sobre/existe: entidade fora da base
-     * responde honesto ("Não conheço X, Senhor.") em vez de gerar
-     * sem sentido fingindo que viu a palavra (bug de 2026-12-13:
-     * "vc conhece o deepseek" gerava lixo). Entidade conhecida
-     * responde com o fato. */
+     * vira sinal de limite; conhecida vira sinal de fato. Quem
+     * fala é a rede de linguagem, nunca este texto pronto. */
     {
         char entidade[COG_TARGET_MAX];
         char *dobrada_c = lower_dup(question);
@@ -1079,7 +1057,7 @@ int cog_ask(CogEngine *e, const char *question, CogAnswer *ans)
             if (c_ent && c_ent->definition) {
                 add_thought(ans, COG_PENS_FATO, 1.0,
                             "conheço '%s': está na base.", entidade);
-                snprintf(ans->answer, sizeof(ans->answer),
+                snprintf(ans->sinal, sizeof(ans->sinal),
                          "Conheço sim, Senhor. %s", c_ent->definition);
                 ans->confidence = 1.0;
                 ans->found = 1;
@@ -1087,7 +1065,7 @@ int cog_ask(CogEngine *e, const char *question, CogAnswer *ans)
             } else {
                 add_thought(ans, COG_PENS_FATO, 0.0,
                             "'%s' não está na minha base.", entidade);
-                snprintf(ans->answer, sizeof(ans->answer),
+                snprintf(ans->sinal, sizeof(ans->sinal),
                          "Não conheço %s, Senhor.", entidade);
                 ans->confidence = 0.0;
                 ans->nao_conhece = 1;
@@ -1132,10 +1110,10 @@ int cog_ask(CogEngine *e, const char *question, CogAnswer *ans)
                 add_thought(ans, COG_PENS_MEMORIA, 1.0,
                             "memória autobiográfica: respondo com os episódios do hipocampo.");
                 alen = strlen(resumo);
-                if (alen >= sizeof(ans->answer))
-                    alen = sizeof(ans->answer) - 1;
-                memcpy(ans->answer, resumo, alen);
-                ans->answer[alen] = '\0';
+                if (alen >= sizeof(ans->sinal))
+                    alen = sizeof(ans->sinal) - 1;
+                memcpy(ans->sinal, resumo, alen);
+                ans->sinal[alen] = '\0';
                 ans->confidence = 1.0;
                 ans->bio = 1;
                 if (e->mem) {
@@ -1249,21 +1227,21 @@ int cog_ask(CogEngine *e, const char *question, CogAnswer *ans)
 
         /* 7. Construir a conclusão e responder. */
         if (c->definition) {
-            append_text(ans->answer, sizeof(ans->answer), &pos, "%s",
+            append_text(ans->sinal, sizeof(ans->sinal), &pos, "%s",
                         c->definition);
             ans->confidence = 1.0;
         } else if (c->category) {
-            append_text(ans->answer, sizeof(ans->answer), &pos,
+            append_text(ans->sinal, sizeof(ans->sinal), &pos,
                         "%s é da categoria %s.", c->name, c->category);
             ans->confidence = 0.8;
         } else if (c->n_properties > 0 &&
                    join_list(lista, sizeof(lista), c->properties,
                              c->n_properties) >= 0) {
-            append_text(ans->answer, sizeof(ans->answer), &pos,
+            append_text(ans->sinal, sizeof(ans->sinal), &pos,
                         "%s tem %s.", c->name, lista);
             ans->confidence = 0.8;
         } else {
-            append_text(ans->answer, sizeof(ans->answer), &pos,
+            append_text(ans->sinal, sizeof(ans->sinal), &pos,
                         "%s está na base, mas não tenho definição nem propriedades dele.",
                         c->name);
             ans->confidence = 0.5;
@@ -1271,24 +1249,24 @@ int cog_ask(CogEngine *e, const char *question, CogAnswer *ans)
         if (c->definition && c->n_properties > 0 &&
             join_list(lista, sizeof(lista), c->properties,
                       c->n_properties) >= 0) {
-            append_text(ans->answer, sizeof(ans->answer), &pos,
+            append_text(ans->sinal, sizeof(ans->sinal), &pos,
                         " %s tem %s.", c->name, lista);
         }
         if (c->n_relations > 0 &&
             join_list(lista, sizeof(lista), c->relations,
                       c->n_relations) >= 0) {
-            append_text(ans->answer, sizeof(ans->answer), &pos,
+            append_text(ans->sinal, sizeof(ans->sinal), &pos,
                         " %s se relaciona com %s.", c->name, lista);
         }
         if (n_inf > 0) {
-            append_text(ans->answer, sizeof(ans->answer), &pos,
+            append_text(ans->sinal, sizeof(ans->sinal), &pos,
                         " Possível inferência: %s (confiança %.1f — é uma sugestão, não um fato.)",
                         inf[0].text, inf[0].confidence);
         }
     } else {
         /* Sem conceito: resposta honesta de "não sei". */
         if (!ans->target[0]) {
-            snprintf(ans->answer, sizeof(ans->answer),
+            snprintf(ans->sinal, sizeof(ans->sinal),
                      "Não consegui identificar sobre o que é a pergunta.");
             ans->confidence = 0.0;
         } else {
@@ -1299,12 +1277,12 @@ int cog_ask(CogEngine *e, const char *question, CogAnswer *ans)
                 for (i = 0; i < n_rel; i++)
                     append_text(nomes, sizeof(nomes), &p2, "%s%s",
                                 i ? ", " : "", rel[i]->name);
-                snprintf(ans->answer, sizeof(ans->answer),
+                snprintf(ans->sinal, sizeof(ans->sinal),
                          "Não encontrei '%s' na base de conhecimento, mas %s se relaciona(m) com %s.",
                          ans->target, nomes, ans->target);
                 ans->confidence = 0.3;
             } else {
-                snprintf(ans->answer, sizeof(ans->answer),
+                snprintf(ans->sinal, sizeof(ans->sinal),
                          "Não encontrei '%s' na base de conhecimento.",
                          ans->target);
                 ans->confidence = 0.0;

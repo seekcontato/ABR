@@ -1333,41 +1333,167 @@ static const char *simbolo_conta(McOperacao op)
     return "?";
 }
 
-/* Fim do turno, ANTES de registrar memória: a peça de cálculo
- * confere a resposta gerada (fato/conta/identidade não são
- * geração e não passam aqui; hábito passa — foi geração um dia
- * e número errado não pode se repetir por recompensa).
- * CORRIGE substitui, NAO_SEI rejeita sem segunda chance. */
+
+/* Resposta gerada contém o número como token inteiro? */
+static int contem_numero(const char *texto, long long valor)
+{
+    char alvo[32];
+    const char *p;
+    size_t n;
+    snprintf(alvo, sizeof(alvo), "%lld", valor);
+    n = strlen(alvo);
+    p = texto;
+    while ((p = strstr(p, alvo)) != NULL) {
+        unsigned char antes = p == texto ? ' ' : (unsigned char)p[-1];
+        unsigned char depois = (unsigned char)p[n];
+        if (!(antes >= '0' && antes <= '9') &&
+            !(depois >= '0' && depois <= '9'))
+            return 1;
+        p++;
+    }
+    return 0;
+}
+
+static int texto_tem_negacao(const char *texto)
+{
+    char dobrada[2048];
+    snprintf(dobrada, sizeof(dobrada), "%s", texto ? texto : "");
+    dobrar_local(dobrada);
+    return strstr(dobrada, "não") || strstr(dobrada, "nao") ||
+           strstr(dobrada, "errado") || strstr(dobrada, "incorreto");
+}
+
+static int texto_honesto(const char *texto)
+{
+    char dobrada[2048];
+    snprintf(dobrada, sizeof(dobrada), "%s", texto ? texto : "");
+    dobrar_local(dobrada);
+    return strstr(dobrada, "não sei") || strstr(dobrada, "nao sei") ||
+           strstr(dobrada, "não conheço") ||
+           strstr(dobrada, "nao conheco") ||
+           strstr(dobrada, "não entendi") ||
+           strstr(dobrada, "pode reformular");
+}
+
+/* A geração verbalizou o resultado DO MODELO de cálculo?
+ * Afirmada errada exige negação; afirmada certa não pode negar. */
+static int conta_verbalizada_ok(const char *resposta,
+                                long long resultado, long long resto,
+                                int afirmada, int afirmada_errada)
+{
+    if (!contem_numero(resposta, resultado))
+        return 0;
+    if (resto != 0 && !contem_numero(resposta, resto))
+        return 0;
+    if (afirmada && afirmada_errada && !texto_tem_negacao(resposta))
+        return 0;
+    if (afirmada && !afirmada_errada && texto_tem_negacao(resposta))
+        return 0;
+    return 1;
+}
+
+/* Geração ancorada no sinal interno: alguma palavra de conteúdo
+ * do sinal (fato/identidade/memória) aparece na resposta. Sem
+ * isso, ou é recusa apesar de haver sinal, ou é invenção sobre
+ * outra coisa — retenta em temperatura menor. */
+static int sinal_ancorado(const char *sinal, const char *resposta)
+{
+    char s[4096], r[2048];
+    char *p;
+    if (!sinal || !sinal[0])
+        return 1;
+    if (texto_honesto(resposta))
+        return 0;
+    snprintf(s, sizeof(s), "%s", sinal);
+    snprintf(r, sizeof(r), "%s", resposta ? resposta : "");
+    dobrar_local(s);
+    dobrar_local(r);
+    p = s;
+    while (*p) {
+        char *ini;
+        size_t len;
+        while (*p && !((*p >= 'a' && *p <= 'z') ||
+                       (unsigned char)*p >= 0x80))
+            p++;
+        if (!*p)
+            break;
+        ini = p;
+        while (*p && ((*p >= 'a' && *p <= 'z') ||
+                      (unsigned char)*p >= 0x80))
+            p++;
+        len = (size_t)(p - ini);
+        if (*p)
+            *p++ = '\0';
+        if (len < 4 || eh_stopword(ini) ||
+            strcmp(ini, "memoria") == 0 ||
+            strcmp(ini, "senhor") == 0 ||
+            strcmp(ini, "abr") == 0)
+            continue;
+        if (strstr(r, ini))
+            return 1;
+    }
+    return 0;
+}
+
+/* Fim do turno, ANTES de registrar memória: o MODELO de cálculo
+ * confere a resposta gerada. O conferente exato é só freio
+ * interno declarado: se a rede não calculou ou divergiu dele,
+ * nenhuma resposta numérica sai — vira "não sei" do gate, nunca
+ * o resultado da regra. CORRIGE só troca o número dentro do
+ * texto que os neurônios geraram, e só quando rede e conferente
+ * concordam. */
 static void conferir_calculo_fim(CogEngine *eng, ChatReply *out)
 {
     McVerificacao v;
     McVeredito veredito;
-    if (out->conta || out->from_fact || out->from_identity ||
-        out->bio || out->nao_sei)
+    McContaExtraida extraida;
+    if (out->nao_sei)
         return;
     if (!eng->calculo) {
-        if (out->calculo_explicacao[0] == '\0')
+        if (mc_extrair_conta(out->answer, &extraida) &&
+            extraida.tem_alegado) {
+            out->calculo_rejeitou = 1;
+            out->nao_sei = 1;
+            snprintf(out->calculo_explicacao,
+                     sizeof(out->calculo_explicacao),
+                     "peça de cálculo desligada (sem calculo.bin); "
+                     "número afirmado sem o modelo não sai");
+            snprintf(out->answer, sizeof(out->answer), "%s",
+                     CHAT_FALLBACK);
+        } else if (out->calculo_explicacao[0] == '\0') {
             snprintf(out->calculo_explicacao,
                      sizeof(out->calculo_explicacao),
                      "peça de cálculo desligada (sem calculo.bin); "
                      "resposta gerada sem conferência");
+        }
         return;
     }
     veredito = mc_verificar_resposta(eng->calculo, out->answer, &v);
+    if (veredito == MC_VEREDITO_SEM_CONTA)
+        return;
     out->calculo_conferiu = 1;
     out->calculo_veredito = (int)veredito;
     snprintf(out->calculo_explicacao,
              sizeof(out->calculo_explicacao), "%s", v.explicacao);
-    if (veredito == MC_VEREDITO_CORRIGE) {
+    if (!v.rede_calculou || !v.rede_concordou) {
+        out->calculo_rejeitou = 1;
+        out->nao_sei = 1;
+        out->calculo_veredito = MC_VEREDITO_NAO_SEI;
+        snprintf(out->calculo_explicacao,
+                 sizeof(out->calculo_explicacao),
+                 "modelo de cálculo não fechou com o conferente "
+                 "interno; número não sai pela regra");
+        snprintf(out->answer, sizeof(out->answer), "%s",
+                 CHAT_FALLBACK);
+    } else if (veredito == MC_VEREDITO_CORRIGE) {
         snprintf(out->answer, sizeof(out->answer), "%s",
                  v.texto_corrigido);
         out->calculo_corrigiu = 1;
     } else if (veredito == MC_VEREDITO_NAO_SEI) {
         out->calculo_rejeitou = 1;
         out->nao_sei = 1;
-        snprintf(out->answer, sizeof(out->answer),
-                 "Não sei conferir essa conta, Senhor. "
-                 "Pode reformular?");
+        snprintf(out->answer, sizeof(out->answer), "%s",
+                 CHAT_FALLBACK);
     }
 }
 
@@ -1458,6 +1584,14 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
     size_t n_rec = 0;
     RecResultado rec;
     MpSinal sinal_modelo;
+    /* Sinal interno das peças (fato/identidade/memória/conta do
+     * modelo): entra no contexto da geração. NUNCA é copiado
+     * para a resposta — quem fala são os neurônios. */
+    char sinal_contexto[4096] = "";
+    int conta_do_modelo = 0;
+    long long conta_resultado = 0, conta_resto = 0;
+    int conta_afirmada = 0, conta_afirmada_errada = 0;
+    int limite_conhecido = 0;
     if (!eng || !fala || !out)
         return -1;
     memset(out, 0, sizeof(*out));
@@ -1593,20 +1727,12 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
         }
     }
 
-    /* Identidade/autobiografia (portadas da v1.0.0 local): a
-     * resposta já veio pronta do motor — identidade formalizada
-     * ou resumo do hipocampo —, não é fato da base nem geração. */
-    /* Pergunta de lembrança com episódio guardado: quem responde
-     * é a geração com <|MEMORIA|>/<|HISTORICO|>, não o conceito
-     * que casou por uma palavra ("lembra" -> Cérebro) nem o resumo
-     * autobiográfico. */
-    /* Pergunta pelo estado ("você está triste?"): quem responde
-     * é a geração com <|EMOCAO|>, não a definição do conceito
-     * de sentimento que casou por uma palavra. */
+    /* SEM PRÉ-PROGRAMADO (ordem do Sergio, 2026-12-16): fato,
+     * identidade, autobiografia, conta e limite conhecido viram
+     * SINAL interno no contexto; quem responde são os neurônios
+     * da linguagem. Nenhuma rota de regra copia texto pronto
+     * para out->answer. */
     int referencia_emocao = emocao_fala_pede_estado(fala);
-    /* Pergunta de opinião (peça 7): quem responde é a geração
-     * com <|OPINIAO|> (posição aprendida ou honesto sem
-     * opinião), não o fato do conceito nem o hábito. */
     char opiniao_tema[PREF_TEMA_MAX] = "";
     char opiniao_tema2[PREF_TEMA_MAX] = "";
     int referencia_opiniao = pref_pergunta_opiniao(
@@ -1616,151 +1742,100 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
         !strstr(fala, "lembra de mim") &&
         !strstr(fala, "o que você lembra") &&
         !strstr(fala, "o que vc lembra");
+
     if (out->cog.identidade || (out->cog.bio && !referencia_memoria)) {
-        out->from_fact = 1;
         out->from_identity = out->cog.identidade;
         out->bio = out->cog.bio;
-        snprintf(out->answer, sizeof(out->answer), "%s",
-                 out->cog.answer);
-        out->n_steps = 0;
-        goto fim;
+        snprintf(sinal_contexto, sizeof(sinal_contexto),
+                 "<|MEMORIA|> %s: %.1800s\n",
+                 out->cog.identidade ? "identidade" : "autobiografia",
+                 out->cog.sinal);
+    } else if (out->cog.nao_conhece && !referencia_opiniao) {
+        limite_conhecido = 1;
+        snprintf(sinal_contexto, sizeof(sinal_contexto),
+                 "<|MEMORIA|> limite: não conheço %.120s\n",
+                 out->cog.target);
+    } else if (out->cog.found && !referencia_memoria &&
+               !referencia_emocao && !referencia_opiniao) {
+        out->from_fact = 1; /* sinal de fato usado, não resposta */
+        snprintf(sinal_contexto, sizeof(sinal_contexto),
+                 "<|MEMORIA|> fato: %.1800s\n", out->cog.sinal);
     }
 
-    /* "Não conheço X": honesto, sem geração — e o ensino pendente
-     * pode usar o alvo (a próxima fala ensina quem é X). */
-    if (out->cog.nao_conhece && !referencia_opiniao) {
-        out->nao_sei = 1;
-        snprintf(out->answer, sizeof(out->answer), "%s",
-                 out->cog.answer);
-        out->n_steps = 0;
-        goto fim;
-    }
-
-    /* Conta calculada pela regra: a resposta é o cálculo, não um
-     * fato da base nem geração (MODELO.md §19.3). */
-    if (out->cog.conta) {
-        out->from_fact = 1;
-        out->conta = 1;
-        snprintf(out->answer, sizeof(out->answer), "%s",
-                 out->cog.answer);
-        out->n_steps = 0;
-        goto fim;
-    }
-
-    /* Conta na fala força o cálculo por dois caminhos:
-     * 1. Rota conta do pensamento (a regra não reconheceu, ex.:
-     *    "me calcula 37+48 por favor", mas o pensamento roteou
-     *    e há conta extraível);
-     * 2. ÂNCORA de conta AFIRMADA ("37+48=86, certo?"): há
-     *    conta com resultado alegado na própria fala — quem
-     *    confere é a peça de cálculo (ou o conferente exato,
-     *    declarado, sem a peça), independente da rota. Era o
-     *    bug: o "=" quebrava o sinal do pensamento, a rota não
-     *    virava conta, a geração livre respondia sopa e a
-     *    conferência do fim só olhava a resposta gerada, nunca
-     *    o número afirmado pelo Sergio.
-     * Sem conta extraível, a rota errou e nada é inventado: o
-     * fluxo normal segue. */
+    /* Conta: quem calcula é o MODELO de cálculo, dígito a
+     * dígito. O conferente exato só valida internamente; se a
+     * rede não calculou ou divergiu, o sinal é limite honesto e
+     * nenhum número da regra entra no contexto nem na resposta.
+     * O resultado do modelo vira sinal para a linguagem
+     * verbalizar; o gate no fim exige o número na geração. */
     {
         McContaExtraida extraida;
-        int afirmada = mc_extrair_conta(fala, &extraida) &&
-                       extraida.tem_alegado;
-        int rota_conta = sinal_modelo.disponivel &&
-                         sinal_modelo.rota == MP_ROTA_CONTA &&
-                         eng->calculo;
-        if (rota_conta || afirmada) {
-            McVerificacao v;
-            McVeredito veredito =
-                mc_verificar_resposta(eng->calculo, fala, &v);
-            if (v.conta.achou) {
+        if (mc_extrair_conta(fala, &extraida)) {
+            McResultado rede;
+            long long exato = 0, resto_exato = 0;
+            int exato_ok;
+            out->conta = 1;
+            conta_afirmada = extraida.tem_alegado;
+            exato_ok = mc_conferir_exato(extraida.a, extraida.op,
+                                         extraida.b, &exato,
+                                         &resto_exato);
+            if (eng->calculo &&
+                mc_calcular_op(eng->calculo, extraida.a,
+                               extraida.op, extraida.b, &rede) &&
+                exato_ok && rede.resultado == exato &&
+                rede.resto == resto_exato) {
+                conta_do_modelo = 1;
+                conta_resultado = rede.resultado;
+                conta_resto = rede.resto;
+                conta_afirmada_errada =
+                    conta_afirmada &&
+                    (extraida.alegado_decimal ||
+                     extraida.alegado != rede.resultado ||
+                     rede.resto != 0);
                 out->calculo_conferiu = 1;
-                out->calculo_veredito = (int)veredito;
+                out->calculo_veredito = conta_afirmada_errada
+                    ? MC_VEREDITO_CORRIGE : MC_VEREDITO_CONFERE;
+                out->calculo_corrigiu = conta_afirmada_errada;
                 snprintf(out->calculo_explicacao,
-                         sizeof(out->calculo_explicacao), "%s",
-                         v.explicacao);
-                out->conta = 1;
-                out->from_fact = 1;
-                out->n_steps = 0;
-                if (veredito == MC_VEREDITO_NAO_SEI) {
-                    out->calculo_rejeitou = 1;
-                    out->nao_sei = 1;
-                    snprintf(out->answer, sizeof(out->answer),
-                             "Não sei conferir essa conta, Senhor. "
-                             "Pode reformular?");
-                } else if (v.conta.op == MC_OP_DIV &&
-                           v.conta.b == 0) {
-                    snprintf(out->answer, sizeof(out->answer),
-                             "%s", v.texto_corrigido);
-                } else if (afirmada && !v.conta.alegado_decimal &&
-                           veredito == MC_VEREDITO_CORRIGE) {
-                    out->calculo_corrigiu = 1;
-                    if (v.resto_exato != 0)
-                        snprintf(out->answer,
-                                 sizeof(out->answer),
-                                 "Não, Senhor: %lld %s %lld = "
-                                 "%lld resto %lld, não %lld.",
-                                 v.conta.a,
-                                 simbolo_conta(v.conta.op),
-                                 v.conta.b, v.resultado_exato,
-                                 v.resto_exato, v.conta.alegado);
-                    else
-                        snprintf(out->answer,
-                                 sizeof(out->answer),
-                                 "Não, Senhor: %lld %s %lld = "
-                                 "%lld, não %lld.",
-                                 v.conta.a,
-                                 simbolo_conta(v.conta.op),
-                                 v.conta.b, v.resultado_exato,
-                                 v.conta.alegado);
-                } else if (afirmada && !v.conta.alegado_decimal &&
-                           veredito == MC_VEREDITO_CONFERE) {
-                    if (v.resto_exato != 0)
-                        snprintf(out->answer,
-                                 sizeof(out->answer),
-                                 "Certo, Senhor: %lld %s %lld = "
-                                 "%lld resto %lld.",
-                                 v.conta.a,
-                                 simbolo_conta(v.conta.op),
-                                 v.conta.b, v.resultado_exato,
-                                 v.resto_exato);
-                    else
-                        snprintf(out->answer,
-                                 sizeof(out->answer),
-                                 "Certo, Senhor: %lld %s %lld = "
-                                 "%lld.",
-                                 v.conta.a,
-                                 simbolo_conta(v.conta.op),
-                                 v.conta.b, v.resultado_exato);
-                } else if (v.resto_exato != 0) {
-                    snprintf(out->answer, sizeof(out->answer),
-                             "%lld %s %lld = %lld resto %lld, "
-                             "Senhor.",
-                             v.conta.a, simbolo_conta(v.conta.op),
-                             v.conta.b, v.resultado_exato,
-                             v.resto_exato);
-                } else {
-                    snprintf(out->answer, sizeof(out->answer),
-                             "%lld %s %lld = %lld, Senhor.",
-                             v.conta.a, simbolo_conta(v.conta.op),
-                             v.conta.b, v.resultado_exato);
-                }
-                goto fim;
+                         sizeof(out->calculo_explicacao),
+                         "modelo de cálculo calculou dígito a "
+                         "dígito; conferente exato interno "
+                         "concordou (só freio, não resposta)");
+                if (rede.resto != 0)
+                    snprintf(sinal_contexto,
+                             sizeof(sinal_contexto),
+                             "<|MEMORIA|> calculo do modelo: "
+                             "%lld %s %lld = %lld resto %lld\n",
+                             extraida.a,
+                             simbolo_conta(extraida.op),
+                             extraida.b, rede.resultado,
+                             rede.resto);
+                else
+                    snprintf(sinal_contexto,
+                             sizeof(sinal_contexto),
+                             "<|MEMORIA|> calculo do modelo: "
+                             "%lld %s %lld = %lld\n",
+                             extraida.a,
+                             simbolo_conta(extraida.op),
+                             extraida.b, rede.resultado);
+            } else {
+                limite_conhecido = 1;
+                out->calculo_rejeitou = 1;
+                out->calculo_veredito = MC_VEREDITO_NAO_SEI;
+                snprintf(out->calculo_explicacao,
+                         sizeof(out->calculo_explicacao),
+                         "%s",
+                         !eng->calculo
+                             ? "sem calculo.bin: conta não é "
+                               "respondida pela regra"
+                             : "modelo de cálculo fora do alcance "
+                               "ou divergiu do conferente interno; "
+                               "número da regra não sai");
+                snprintf(sinal_contexto, sizeof(sinal_contexto),
+                         "<|MEMORIA|> limite: não sei conferir "
+                         "essa conta\n");
             }
-            snprintf(out->calculo_explicacao,
-                     sizeof(out->calculo_explicacao),
-                     "rota conta, mas nenhuma conta na fala; "
-                     "segue o fluxo normal sem inventar número");
         }
-    }
-
-    /* Achou conceito: a resposta é o fato da base. */
-    if (out->cog.found && !referencia_memoria &&
-        !referencia_emocao && !referencia_opiniao) {
-        out->from_fact = 1;
-        snprintf(out->answer, sizeof(out->answer), "%s",
-                 out->cog.answer);
-        out->n_steps = 0;
-        goto fim;
     }
 
     /* HIPOCAMPO: completação de padrão — uma pista parcial da
@@ -1805,28 +1880,22 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
      * aprendido por recompensa, e correção derruba o valor). */
     {
         char resp_habito[CHAT_ANSWER_MAX];
-        if (!referencia_opiniao &&
+        if (!referencia_opiniao && !sinal_contexto[0] &&
             ch_gan_habito(&eng->ch, fala, resp_habito,
                           sizeof(resp_habito))) {
+            /* Hábito não é replay: vira sinal de memória e a
+             * linguagem gera de novo. */
             out->habito = 1;
-            out->from_fact = 0;
-            snprintf(out->answer, sizeof(out->answer), "%s",
+            snprintf(sinal_contexto, sizeof(sinal_contexto),
+                     "<|MEMORIA|> habito aprendido: %.1800s\n",
                      resp_habito);
-            out->n_steps = 0;
-            goto fim;
         }
     }
 
-    /* Rota imaginação com conceito desconhecido: a linguagem
-     * não inventa a descrição do que a peça não sabe imaginar —
-     * admite o limite e lista o vocabulário real da peça. (Fato
-     * da base/conta/identidade já tiveram prioridade acima; com
-     * a peça desligada, o aviso fica no ChatReply e a conversa
-     * segue como hoje.) */
     if (sinal_modelo.disponivel &&
         sinal_modelo.rota == MP_ROTA_IMAGINACAO &&
         out->imaginacao_desconhecido &&
-        fala_pede_imaginacao(fala)) {
+        fala_pede_imaginacao(fala) && !sinal_contexto[0]) {
         char lista[256] = "";
         int i;
         for (i = 0; i < IMAG_CONCEITOS_N; i++) {
@@ -1837,40 +1906,23 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                 strcat(lista, ", ");
             strcat(lista, imag_conceitos[i]);
         }
-        out->nao_sei = 1;
-        snprintf(out->answer, sizeof(out->answer),
-                 "Não conheço esse conceito pra imaginar, Senhor. "
-                 "Sei imaginar: %s.", lista);
-        out->n_steps = 0;
-        goto fim;
+        limite_conhecido = 1;
+        snprintf(sinal_contexto, sizeof(sinal_contexto),
+                 "<|VISAO|> limite: conceito desconhecido; "
+                 "sei imaginar: %s\n", lista);
     }
 
-    /* Não achou: gera palavra por palavra com a rede, quando há
-     * uma. Antes, dois casos em que gerar seria inventar:
-     * pergunta "o que é / quem é" sem conceito (a rede, com K=4,
-     * não vê a palavra perguntada — ela fica fora do contexto
-     * e, se é nova, nem está no vocabulário) e fala sem nenhuma
-     * palavra conhecida de conteúdo. Nos dois, a resposta honesta
-     * é "não sei". A exceção é o alvo "você" (ou vazio): não é um
-     * conceito para procurar — a resposta está no corpus de
-     * conversa ("o que é você?"), então segue para a geração.
-     * Sem rede, fica a resposta honesta do motor cognitivo. */
-    out->from_fact = 0;
-    if (!referencia_opiniao &&
+    /* Pergunta de definição sem conceito/sinal: limite vira
+     * contexto para a geração admitir honestamente; se ela
+     * inventar, o gate factual rejeita. Nada de frase pronta. */
+    if (!referencia_opiniao && !sinal_contexto[0] &&
         (out->cog.type == COG_O_QUE || out->cog.type == COG_QUEM) &&
         !alvo_eh_voce(out->cog.target) &&
         !alvo_conhecido(eng, out->cog.target)) {
-        char alvo[128];
-        const char *o_que = out->cog.target[0] ? out->cog.target : fala;
-        copiar_curto(alvo, sizeof(alvo), o_que);
-        out->nao_sei = 1;
-        if (out->cog.type == COG_O_QUE)
-            snprintf(out->answer, sizeof(out->answer),
-                     "Não sei o que é '%s', Senhor. Me ensina?", alvo);
-        else
-            snprintf(out->answer, sizeof(out->answer),
-                     "Não sei quem é '%s', Senhor. Me ensina?", alvo);
-        goto fim;
+        limite_conhecido = 1;
+        snprintf(sinal_contexto, sizeof(sinal_contexto),
+                 "<|MEMORIA|> limite: não conheço %.120s\n",
+                 out->cog.target[0] ? out->cog.target : fala);
     }
     if (eng->net && eng->vocab) {
         int prompt_ids[1024];
@@ -1903,12 +1955,10 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                 break;
             }
         }
-        if (!tem_palavra) {
-            char curta[128];
-            copiar_curto(curta, sizeof(curta), fala);
+        if (!tem_palavra && !sinal_contexto[0]) {
             out->nao_sei = 1;
-            snprintf(out->answer, sizeof(out->answer),
-                     "Não sei o que é '%s', Senhor.", curta);
+            snprintf(out->answer, sizeof(out->answer), "%s",
+                     CHAT_FALLBACK);
             goto fim;
         }
         /* A geração usa o contexto da conversa (as últimas
@@ -2097,13 +2147,52 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                         }
                     }
                 }
+                /* Sinal interno das peças entra como contexto
+                 * (truncado ao orçamento da janela): fato,
+                 * identidade, conta do modelo, hábito ou limite.
+                 * A resposta continua sendo gerada. */
+                char sinal_curto[1024] = "";
+                if (sinal_contexto[0]) {
+                    size_t max_sinal = orcamento > 40
+                        ? orcamento : 320;
+                    if (max_sinal >= sizeof(sinal_curto))
+                        max_sinal = sizeof(sinal_curto) - 1;
+                    {
+                        char conteudo[1024];
+                        const char *ini = strstr(sinal_contexto, "> ");
+                        ini = ini ? ini + 2 : sinal_contexto;
+                        snprintf(conteudo, sizeof(conteudo),
+                                 "%.*s", (int)max_sinal, ini);
+                        /* Sem o '\n' final do sinal: o formato
+                         * treinado fecha o bloco com "; abr
+                         * respondeu" na mesma linha. Com a quebra,
+                         * o prompt saía da distribuição e a rede
+                         * não verbalizava o sinal (medido). */
+                        {
+                            size_t lc = strlen(conteudo);
+                            while (lc > 0 &&
+                                   (conteudo[lc - 1] == '\n' ||
+                                    conteudo[lc - 1] == '\r'))
+                                conteudo[--lc] = '\0';
+                        }
+                        snprintf(sinal_curto, sizeof(sinal_curto),
+                                 "<|MEMORIA|> senhor disse: %.900s; "
+                                 "abr respondeu: anotado, Senhor.\n",
+                                 conteudo);
+                    }
+                    if (!strchr(sinal_curto, '\n'))
+                        strncat(sinal_curto, "\n",
+                                sizeof(sinal_curto) -
+                                strlen(sinal_curto) - 1);
+                }
                 snprintf(contexto_ancora, sizeof(contexto_ancora),
-                         "%s %s %s %s %s", fala, memoria, historico,
-                         opiniao_bloco, emocao_bloco);
-                snprintf(com_tags, sizeof(com_tags),
-                         "%s%s%s%s%s %s\n%s",
+                         "%s %s %s %s %s %s", fala, sinal_curto,
                          memoria, historico, opiniao_bloco,
-                         emocao_bloco,
+                         emocao_bloco);
+                snprintf(com_tags, sizeof(com_tags),
+                         "%s%s%s%s%s%s %s\n%s",
+                         sinal_curto, memoria, historico,
+                         opiniao_bloco, emocao_bloco,
                          abr_tag_fala(eng->net->formato_tags), pronta,
                          abr_tag_pensamento(eng->net->formato_tags));
                 snprintf(pronta, sizeof(pronta), "%s", com_tags);
@@ -2208,7 +2297,19 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                      (out->usou_opiniao &&
                       opiniao_sem_ancora(out->pensamento,
                                          out->answer,
-                                         opiniao_posicao_local))))
+                                         opiniao_posicao_local)) ||
+                     (conta_do_modelo &&
+                      !conta_verbalizada_ok(out->answer,
+                                            conta_resultado,
+                                            conta_resto,
+                                            conta_afirmada,
+                                            conta_afirmada_errada)) ||
+                     (limite_conhecido &&
+                      !texto_honesto(out->answer)) ||
+                     (sinal_contexto[0] && !conta_do_modelo &&
+                      !limite_conhecido &&
+                      !sinal_ancorado(sinal_contexto,
+                                      out->answer))))
                     continue;
                 out->usou_tags = 1;
                 offset = 0;
@@ -2418,11 +2519,40 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
             snprintf(out->answer, sizeof(out->answer), "%s", texto);
         }
     } else {
+        /* Sem rede de linguagem não há quem fale: o sinal interno
+         * nunca vira resposta pronta. */
+        out->nao_sei = 1;
         snprintf(out->answer, sizeof(out->answer), "%s",
-                 out->cog.answer);
+                 CHAT_FALLBACK);
     }
 
 fim:
+    /* Gate final do sinal: geração que não verbalizou a conta
+     * do modelo, inventou apesar do limite conhecido, ou não
+     * ancorou no fato/identidade/memória vira "não sei" — nunca
+     * o texto pronto da peça. */
+    if (!out->nao_sei && conta_do_modelo &&
+        !conta_verbalizada_ok(out->answer, conta_resultado,
+                              conta_resto, conta_afirmada,
+                              conta_afirmada_errada)) {
+        out->calculo_rejeitou = 1;
+        out->nao_sei = 1;
+        snprintf(out->answer, sizeof(out->answer), "%s",
+                 CHAT_FALLBACK);
+    } else if (!out->nao_sei && limite_conhecido &&
+               !texto_honesto(out->answer)) {
+        out->nao_sei = 1;
+        snprintf(out->answer, sizeof(out->answer), "%s",
+                 CHAT_FALLBACK);
+    } else if (!out->nao_sei && sinal_contexto[0] &&
+               !conta_do_modelo && !limite_conhecido &&
+               !sinal_ancorado(sinal_contexto, out->answer)) {
+        out->nao_sei = 1;
+        snprintf(out->answer, sizeof(out->answer), "%s",
+                 CHAT_FALLBACK);
+    }
+    if (texto_honesto(out->answer))
+        out->nao_sei = 1;
     /* Cálculo confere a resposta gerada ANTES de qualquer
      * registro de memória (hipocampo, episódio, emoção): número
      * corrigido é o que fica guardado; NAO_SEI vira admissão

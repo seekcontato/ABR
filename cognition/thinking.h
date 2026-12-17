@@ -81,7 +81,10 @@ typedef struct {
     const Concept *concept;         /* conceito identificado (NULL se nenhum) */
     CogThought thoughts[COG_MAX_THOUGHTS];
     size_t n_thoughts;
-    char answer[COG_ANSWER_MAX];    /* resposta final, em português */
+    char sinal[COG_ANSWER_MAX];     /* SINAL INTERNO (fato/identidade/
+                                     * memória recuperados): entra no
+                                     * contexto da geração, NUNCA é a
+                                     * resposta ao usuário */
     double confidence;              /* confiança da resposta */
     int found;                      /* 1 se achou o conceito */
     int conta;                      /* 1 = a resposta é uma conta
