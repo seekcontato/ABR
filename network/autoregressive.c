@@ -390,6 +390,15 @@ int ar_atencao_expandir_contexto(AutoregressiveNet *net,
     return 0;
 }
 
+int ar_atencao_expandir_camadas_ff(AutoregressiveNet *net,
+                                   int novas_camadas, int novo_ff)
+{
+    if (!net || !net->attn)
+        return -1;
+    return atn_expandir_camadas_ff(net->attn, novas_camadas,
+                                   novo_ff);
+}
+
 int ar_atencao_ativar(AutoregressiveNet *net)
 {
     return ar_atencao_ativar_config(net, 0, 0, 0, 0, 0);

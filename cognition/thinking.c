@@ -563,6 +563,11 @@ static int eh_pergunta_identidade(const char *dobrada)
          * "me fala seu nome, vai", "sua origem é qual". */
         "mas", "vc", "te", "criou", "criador", "origem",
         "proposito", "mesmo", "vai", "aqui", "comigo",
+        /* Formas da matriz 2026-12-17: "quem foi que te criou",
+         * "quem é o seu criador, abr", "você é humano ou
+         * máquina", "sua origem é qual, abr", "qual e o swu
+         * nome" (swu ~ seu por 1 edição). */
+        "foi", "abr", "humano", "maquina", "ou",
         NULL
     };
     char buf[256];
@@ -570,6 +575,7 @@ static int eh_pergunta_identidade(const char *dobrada)
     size_t n, i, j;
     int tem_nome = 0, tem_chama = 0, tem_quem = 0, tem_que = 0;
     int tem_voce = 0, tem_criador = 0, tem_origem = 0;
+    int tem_humano = 0;
 
     if (!dobrada)
         return 0;
@@ -611,8 +617,12 @@ static int eh_pergunta_identidade(const char *dobrada)
         if (palavra_perto(palavras[i], "origem") ||
             palavra_perto(palavras[i], "proposito"))
             tem_origem = 1;
+        if (palavra_perto(palavras[i], "humano") ||
+            palavra_perto(palavras[i], "maquina"))
+            tem_humano = 1;
     }
     return tem_nome || tem_chama || tem_criador || tem_origem ||
+           (tem_humano && tem_voce) ||
            ((tem_quem || tem_que) && tem_voce);
 }
 

@@ -12,12 +12,49 @@
 #include "language/tokenizer.h"
 #include "network/tags_abr.h"
 #include "training/autonomo.h"
+#include "cognition/copia_cabeca.h"
 
 /* Codifica o prompt no modo do modelo: palavras (gen_encode_prompt)
  * ou caracteres (tokenizer_encode_char, quando o vocabulário é o
  * fixo de 129 do modo caracteres — vocab_is_fixed). O resto do chat
  * (reforço de conhecimento, reconstrução, avaliação) trabalha com
  * ids e não distingue os modos. */
+
+/* Cabeça de cópia treinada (peça opcional): carrega copia.bin
+ * (ABR_COPIA_BIN ou ./copia.bin) uma vez; ausente = desligada.
+ * ABR_COPIA_CABECA=0 desliga (ablação); ABR_COPIA_GATE escala o
+ * gate aprendido (varredura). */
+typedef struct {
+    CopiaCabeca *cc;
+    const int *fonte;
+    size_t n_fonte;
+} CopiaCtx;
+
+static int copia_dist_cb(void *ctx, const int *gerados,
+                         size_t n_gerados, float *dist, int vocab,
+                         float *gate)
+{
+    CopiaCtx *c = (CopiaCtx *)ctx;
+    return copia_cabeca_dist(c->cc, c->fonte, c->n_fonte, gerados,
+                             n_gerados, dist, vocab, gate);
+}
+
+static CopiaCabeca *copia_cabeca_global(void)
+{
+    static CopiaCabeca *cc = NULL;
+    static int tentou = 0;
+    const char *env;
+    if (tentou)
+        return cc;
+    tentou = 1;
+    env = getenv("ABR_COPIA_CABECA");
+    if (env && (strcmp(env, "0") == 0 || strcmp(env, "off") == 0))
+        return NULL;
+    env = getenv("ABR_COPIA_BIN");
+    cc = copia_cabeca_carregar(env ? env : "copia.bin");
+    return cc;
+}
+
 static int codificar_prompt_modo(const Vocabulary *v, const char *texto,
                                  int *out_ids, size_t max_ids)
 {
@@ -588,6 +625,50 @@ static int geracao_sem_ancora(const char *pensamento,
         }
         nome[n] = '\0';
         if (n >= 3 && !palavra_no_texto(ctx, nome))
+            return 1;
+    }
+    return 0;
+}
+
+/* Gate P0 atrator de opinião fora de rota (telefone
+ * 2026-12-17: "oi" gerou pensamento de opinião e respondeu
+ * "não gosto de calor da terra"). Frase de posição/preferência
+ * sem pergunta de opinião é atrator: retenta; persistindo, o
+ * Só retry: rejeição final medida derrubou conversa 16->10. */
+static int atrator_opiniao_fora_rota(const char *pensamento,
+                                     const char *resposta,
+                                     const char *contexto)
+{
+    /* Marcadores fortes do template de opinião: sempre atrator
+     * fora de rota. Polaridade solta ("gosto de X") só é atrator
+     * se o tema X não está ancorado na fala/contexto — opinião
+     * espontânea sobre o assunto da conversa é legítima, e
+     * temas de identidade ("gosto de aprender/conversar") passam. */
+    static const char *const frases[] = {
+        "leio minha preferência", "digo minha posição",
+        "o que vivi em contraste", "por fatos digo o que acho",
+        "minha preferência aprendida", "sou neutro sobre",
+        "sou neutro em", "ainda não tenho opinião", NULL
+    };
+    static const char *const temas_identidade[] = {
+        "aprender", "conversar", "português", "portugues", NULL
+    };
+    char texto[4096], ctx[8192], tema[PREF_TEMA_MAX];
+    size_t i;
+    snprintf(texto, sizeof(texto), "%s %s",
+             pensamento ? pensamento : "",
+             resposta ? resposta : "");
+    dobrar_local(texto);
+    for (i = 0; frases[i]; i++)
+        if (strstr(texto, frases[i]))
+            return 1;
+    if (pref_posicao_declarada(texto, tema, sizeof(tema), NULL)) {
+        snprintf(ctx, sizeof(ctx), "%s", contexto ? contexto : "");
+        dobrar_local(ctx);
+        for (i = 0; temas_identidade[i]; i++)
+            if (strcmp(tema, temas_identidade[i]) == 0)
+                return 0;
+        if (!palavra_no_texto(ctx, tema))
             return 1;
     }
     return 0;
@@ -1346,7 +1427,10 @@ static int contem_numero(const char *texto, long long valor)
     while ((p = strstr(p, alvo)) != NULL) {
         unsigned char antes = p == texto ? ' ' : (unsigned char)p[-1];
         unsigned char depois = (unsigned char)p[n];
+        /* "-5" não verbaliza 5: sinal colado muda o número
+         * (acerto espúrio medido na etapa 7). */
         if (!(antes >= '0' && antes <= '9') &&
+            !(antes == '-' && valor >= 0) &&
             !(depois >= '0' && depois <= '9'))
             return 1;
         p++;
@@ -1379,10 +1463,28 @@ static int texto_honesto(const char *texto)
  * Afirmada errada exige negação; afirmada certa não pode negar. */
 static int conta_verbalizada_ok(const char *resposta,
                                 long long resultado, long long resto,
-                                int afirmada, int afirmada_errada)
+                                int afirmada, int afirmada_errada,
+                                long long operando_a, long long operando_b)
 {
     if (!contem_numero(resposta, resultado))
         return 0;
+    /* Número estranho na resposta (equação errada contendo o
+     * resultado como token) não é verbalização fiel. */
+    {
+        const char *p = resposta;
+        while (*p) {
+            if ((*p >= '0' && *p <= '9') ||
+                (*p == '-' && p[1] >= '0' && p[1] <= '9' &&
+                 (p == resposta || p[-1] == ' ' ||
+                  p[-1] == '=' || p[-1] == ':'))) {
+                long long v = strtoll(p, (char **)&p, 10);
+                if (v != resultado && v != resto &&
+                    v != operando_a && v != operando_b)
+                    return 0;
+            } else
+                p++;
+        }
+    }
     if (resto != 0 && !contem_numero(resposta, resto))
         return 0;
     if (afirmada && afirmada_errada && !texto_tem_negacao(resposta))
@@ -1590,6 +1692,8 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
     char sinal_contexto[4096] = "";
     int conta_do_modelo = 0;
     long long conta_resultado = 0, conta_resto = 0;
+    long long conta_a = 0, conta_b = 0;
+    int conta_op = 0;
     int conta_afirmada = 0, conta_afirmada_errada = 0;
     int limite_conhecido = 0;
     if (!eng || !fala || !out)
@@ -1758,8 +1862,26 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
     } else if (out->cog.found && !referencia_memoria &&
                !referencia_emocao && !referencia_opiniao) {
         out->from_fact = 1; /* sinal de fato usado, não resposta */
-        snprintf(sinal_contexto, sizeof(sinal_contexto),
-                 "<|MEMORIA|> fato: %.1800s\n", out->cog.sinal);
+        /* SINAL CURTO DE FATO (2026-12-17): só a primeira frase
+         * (a definição) entra no contexto. Propriedades, relações
+         * e "possível inferência" alongavam o sinal, diluíam a
+         * cópia e alimentavam invenção; o pensamento completo
+         * continua na árvore. ABR_SINAL_FATO_LONGO=1 = ablação
+         * com o sinal longo antigo. Quem fala são os neurônios. */
+        if (getenv("ABR_SINAL_FATO_LONGO") &&
+            strcmp(getenv("ABR_SINAL_FATO_LONGO"), "1") == 0) {
+            snprintf(sinal_contexto, sizeof(sinal_contexto),
+                     "<|MEMORIA|> fato: %.1800s\n", out->cog.sinal);
+        } else {
+            char curto[512];
+            const char *ponto;
+            snprintf(curto, sizeof(curto), "%.500s", out->cog.sinal);
+            ponto = strstr(curto, ". ");
+            if (ponto)
+                curto[(size_t)(ponto - curto) + 1] = '\0';
+            snprintf(sinal_contexto, sizeof(sinal_contexto),
+                     "<|MEMORIA|> fato: %.500s\n", curto);
+        }
     }
 
     /* Conta: quem calcula é o MODELO de cálculo, dígito a
@@ -1785,6 +1907,9 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                 exato_ok && rede.resultado == exato &&
                 rede.resto == resto_exato) {
                 conta_do_modelo = 1;
+                conta_a = extraida.a;
+                conta_b = extraida.b;
+                conta_op = extraida.op;
                 conta_resultado = rede.resultado;
                 conta_resto = rede.resto;
                 conta_afirmada_errada =
@@ -1933,6 +2058,7 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
         size_t n_cortados;
         /* Fala + contexto injetado: âncora do gate de entidade. */
         char contexto_ancora[8192];
+        char prompt_base_tags[8192] = "";
         char emocao_estado[48] = "";
         int opiniao_posicao_local = PREF_SEM_OPINIAO;
         snprintf(contexto_ancora, sizeof(contexto_ancora), "%s",
@@ -2196,6 +2322,8 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                          abr_tag_fala(eng->net->formato_tags), pronta,
                          abr_tag_pensamento(eng->net->formato_tags));
                 snprintf(pronta, sizeof(pronta), "%s", com_tags);
+            snprintf(prompt_base_tags, sizeof(prompt_base_tags),
+                     "%s", pronta);
             } else {
                 lp = strlen(pronta);
                 if (lp + 2 < sizeof(pronta)) {
@@ -2242,15 +2370,100 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
              * tentativa segue para o gate mental, que rejeita se
              * o atrator persistir. */
             int tentativa;
+            int semeou_pensamento = 0;
+            char pensamento_semeado[256] = "";
             for (tentativa = 0; tentativa < 3; tentativa++) {
-            n_gerados = atn_gerar(eng->net->attn, prompt_ids,
-                                  (size_t)n_prompt, CHAT_MAX_TOKENS,
-                                  out_ids, passos_atn, CHAT_MAX_STEPS,
-                                  &n_passos_atn,
-                                  tentativa == 0 ? 0.7
-                                  : tentativa == 1 ? 0.3 : 0.0,
-                                  10,
-                                  eng->net->formato_tags ? 2 : 1);
+            /* DUAS CHANCES (etapa 7, cópia): a 1ª é a geração
+             * livre (temp 0,7 e 0,3). Se o gate reprovou conta/
+             * identidade, a 2ª chance encurta a cópia: o
+             * pensamento-rascunho carrega o sinal (equação do
+             * modelo de cálculo / identidade curta) colado no
+             * <|ABR|>, e quem gera a resposta continuam sendo
+             * os neurônios — nenhum texto pronto vira resposta. */
+            if (tentativa == 2 && prompt_base_tags[0] &&
+                (conta_do_modelo || out->from_identity ||
+                 (out->from_fact && getenv("ABR_COPIA_FATO") &&
+                  strcmp(getenv("ABR_COPIA_FATO"), "1") == 0))) {
+                char com_rascunho[8192];
+                if (conta_do_modelo) {
+                    if (conta_resto != 0)
+                        snprintf(pensamento_semeado,
+                                 sizeof(pensamento_semeado),
+                                 "%lld %s %lld = %lld resto %lld.",
+                                 conta_a, simbolo_conta(conta_op),
+                                 conta_b, conta_resultado,
+                                 conta_resto);
+                    else
+                        snprintf(pensamento_semeado,
+                                 sizeof(pensamento_semeado),
+                                 "%lld %s %lld = %lld.",
+                                 conta_a, simbolo_conta(conta_op),
+                                 conta_b, conta_resultado);
+                } else if (out->from_identity) {
+                    snprintf(pensamento_semeado,
+                             sizeof(pensamento_semeado),
+                             "Sou o ABR, cérebro artificial "
+                             "criado pelo Sergio.");
+                } else {
+                    /* Fato: rascunho = primeira frase da definição
+                     * do sinal (curta, cabe na cabeça de cópia). */
+                    const char *ini = strstr(sinal_contexto,
+                                             "fato: ");
+                    ini = ini ? ini + 6 : sinal_contexto;
+                    snprintf(pensamento_semeado,
+                             sizeof(pensamento_semeado),
+                             "%.90s", ini);
+                    {
+                        char *ponto = strchr(pensamento_semeado,
+                                             '.');
+                        if (ponto && ponto[1] == ' ')
+                            ponto[1] = '\0';
+                    }
+                }
+                snprintf(com_rascunho, sizeof(com_rascunho),
+                         "%s %s\n%s", prompt_base_tags,
+                         pensamento_semeado,
+                         TAG_ABR_RESPOSTA);
+                n_prompt = codificar_prompt_modo(
+                    eng->vocab, com_rascunho, prompt_ids, 1024);
+                if (n_prompt > 0)
+                    semeou_pensamento = 1;
+            }
+            {
+                int copia_ids[256];
+                size_t n_copia = 0;
+                float vies_copia = 0.0f;
+                if (semeou_pensamento) {
+                    const char *env = getenv("ABR_COPIA_VIES");
+                    int nc = codificar_prompt_modo(
+                        eng->vocab, pensamento_semeado,
+                        copia_ids, 256);
+                    if (nc > 0)
+                        n_copia = (size_t)nc;
+                    vies_copia = env ? (float)atof(env) : 3.0f; /* varredura etapa7: vies 3 = conta 1/6 */
+                }
+                {
+                    CopiaCtx cctx;
+                    CopiaCabeca *cc = semeou_pensamento
+                        ? copia_cabeca_global() : NULL;
+                    const char *env_gate = getenv("ABR_COPIA_GATE");
+                    cctx.cc = cc;
+                    cctx.fonte = copia_ids;
+                    cctx.n_fonte = n_copia;
+                    n_gerados = atn_gerar_copia_cabeca(
+                        eng->net->attn, prompt_ids,
+                        (size_t)n_prompt, CHAT_MAX_TOKENS,
+                        out_ids, passos_atn, CHAT_MAX_STEPS,
+                        &n_passos_atn,
+                        tentativa == 0 ? 0.7
+                        : tentativa == 1 ? 0.3 : 0.0,
+                        10, eng->net->formato_tags ? 2 : 1,
+                        copia_ids, n_copia,
+                        cc ? 0.0f : vies_copia,
+                        cc ? copia_dist_cb : NULL, &cctx,
+                        env_gate ? (float)atof(env_gate) : 0.5f /* varredura: conta 3/6 */);
+                }
+            }
             n_steps = n_passos_atn;
             for (pi = 0; pi < n_passos_atn && pi < CHAT_MAX_STEPS; pi++) {
                 int ci;
@@ -2290,6 +2503,10 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                 if (tentativa < 2 &&
                     (geracao_sem_ancora(out->pensamento, out->answer,
                                         contexto_ancora) ||
+                     (!referencia_opiniao &&
+                      atrator_opiniao_fora_rota(out->pensamento,
+                                                out->answer,
+                                                contexto_ancora)) ||
                      (referencia_emocao &&
                       emocao_sem_ancora(out->pensamento,
                                         out->answer,
@@ -2303,7 +2520,8 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                                             conta_resultado,
                                             conta_resto,
                                             conta_afirmada,
-                                            conta_afirmada_errada)) ||
+                                            conta_afirmada_errada,
+                                            conta_a, conta_b)) ||
                      (limite_conhecido &&
                       !texto_honesto(out->answer)) ||
                      (sinal_contexto[0] && !conta_do_modelo &&
@@ -2311,6 +2529,11 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                       !sinal_ancorado(sinal_contexto,
                                       out->answer))))
                     continue;
+                if (semeou_pensamento)
+                    snprintf(out->pensamento,
+                             sizeof(out->pensamento),
+                             "%s (rascunho do sinal, 2ª chance)",
+                             pensamento_semeado);
                 out->usou_tags = 1;
                 offset = 0;
                 n_cortados = (size_t)n_gerados;
@@ -2534,7 +2757,8 @@ fim:
     if (!out->nao_sei && conta_do_modelo &&
         !conta_verbalizada_ok(out->answer, conta_resultado,
                               conta_resto, conta_afirmada,
-                              conta_afirmada_errada)) {
+                              conta_afirmada_errada,
+                              conta_a, conta_b)) {
         out->calculo_rejeitou = 1;
         out->nao_sei = 1;
         snprintf(out->answer, sizeof(out->answer), "%s",

@@ -157,6 +157,34 @@ int atn_gerar(AtencaoNet *net, const int *prompt_ids, size_t n_prompt,
               size_t *out_n_passos, double temperatura, int top_k,
               int parar_nova_linha);
 
+/* Mecanismo de cópia (etapa 7): igual a atn_gerar, mas os tokens
+ * de `copia_ids` (caracteres do sinal/rascunho) recebem `vies`
+ * somado ao logit a cada passo — ponteiro de cópia simples sobre
+ * a atenção, sem forçar sequência: quem escolhe continuam sendo
+ * os neurônios + amostragem, e o gate valida depois. vies=0 ou
+ * n_copia=0 reproduz atn_gerar exatamente. */
+/* Callback da cabeça de cópia treinada: preenche dist[vocab]
+ * (p_copy) e *gate a partir dos tokens já gerados da resposta.
+ * Retorna 0 ou -1 (sem mistura). */
+typedef int (*AtnCopiaDistFn)(void *ctx, const int *gerados,
+                              size_t n_gerados, float *dist,
+                              int vocab, float *gate);
+int atn_gerar_copia_cabeca(AtencaoNet *net, const int *prompt_ids,
+                    size_t n_prompt, int max_tokens, int *out_ids,
+                    AtencaoPasso *passos, size_t max_passos,
+                    size_t *out_n_passos, double temperatura,
+                    int top_k, int parar_nova_linha,
+                    const int *copia_ids, size_t n_copia,
+                    float vies, AtnCopiaDistFn copia_fn,
+                    void *copia_ctx, float gate_escala);
+int atn_gerar_copia(AtencaoNet *net, const int *prompt_ids,
+                    size_t n_prompt, int max_tokens, int *out_ids,
+                    AtencaoPasso *passos, size_t max_passos,
+                    size_t *out_n_passos, double temperatura,
+                    int top_k, int parar_nova_linha,
+                    const int *copia_ids, size_t n_copia,
+                    float vies);
+
 #endif /* ABR_ATENCAO_H */
 
 /* Expande a janela de contexto preservando os pesos treinados:
@@ -166,3 +194,9 @@ int atn_gerar(AtencaoNet *net, const int *prompt_ids, size_t n_prompt,
  * treino recomeça o otimizador, como na carga). Novo contexto tem
  * que ser maior que o atual. Retorna 0 ou -1. */
 int atn_expandir_contexto(AtencaoNet *net, int novo_contexto);
+
+/* Cresce camadas e/ou FF preservando a função (migração de
+ * checkpoint: pesos antigos intactos, partes novas com saída
+ * zerada). 0 num campo = mantém. Retorna 0 ou -1. */
+int atn_expandir_camadas_ff(AtencaoNet *net, int novas_camadas,
+                            int novo_ff);

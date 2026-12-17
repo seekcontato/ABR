@@ -409,6 +409,31 @@ static int aplicar_atencao(AutoregressiveNet *net,
                 net->formato_tags = pedido->tags;
             return 0;
         }
+        /* Camadas/FF maiores = migração de arquitetura com
+         * função preservada (pesos antigos intactos, partes
+         * novas com saída zerada), não treino novo. */
+        if (!pedido->dim && !pedido->cabecas &&
+            (!pedido->contexto || pedido->contexto == a->contexto) &&
+            ((pedido->camadas && pedido->camadas > a->camadas) ||
+             (pedido->ff && pedido->ff > a->ff)) &&
+            (!pedido->camadas || pedido->camadas >= a->camadas) &&
+            (!pedido->ff || pedido->ff >= a->ff)) {
+            int velhas = a->camadas, velho_ff = a->ff;
+            if (ar_atencao_expandir_camadas_ff(
+                    net, pedido->camadas, pedido->ff) != 0) {
+                printf("erro: não consegui expandir a arquitetura de '%s'\n",
+                       modelo);
+                return 1;
+            }
+            printf("arquitetura expandida: %d -> %d camadas, ff %d -> %d (função preservada, pesos antigos intactos; %zu parâmetros, %.2f MiB de pesos, cache KV %.2f MiB)\n",
+                   velhas, a->camadas, velho_ff, a->ff,
+                   atn_n_params(a),
+                   (double)atn_bytes_pesos(a) / 1048576.0,
+                   (double)atn_bytes_cache_kv(a) / 1048576.0);
+            if (pedido->tags)
+                net->formato_tags = pedido->tags;
+            return 0;
+        }
         if ((pedido->contexto && pedido->contexto != a->contexto) ||
             (pedido->dim && pedido->dim != a->dim) ||
             (pedido->cabecas && pedido->cabecas != a->cabecas) ||

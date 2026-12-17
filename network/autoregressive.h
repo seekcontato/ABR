@@ -189,6 +189,11 @@ int ar_atencao_ativar_config(AutoregressiveNet *net, int contexto,
 int ar_atencao_expandir_contexto(AutoregressiveNet *net,
                                  int novo_contexto);
 
+/* Cresce camadas/FF da atenção preservando a função (migração
+ * de checkpoint, ver atn_expandir_camadas_ff). */
+int ar_atencao_expandir_camadas_ff(AutoregressiveNet *net,
+                                   int novas_camadas, int novo_ff);
+
 /* Peso posicional da posição p (0 = mais antiga, context-1 = mais
  * recente): pos_w[p] quando alocado, senão o linear (p+1)/soma(1..K).
  * É o que a importação do cérebro usa para realizar o perfil. */

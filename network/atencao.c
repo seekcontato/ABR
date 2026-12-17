@@ -1282,11 +1282,14 @@ static int cache_passo(AtencaoNet *net, CacheKV *c, int token,
     return 0;
 }
 
-int atn_gerar(AtencaoNet *net, const int *prompt_ids, size_t n_prompt,
-              int max_tokens, int *out_ids,
-              AtencaoPasso *passos, size_t max_passos,
-              size_t *out_n_passos, double temperatura, int top_k,
-              int parar_nova_linha)
+int atn_gerar_copia_cabeca(AtencaoNet *net, const int *prompt_ids,
+                    size_t n_prompt, int max_tokens, int *out_ids,
+                    AtencaoPasso *passos, size_t max_passos,
+                    size_t *out_n_passos, double temperatura,
+                    int top_k, int parar_nova_linha,
+                    const int *copia_ids, size_t n_copia,
+                    float vies, AtnCopiaDistFn copia_fn,
+                    void *copia_ctx, float gate_escala)
 {
     CacheKV c;
     float *logits, *probs;
@@ -1352,6 +1355,14 @@ int atn_gerar(AtencaoNet *net, const int *prompt_ids, size_t n_prompt,
                 *lp = *lp > 0.0f ? *lp / 1.15f : *lp * 1.15f;
             }
         }
+        /* Viés de cópia: caracteres do rascunho competem melhor;
+         * nenhum token é forçado (vies medido por varredura). */
+        if (copia_ids && vies != 0.0f) {
+            size_t ci2;
+            for (ci2 = 0; ci2 < n_copia; ci2++)
+                if (copia_ids[ci2] > 1 && copia_ids[ci2] < net->vocab)
+                    logits[copia_ids[ci2]] += vies;
+        }
         logits[0] = -1e30f; /* <bos> nunca é gerado */
         {
             double temp = temperatura > 0.0 ? temperatura : 1.0;
@@ -1366,6 +1377,31 @@ int atn_gerar(AtencaoNet *net, const int *prompt_ids, size_t n_prompt,
             }
             for (j = 0; j < net->vocab; j++)
                 probs[j] /= soma;
+        }
+        /* Cabeça de cópia treinada: p = (1-g)·p_modelo + g·p_copy.
+         * O prefixo é a parte da resposta já gerada depois da tag
+         * <|abr|> (quem chama passa gerados da resposta via
+         * out_ids; aqui usamos todos os gerados — a tag inicial
+         * entra como contexto, como no treino da cabeça o
+         * prefixo começa em <bos>). */
+        if (copia_fn) {
+            float dist[1024], gate = 0.0f;
+            if (net->vocab <= 1024 &&
+                copia_fn(copia_ctx, out_ids, (size_t)gerados,
+                         dist, net->vocab, &gate) == 0) {
+                float g = gate * gate_escala;
+                float soma2 = 0.0f;
+                if (g > 0.95f) g = 0.95f;
+                if (g < 0.0f) g = 0.0f;
+                for (j = 0; j < net->vocab; j++) {
+                    probs[j] = (1.0f - g) * probs[j] + g * dist[j];
+                    soma2 += probs[j];
+                }
+                if (soma2 > 0.0f)
+                    for (j = 0; j < net->vocab; j++)
+                        probs[j] /= soma2;
+                probs[0] = 0.0f;
+            }
         }
         /* Top-3 para o passo verboso + escolha. */
         {
@@ -1494,6 +1530,19 @@ erro:
     return -1;
 }
 
+int atn_gerar(AtencaoNet *net, const int *prompt_ids, size_t n_prompt,
+              int max_tokens, int *out_ids,
+              AtencaoPasso *passos, size_t max_passos,
+              size_t *out_n_passos, double temperatura, int top_k,
+              int parar_nova_linha)
+{
+    return atn_gerar_copia_cabeca(net, prompt_ids, n_prompt,
+                           max_tokens, out_ids, passos, max_passos,
+                           out_n_passos, temperatura, top_k,
+                           parar_nova_linha, NULL, 0, 0.0f,
+                           NULL, NULL, 1.0f);
+}
+
 int atn_expandir_contexto(AtencaoNet *net, int novo_contexto)
 {
     AtencaoNet novo;
@@ -1551,4 +1600,122 @@ int atn_expandir_contexto(AtencaoNet *net, int novo_contexto)
     novo.adam_v = NULL;
     *net = novo;
     return 0;
+}
+
+/* Expansão de arquitetura preservando a função (migração):
+ * camadas novas entram com Wo/W2 zerados (resíduo nulo: a saída
+ * é bit a bit a mesma antes do treino) e FF maior entra com
+ * linhas novas de W2 zeradas. Pesos antigos copiados intactos;
+ * Adam descartado. Só cresce; dim/cabeças/contexto intactos. */
+int atn_expandir_camadas_ff(AtencaoNet *net, int novas_camadas,
+                            int novo_ff)
+{
+    AtencaoNet novo;
+    size_t D, Fold, Fnew;
+    int l;
+    if (!net || !net->params)
+        return -1;
+    if (novas_camadas == 0)
+        novas_camadas = net->camadas;
+    if (novo_ff == 0)
+        novo_ff = net->ff;
+    if (novas_camadas < net->camadas || novas_camadas > 32 ||
+        novo_ff < net->ff || novo_ff > 8192 ||
+        (novas_camadas == net->camadas && novo_ff == net->ff))
+        return -1;
+    memset(&novo, 0, sizeof(novo));
+    novo.vocab = net->vocab;
+    novo.contexto = net->contexto;
+    novo.dim = net->dim;
+    novo.cabecas = net->cabecas;
+    novo.camadas = novas_camadas;
+    novo.ff = novo_ff;
+    novo.rng = net->rng;
+    novo.adam_t = net->adam_t;
+    novo.n_params = total_params(&novo);
+    if (novo.n_params > 100000000u)
+        return -1;
+    novo.params = (float *)calloc(novo.n_params, sizeof(float));
+    if (!novo.params)
+        return -1;
+    D = (size_t)net->dim;
+    Fold = (size_t)net->ff;
+    Fnew = (size_t)novo_ff;
+    memcpy(novo.params, net->params,
+           ((size_t)net->vocab + (size_t)net->contexto) * D *
+           sizeof(float));
+    for (l = 0; l < novas_camadas; l++) {
+        CamadaPtr cn = camada_ptr(&novo, novo.params, l);
+        size_t j;
+        for (j = 0; j < D; j++) {
+            cn.ln1_g[j] = 1.0f;
+            cn.ln2_g[j] = 1.0f;
+        }
+        if (l < net->camadas) {
+            CamadaPtr cv = camada_ptr(net, net->params, l);
+            size_t i2;
+            memcpy(cn.ln1_g, cv.ln1_g, D * sizeof(float));
+            memcpy(cn.ln1_b, cv.ln1_b, D * sizeof(float));
+            memcpy(cn.wq, cv.wq, D * D * sizeof(float));
+            memcpy(cn.bq, cv.bq, D * sizeof(float));
+            memcpy(cn.wk, cv.wk, D * D * sizeof(float));
+            memcpy(cn.bk, cv.bk, D * sizeof(float));
+            memcpy(cn.wv, cv.wv, D * D * sizeof(float));
+            memcpy(cn.bv, cv.bv, D * sizeof(float));
+            memcpy(cn.wo, cv.wo, D * D * sizeof(float));
+            memcpy(cn.bo, cv.bo, D * sizeof(float));
+            memcpy(cn.ln2_g, cv.ln2_g, D * sizeof(float));
+            memcpy(cn.ln2_b, cv.ln2_b, D * sizeof(float));
+            for (i2 = 0; i2 < D; i2++)
+                memcpy(cn.w1 + i2 * Fnew, cv.w1 + i2 * Fold,
+                       Fold * sizeof(float));
+            memcpy(cn.b1, cv.b1, Fold * sizeof(float));
+            for (i2 = 0; i2 < Fold; i2++)
+                memcpy(cn.w2 + i2 * D, cv.w2 + i2 * D,
+                       D * sizeof(float));
+            memcpy(cn.b2, cv.b2, D * sizeof(float));
+            /* Unidades FF novas: W1 aleatório pequeno, W2 zero
+             * (calloc) — função preservada, gradiente entra. */
+            for (i2 = 0; i2 < D; i2++)
+                for (j = Fold; j < Fnew; j++)
+                    cn.w1[i2 * Fnew + j] =
+                        atn_gauss(&novo, 1.0f / sqrtf((float)D));
+        } else {
+            float s = 1.0f / sqrtf((float)D);
+            for (j = 0; j < D * D; j++) {
+                cn.wq[j] = atn_gauss(&novo, s);
+                cn.wk[j] = atn_gauss(&novo, s);
+                cn.wv[j] = atn_gauss(&novo, s);
+                /* wo fica zero: resíduo nulo */
+            }
+            for (j = 0; j < D * Fnew; j++)
+                cn.w1[j] = atn_gauss(&novo, s);
+            /* w2/bo/b2 zero: camada identidade */
+        }
+    }
+    memcpy(lnf_g(&novo, novo.params), lnf_g(net, net->params),
+           (2 * D + (size_t)net->vocab) * sizeof(float));
+    free(net->params);
+    free(net->adam_m);
+    free(net->adam_v);
+    novo.adam_m = NULL;
+    novo.adam_v = NULL;
+    *net = novo;
+    return 0;
+}
+
+
+int atn_gerar_copia(AtencaoNet *net, const int *prompt_ids,
+                    size_t n_prompt, int max_tokens, int *out_ids,
+                    AtencaoPasso *passos, size_t max_passos,
+                    size_t *out_n_passos, double temperatura,
+                    int top_k, int parar_nova_linha,
+                    const int *copia_ids, size_t n_copia,
+                    float vies)
+{
+    return atn_gerar_copia_cabeca(net, prompt_ids, n_prompt,
+                    max_tokens, out_ids, passos, max_passos,
+                    out_n_passos, temperatura, top_k,
+                    parar_nova_linha, copia_ids, n_copia, vies,
+                    NULL, NULL, 1.0f);
 }
