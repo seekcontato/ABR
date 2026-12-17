@@ -20,6 +20,7 @@
 #include <unistd.h>
 
 #include "web/server.h"
+#include "cognition/modelos_ligacao.h"
 #include "cognition/thinking.h"
 #include "knowledge/concept.h"
 #include "memory/memory.h"
@@ -355,7 +356,7 @@ int srv_build_chat_json(const ChatReply *chat, const MentResult *sim,
 {
     size_t o = 0;
     size_t i;
-    char num[64];
+    char num[192];
     if (!chat || !sim || !out || out_size == 0)
         return -1;
     out[0] = '\0';
@@ -388,7 +389,74 @@ int srv_build_chat_json(const ChatReply *chat, const MentResult *sim,
         return -1;
     if (buf_add_esc(out, out_size, &o, chat->pensamento) != 0)
         return -1;
-    if (buf_add(out, out_size, &o, "\"}") != 0)
+    /* Quatro modelos pequenos no turno: sinal do pensamento
+     * (ou fallback honesto), veredito do cálculo e a grade da
+     * imaginação quando a rota disparou. */
+    snprintf(num, sizeof(num),
+             "\",\"pensamento_modelo\":{\"disponivel\":%s,\"rota\":\"",
+             chat->pensamento_disponivel ? "true" : "false");
+    if (buf_add(out, out_size, &o, num) != 0)
+        return -1;
+    if (buf_add_esc(out, out_size, &o,
+                    chat->pensamento_rota[0]
+                        ? chat->pensamento_rota : "desconhecida") != 0)
+        return -1;
+    if (buf_add(out, out_size, &o, "\",\"estilo\":\"") != 0)
+        return -1;
+    if (buf_add_esc(out, out_size, &o,
+                    chat->pensamento_estilo[0]
+                        ? chat->pensamento_estilo : "normal") != 0)
+        return -1;
+    if (buf_add(out, out_size, &o, "\",\"plano\":\"") != 0)
+        return -1;
+    if (buf_add_esc(out, out_size, &o, chat->pensamento_plano) != 0)
+        return -1;
+    {
+        const char *veredito = "sem_conferencia";
+        if (chat->calculo_conferiu) {
+            switch ((McVeredito)chat->calculo_veredito) {
+            case MC_VEREDITO_CONFERE: veredito = "confere"; break;
+            case MC_VEREDITO_CORRIGE: veredito = "corrige"; break;
+            case MC_VEREDITO_NAO_SEI: veredito = "nao_sei"; break;
+            case MC_VEREDITO_SEM_CONTA: veredito = "sem_conta"; break;
+            }
+        }
+        snprintf(num, sizeof(num),
+                 "\"},\"calculo\":{\"conferiu\":%s,\"veredito\":\"%s\","
+                 "\"corrigiu\":%s,\"rejeitou\":%s,\"explicacao\":\"",
+                 chat->calculo_conferiu ? "true" : "false", veredito,
+                 chat->calculo_corrigiu ? "true" : "false",
+                 chat->calculo_rejeitou ? "true" : "false");
+    }
+    if (buf_add(out, out_size, &o, num) != 0)
+        return -1;
+    if (buf_add_esc(out, out_size, &o,
+                    chat->calculo_explicacao) != 0)
+        return -1;
+    snprintf(num, sizeof(num),
+             "\"},\"imaginacao\":{\"gerou\":%s,\"desconhecido\":%s,"
+             "\"conceitos\":\"",
+             chat->imaginacao_gerou ? "true" : "false",
+             chat->imaginacao_desconhecido ? "true" : "false");
+    if (buf_add(out, out_size, &o, num) != 0)
+        return -1;
+    if (buf_add_esc(out, out_size, &o,
+                    chat->imaginacao_conceitos) != 0)
+        return -1;
+    if (buf_add(out, out_size, &o, "\",\"aviso\":\"") != 0)
+        return -1;
+    if (buf_add_esc(out, out_size, &o, chat->imaginacao_aviso) != 0)
+        return -1;
+    if (buf_add(out, out_size, &o, "\",\"grade\":\"") != 0)
+        return -1;
+    if (chat->imaginacao_gerou) {
+        char grade[IMAG_GRADE * (IMAG_GRADE + 1) + 1];
+        if (modelos_grade_ascii(chat->imaginacao_grade, grade,
+                                sizeof(grade)) == 0 &&
+            buf_add_esc(out, out_size, &o, grade) != 0)
+            return -1;
+    }
+    if (buf_add(out, out_size, &o, "\"}}") != 0)
         return -1;
     return 0;
 }
@@ -443,6 +511,9 @@ const char *srv_chat_page(void)
         "  sum.textContent='pensamentos — estado '+j.estado+', confiança '+j.confianca.toFixed(2);\n"
         "  det.appendChild(sum);\n"
         "  j.pensamentos.forEach(function(p){var d=document.createElement('div');d.className='pensamento';d.textContent='['+p.tipo+' '+p.confianca.toFixed(2)+'] '+p.texto;det.appendChild(d);});\n"
+        "  if(j.pensamento_modelo){var d2=document.createElement('div');d2.className='pensamento';d2.textContent=j.pensamento_modelo.disponivel?('pensamento (modelo): rota '+j.pensamento_modelo.rota+' · estilo '+j.pensamento_modelo.estilo+' · plano: '+j.pensamento_modelo.plano):('pensamento (modelo): desligado — '+j.pensamento_modelo.plano);det.appendChild(d2);}\n"
+        "  if(j.calculo&&((j.calculo.conferiu&&j.calculo.veredito!=='sem_conta')||j.calculo.corrigiu||j.calculo.rejeitou)){var d3=document.createElement('div');d3.className='pensamento';d3.textContent='cálculo: '+j.calculo.explicacao;det.appendChild(d3);}\n"
+        "  if(j.imaginacao&&j.imaginacao.gerou){var d4=document.createElement('div');d4.className='pensamento';d4.textContent='imaginação: '+j.imaginacao.conceitos+' (grade salva em imaginacao.txt)';det.appendChild(d4);var pre=document.createElement('pre');pre.textContent=j.imaginacao.grade;det.appendChild(pre);}else if(j.imaginacao&&j.imaginacao.aviso){var d5=document.createElement('div');d5.className='pensamento';d5.textContent='imaginação: '+j.imaginacao.aviso;det.appendChild(d5);}\n"
         "  esp.appendChild(det);log.scrollTop=log.scrollHeight;\n"
         " })\n"
         " .catch(function(){esp.textContent='ABR: não consegui responder, Senhor.';});\n"
@@ -903,6 +974,7 @@ struct SrvHost {
     Life vida;
     Nucleo5 n5;
     CerebroGen cg;
+    ModelosPecas modelos;     /* pensamento/cálculo/imaginação */
     int tem_brain;
     int tem_n5;
     int tem_cerebro;
@@ -1110,6 +1182,11 @@ static void atender_cliente(SrvHost *host, int fd)
                     !host->silencioso)
                     printf("aviso: nao consegui salvar a memória em '%s'\n",
                            host->mem_path);
+                /* Grade imaginada neste turno: salva ao lado,
+                 * igual ao conversar (a página já exibiu). */
+                if (chat.imaginacao_gerou)
+                    imaginacao_escrever_ascii("imaginacao.txt",
+                                              chat.imaginacao_grade);
                 /* Treino autônomo (v0.9.3): depois de responder —
                  * a resposta já foi enviada, o treino não a atrasa.
                  * A troca pendente só é treinada se esta mensagem
@@ -1231,6 +1308,14 @@ SrvHost *srv_host_criar(const SrvHostOpcoes *opcoes)
             printf("erro: nao consegui criar o motor cognitivo\n");
         srv_host_destruir(host);
         return NULL;
+    }
+    /* Quatro modelos pequenos no turno, igual ao conversar:
+     * .bin da pasta do modelo ou do cwd; ausente/corrompido =
+     * desligado honesto (imprime quais ligaram). */
+    if (!opcoes->sem_modelos) {
+        modelos_carregar(&host->modelos, model_path,
+                         host->silencioso);
+        modelos_ligar(&host->modelos, &host->eng);
     }
     mem_set_context(&host->m, "conversa com o usuário");
 
@@ -1515,6 +1600,7 @@ void srv_host_destruir(SrvHost *host)
                       host->tem_n5 ? &host->n5 : NULL);
     if (host->http_fd >= 0)
         close(host->http_fd);
+    modelos_liberar(&host->modelos);
     if (host->has_net) {
         ar_free(&host->net);
         vocab_free(&host->v);

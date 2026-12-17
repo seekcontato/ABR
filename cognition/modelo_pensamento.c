@@ -262,18 +262,16 @@ int mp_parse_sinal(const char *texto, MpSinal *out)
     return 0;
 }
 
-int mp_pensar(ModeloPensamento *mp, const char *contexto,
-              const char *fala, MpSinal *out)
+/* Uma tentativa de gerar o sinal para esta fala. 0 = sinal dos
+ * neurônios; 1 = ilegível/sem geração nesta formulação. */
+static int mp_pensar_tentativa(ModeloPensamento *mp,
+                               const char *contexto,
+                               const char *fala, MpSinal *out)
 {
     char prompt[1024], gerado[512];
     int prompt_ids[1024], out_ids[160];
     int n_prompt, n_ger, i;
     size_t pos = 0;
-    if (!fala || !out) return -1;
-    if (!mp || !mp->carregado) {
-        sinal_fallback(out, "sem modelo de pensamento");
-        return 1;
-    }
     if (contexto && contexto[0])
         snprintf(prompt, sizeof(prompt), "%s\n%s %s\n%s rota:",
                  contexto, TAG_PROPRIA_FALA, fala,
@@ -282,17 +280,13 @@ int mp_pensar(ModeloPensamento *mp, const char *contexto,
         snprintf(prompt, sizeof(prompt), "%s %s\n%s rota:",
                  TAG_PROPRIA_FALA, fala, TAG_PROPRIA_PENSAMENTO);
     n_prompt = tokenizer_encode_char(prompt, prompt_ids, 1024);
-    if (n_prompt <= 0) {
-        sinal_fallback(out, "fala ilegível para o pensamento");
+    if (n_prompt <= 0)
         return 1;
-    }
     /* guloso, para na quebra de linha: sinal é uma linha curta */
     n_ger = atn_gerar(&mp->net, prompt_ids, (size_t)n_prompt, 140,
                       out_ids, NULL, 0, NULL, 0.0, 0, 1);
-    if (n_ger <= 0) {
-        sinal_fallback(out, "pensamento não gerou sinal");
+    if (n_ger <= 0)
         return 1;
-    }
     pos = (size_t)snprintf(gerado, sizeof(gerado), "rota:");
     for (i = 0; i < n_ger && pos + 8 < sizeof(gerado); i++) {
         const char *ch;
@@ -302,11 +296,43 @@ int mp_pensar(ModeloPensamento *mp, const char *contexto,
         pos += (size_t)snprintf(gerado + pos, sizeof(gerado) - pos,
                                 "%s", ch);
     }
-    if (mp_parse_sinal(gerado, out) != 0) {
-        sinal_fallback(out, "sinal do pensamento ilegível");
+    return mp_parse_sinal(gerado, out) == 0 ? 0 : 1;
+}
+
+int mp_pensar(ModeloPensamento *mp, const char *contexto,
+              const char *fala, MpSinal *out)
+{
+    if (!fala || !out) return -1;
+    if (!mp || !mp->carregado) {
+        sinal_fallback(out, "sem modelo de pensamento");
         return 1;
     }
-    return 0;
+    if (mp_pensar_tentativa(mp, contexto, fala, out) == 0)
+        return 0;
+    /* Conta afirmada com "=" ("37+48=86, certo?") quebrava o
+     * sinal (ilegível) embora a mesma fala com "é" roteie conta
+     * — o dataset de pensamento quase não tem "=". Retry único
+     * com "=" normalizado para " é ": mesma pergunta, formulação
+     * que os neurônios conhecem. Se ainda assim não sair sinal,
+     * fallback honesto como antes. */
+    if (strchr(fala, '=')) {
+        char normalizada[768];
+        size_t i, pos = 0;
+        for (i = 0; fala[i] && pos + 5 < sizeof(normalizada); i++) {
+            if (fala[i] == '=') {
+                memcpy(normalizada + pos, " é ", 4);
+                pos += 4;
+            } else {
+                normalizada[pos++] = fala[i];
+            }
+        }
+        normalizada[pos] = '\0';
+        if (mp_pensar_tentativa(mp, contexto, normalizada,
+                                out) == 0)
+            return 0;
+    }
+    sinal_fallback(out, "sinal do pensamento ilegível");
+    return 1;
 }
 
 /* ---- vocabulário de palavra inventada ---- */

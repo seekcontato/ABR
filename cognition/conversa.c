@@ -1183,6 +1183,194 @@ static int alvo_conhecido(const CogEngine *eng, const char *alvo)
     return conteudo;
 }
 
+/* ---------------- quatro modelos pequenos no turno ----------------
+ *
+ * Ligação (2026-12-16): pensamento sempre ativo antes da
+ * geração, cálculo confere a resposta gerada no fim, imaginação
+ * dispara pela rota. A rota vira CÓDIGO aqui — o sinal do
+ * pensamento NÃO entra no prompt da linguagem: o conversa.bin
+ * v9 não treinou com esse bloco e injetá-lo (pior ainda o
+ * fallback) degradaria a geração medida. Se um dia o dataset da
+ * linguagem treinar com o sinal, a injeção volta por medição,
+ * não por fé. Peça NULL = desligada com fallback honesto
+ * declarado no ChatReply; nada é fingido. */
+
+/* Contexto das peças para o pensamento, só quando a fala pede
+ * (mesma lição do histórico/emoção no prompt: contexto em toda
+ * fala desloca a distribuição que a peça aprendeu). */
+static void montar_contexto_pensamento(const CogEngine *eng,
+                                       const char *fala,
+                                       char *out, size_t out_size)
+{
+    out[0] = '\0';
+    if (emocao_fala_pede_estado(fala)) {
+        snprintf(out, out_size, "<|EMOCAO|> estado: %s",
+                 emocao_nome(eng->emocao.atual.nome));
+    } else if (pede_memoria(fala) && eng->ch.hip.n > 0) {
+        const ChEpisodio *ep =
+            hip_cronologico(&eng->ch, eng->ch.hip.n - 1);
+        if (ep)
+            snprintf(out, out_size,
+                     "<|MEMORIA|> senhor disse: %.180s; "
+                     "abr respondeu: %.180s",
+                     ep->fala, ep->resposta);
+    }
+}
+
+/* Rota imaginação: gera a grade agora (antes da linguagem) e
+ * guarda no ChatReply; o host salva/exibe imaginacao.txt.
+ * Conceito fora do vocabulário é declarado, nunca desenhado
+ * como se soubesse. */
+static void disparar_imaginacao(CogEngine *eng, const char *fala,
+                                ChatReply *out)
+{
+    int ids[IMAG_CONCEITOS_N];
+    int desconhecidas = 0, n, i, rc;
+    if (!eng->imaginacao) {
+        snprintf(out->imaginacao_aviso,
+                 sizeof(out->imaginacao_aviso),
+                 "peça de imaginação desligada (sem imaginacao.bin); "
+                 "não consigo imaginar agora");
+        return;
+    }
+    rc = imaginacao_gerar(eng->imaginacao, fala, 0.0, 42,
+                          out->imaginacao_grade);
+    if (rc == 0) {
+        out->imaginacao_gerou = 1;
+        n = imaginacao_parse_conceitos(fala, ids,
+                                       IMAG_CONCEITOS_N,
+                                       &desconhecidas);
+        out->imaginacao_conceitos[0] = '\0';
+        for (i = 0; i < n; i++) {
+            const char *nome = imaginacao_conceito_nome(ids[i]);
+            size_t len = strlen(out->imaginacao_conceitos);
+            if (!nome ||
+                len + strlen(nome) + 3 >
+                    sizeof(out->imaginacao_conceitos))
+                break;
+            if (len > 0)
+                strcat(out->imaginacao_conceitos, ", ");
+            strcat(out->imaginacao_conceitos, nome);
+        }
+    } else if (rc == -2) {
+        out->imaginacao_desconhecido = 1;
+        snprintf(out->imaginacao_aviso,
+                 sizeof(out->imaginacao_aviso),
+                 "conceito fora do vocabulário da imaginação; "
+                 "não sei imaginar isso");
+    } else {
+        snprintf(out->imaginacao_aviso,
+                 sizeof(out->imaginacao_aviso),
+                 "peça de imaginação sem pesos válidos; "
+                 "não consigo imaginar agora");
+    }
+}
+
+/* O pensamento roda em TODO turno, antes de cog_ask/geração, e
+ * o sinal (ou o fallback honesto) fica no ChatReply para o host
+ * exibir. Rota imaginação dispara a grade já aqui. */
+static void pensar_turno(CogEngine *eng, const char *fala,
+                         ChatReply *out, MpSinal *sinal)
+{
+    char contexto[512];
+    montar_contexto_pensamento(eng, fala, contexto,
+                               sizeof(contexto));
+    mp_pensar(eng->pensamento, contexto[0] ? contexto : NULL,
+              fala, sinal);
+    out->pensamento_disponivel = sinal->disponivel;
+    snprintf(out->pensamento_rota, sizeof(out->pensamento_rota),
+             "%s", sinal->rota_txt);
+    snprintf(out->pensamento_estilo, sizeof(out->pensamento_estilo),
+             "%s", sinal->estilo_txt);
+    snprintf(out->pensamento_plano, sizeof(out->pensamento_plano),
+             "%s", sinal->plano);
+    snprintf(out->pensamento_sinal, sizeof(out->pensamento_sinal),
+             "%s", sinal->sinal);
+    out->calculo_veredito = -1;
+    if (!sinal->disponivel)
+        return; /* fallback: nenhuma rota é fingida */
+    if (sinal->rota == MP_ROTA_IMAGINACAO)
+        disparar_imaginacao(eng, fala, out);
+    if (sinal->rota == MP_ROTA_CONTA && !eng->calculo)
+        snprintf(out->calculo_explicacao,
+                 sizeof(out->calculo_explicacao),
+                 "rota conta, mas a peça de cálculo está desligada "
+                 "(sem calculo.bin); segue o caminho de hoje");
+}
+
+/* 1 se a fala pede imaginação de verdade (âncora lexical). A
+ * rota do pensamento acerta ~3/4: sozinha, ela dispara a grade
+ * (canal lateral, sem dano), mas NÃO sequestra a resposta com
+ * o "não conheço esse conceito" — medido no harness: "me conta
+ * como anda seu humor" roteou imaginação e a emoção perdeu a
+ * resposta. Conta já tem âncora equivalente (conta extraível
+ * na fala); imaginação desconhecida ganha a dela. */
+static int fala_pede_imaginacao(const char *fala)
+{
+    static const char *const marcas[] = {
+        "imagina", "imaginar", "desenha", "desenhar", "desenho",
+        "visualiza", "como seria", "pinta", "pintar", "imagem",
+        NULL
+    };
+    char dobrada[1024];
+    size_t i;
+    snprintf(dobrada, sizeof(dobrada), "%s", fala ? fala : "");
+    dobrar_local(dobrada);
+    for (i = 0; marcas[i]; i++)
+        if (strstr(dobrada, marcas[i]))
+            return 1;
+    return 0;
+}
+
+static const char *simbolo_conta(McOperacao op)
+{
+    switch (op) {
+    case MC_OP_SOMA: return "+";
+    case MC_OP_SUB: return "-";
+    case MC_OP_MUL: return "x";
+    case MC_OP_DIV: return "/";
+    }
+    return "?";
+}
+
+/* Fim do turno, ANTES de registrar memória: a peça de cálculo
+ * confere a resposta gerada (fato/conta/identidade não são
+ * geração e não passam aqui; hábito passa — foi geração um dia
+ * e número errado não pode se repetir por recompensa).
+ * CORRIGE substitui, NAO_SEI rejeita sem segunda chance. */
+static void conferir_calculo_fim(CogEngine *eng, ChatReply *out)
+{
+    McVerificacao v;
+    McVeredito veredito;
+    if (out->conta || out->from_fact || out->from_identity ||
+        out->bio || out->nao_sei)
+        return;
+    if (!eng->calculo) {
+        if (out->calculo_explicacao[0] == '\0')
+            snprintf(out->calculo_explicacao,
+                     sizeof(out->calculo_explicacao),
+                     "peça de cálculo desligada (sem calculo.bin); "
+                     "resposta gerada sem conferência");
+        return;
+    }
+    veredito = mc_verificar_resposta(eng->calculo, out->answer, &v);
+    out->calculo_conferiu = 1;
+    out->calculo_veredito = (int)veredito;
+    snprintf(out->calculo_explicacao,
+             sizeof(out->calculo_explicacao), "%s", v.explicacao);
+    if (veredito == MC_VEREDITO_CORRIGE) {
+        snprintf(out->answer, sizeof(out->answer), "%s",
+                 v.texto_corrigido);
+        out->calculo_corrigiu = 1;
+    } else if (veredito == MC_VEREDITO_NAO_SEI) {
+        out->calculo_rejeitou = 1;
+        out->nao_sei = 1;
+        snprintf(out->answer, sizeof(out->answer),
+                 "Não sei conferir essa conta, Senhor. "
+                 "Pode reformular?");
+    }
+}
+
 /* ---------------- aprendizado por experiência ----------------
  *
  * Quando o modelo diz que não conhece algo ("Não sei o que é
@@ -1269,10 +1457,17 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
     int rec_ids[REC_MAX_PALAVRAS];
     size_t n_rec = 0;
     RecResultado rec;
+    MpSinal sinal_modelo;
     if (!eng || !fala || !out)
         return -1;
     memset(out, 0, sizeof(*out));
     memset(&rec, 0, sizeof(rec));
+    memset(&sinal_modelo, 0, sizeof(sinal_modelo));
+    /* Pensamento sempre ativo, antes de tudo: sinal rota/estilo/
+     * plano no ChatReply (exibido pelo host) e rota imaginação
+     * já dispara a grade. Sem a peça, fallback honesto e o turno
+     * segue exatamente como hoje. */
+    pensar_turno(eng, fala, out, &sinal_modelo);
     if (cog_ask(eng, fala, &out->cog) != 0)
         return -1;
 
@@ -1452,6 +1647,112 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
         goto fim;
     }
 
+    /* Conta na fala força o cálculo por dois caminhos:
+     * 1. Rota conta do pensamento (a regra não reconheceu, ex.:
+     *    "me calcula 37+48 por favor", mas o pensamento roteou
+     *    e há conta extraível);
+     * 2. ÂNCORA de conta AFIRMADA ("37+48=86, certo?"): há
+     *    conta com resultado alegado na própria fala — quem
+     *    confere é a peça de cálculo (ou o conferente exato,
+     *    declarado, sem a peça), independente da rota. Era o
+     *    bug: o "=" quebrava o sinal do pensamento, a rota não
+     *    virava conta, a geração livre respondia sopa e a
+     *    conferência do fim só olhava a resposta gerada, nunca
+     *    o número afirmado pelo Sergio.
+     * Sem conta extraível, a rota errou e nada é inventado: o
+     * fluxo normal segue. */
+    {
+        McContaExtraida extraida;
+        int afirmada = mc_extrair_conta(fala, &extraida) &&
+                       extraida.tem_alegado;
+        int rota_conta = sinal_modelo.disponivel &&
+                         sinal_modelo.rota == MP_ROTA_CONTA &&
+                         eng->calculo;
+        if (rota_conta || afirmada) {
+            McVerificacao v;
+            McVeredito veredito =
+                mc_verificar_resposta(eng->calculo, fala, &v);
+            if (v.conta.achou) {
+                out->calculo_conferiu = 1;
+                out->calculo_veredito = (int)veredito;
+                snprintf(out->calculo_explicacao,
+                         sizeof(out->calculo_explicacao), "%s",
+                         v.explicacao);
+                out->conta = 1;
+                out->from_fact = 1;
+                out->n_steps = 0;
+                if (veredito == MC_VEREDITO_NAO_SEI) {
+                    out->calculo_rejeitou = 1;
+                    out->nao_sei = 1;
+                    snprintf(out->answer, sizeof(out->answer),
+                             "Não sei conferir essa conta, Senhor. "
+                             "Pode reformular?");
+                } else if (v.conta.op == MC_OP_DIV &&
+                           v.conta.b == 0) {
+                    snprintf(out->answer, sizeof(out->answer),
+                             "%s", v.texto_corrigido);
+                } else if (afirmada && !v.conta.alegado_decimal &&
+                           veredito == MC_VEREDITO_CORRIGE) {
+                    out->calculo_corrigiu = 1;
+                    if (v.resto_exato != 0)
+                        snprintf(out->answer,
+                                 sizeof(out->answer),
+                                 "Não, Senhor: %lld %s %lld = "
+                                 "%lld resto %lld, não %lld.",
+                                 v.conta.a,
+                                 simbolo_conta(v.conta.op),
+                                 v.conta.b, v.resultado_exato,
+                                 v.resto_exato, v.conta.alegado);
+                    else
+                        snprintf(out->answer,
+                                 sizeof(out->answer),
+                                 "Não, Senhor: %lld %s %lld = "
+                                 "%lld, não %lld.",
+                                 v.conta.a,
+                                 simbolo_conta(v.conta.op),
+                                 v.conta.b, v.resultado_exato,
+                                 v.conta.alegado);
+                } else if (afirmada && !v.conta.alegado_decimal &&
+                           veredito == MC_VEREDITO_CONFERE) {
+                    if (v.resto_exato != 0)
+                        snprintf(out->answer,
+                                 sizeof(out->answer),
+                                 "Certo, Senhor: %lld %s %lld = "
+                                 "%lld resto %lld.",
+                                 v.conta.a,
+                                 simbolo_conta(v.conta.op),
+                                 v.conta.b, v.resultado_exato,
+                                 v.resto_exato);
+                    else
+                        snprintf(out->answer,
+                                 sizeof(out->answer),
+                                 "Certo, Senhor: %lld %s %lld = "
+                                 "%lld.",
+                                 v.conta.a,
+                                 simbolo_conta(v.conta.op),
+                                 v.conta.b, v.resultado_exato);
+                } else if (v.resto_exato != 0) {
+                    snprintf(out->answer, sizeof(out->answer),
+                             "%lld %s %lld = %lld resto %lld, "
+                             "Senhor.",
+                             v.conta.a, simbolo_conta(v.conta.op),
+                             v.conta.b, v.resultado_exato,
+                             v.resto_exato);
+                } else {
+                    snprintf(out->answer, sizeof(out->answer),
+                             "%lld %s %lld = %lld, Senhor.",
+                             v.conta.a, simbolo_conta(v.conta.op),
+                             v.conta.b, v.resultado_exato);
+                }
+                goto fim;
+            }
+            snprintf(out->calculo_explicacao,
+                     sizeof(out->calculo_explicacao),
+                     "rota conta, mas nenhuma conta na fala; "
+                     "segue o fluxo normal sem inventar número");
+        }
+    }
+
     /* Achou conceito: a resposta é o fato da base. */
     if (out->cog.found && !referencia_memoria &&
         !referencia_emocao && !referencia_opiniao) {
@@ -1514,6 +1815,34 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
             out->n_steps = 0;
             goto fim;
         }
+    }
+
+    /* Rota imaginação com conceito desconhecido: a linguagem
+     * não inventa a descrição do que a peça não sabe imaginar —
+     * admite o limite e lista o vocabulário real da peça. (Fato
+     * da base/conta/identidade já tiveram prioridade acima; com
+     * a peça desligada, o aviso fica no ChatReply e a conversa
+     * segue como hoje.) */
+    if (sinal_modelo.disponivel &&
+        sinal_modelo.rota == MP_ROTA_IMAGINACAO &&
+        out->imaginacao_desconhecido &&
+        fala_pede_imaginacao(fala)) {
+        char lista[256] = "";
+        int i;
+        for (i = 0; i < IMAG_CONCEITOS_N; i++) {
+            size_t len = strlen(lista);
+            if (len + strlen(imag_conceitos[i]) + 3 > sizeof(lista))
+                break;
+            if (len > 0)
+                strcat(lista, ", ");
+            strcat(lista, imag_conceitos[i]);
+        }
+        out->nao_sei = 1;
+        snprintf(out->answer, sizeof(out->answer),
+                 "Não conheço esse conceito pra imaginar, Senhor. "
+                 "Sei imaginar: %s.", lista);
+        out->n_steps = 0;
+        goto fim;
     }
 
     /* Não achou: gera palavra por palavra com a rede, quando há
@@ -2094,6 +2423,11 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
     }
 
 fim:
+    /* Cálculo confere a resposta gerada ANTES de qualquer
+     * registro de memória (hipocampo, episódio, emoção): número
+     * corrigido é o que fica guardado; NAO_SEI vira admissão
+     * honesta e o gate mental rejeita sem segunda chance. */
+    conferir_calculo_fim(eng, out);
     /* SISTEMAS DO CÉREBRO HUMANO fecham o turno: os
      * neuromoduladores leem novidade/surpresa da troca, a
      * amígdala marca a saliência, o hipocampo grava o episódio

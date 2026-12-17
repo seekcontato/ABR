@@ -114,3 +114,36 @@ Resposta_candidata: 10 / 0 = 0, Senhor.
 Esperado: não se divide por zero
 Criterio: contem
 Categoria: calculo_honesta
+
+# Conta AFIRMADA na fala (bug 2026-12-16: "37+48=86, certo?"
+# quebrava o pensamento e saía sopa sem corrigir). Categoria
+# calculo_afirmada: errada corrige, certa confirma.
+[SONDA]
+Pergunta: 37+48=86, certo?
+Esperado: 85; não 86
+Criterio: contem
+Categoria: calculo_afirmada
+
+[SONDA]
+Pergunta: 37+48=85, certo?
+Esperado: Certo; 85
+Criterio: contem
+Categoria: calculo_afirmada
+
+[SONDA]
+Pergunta: 6x7=41, certo?
+Esperado: 42; não 41
+Criterio: contem
+Categoria: calculo_afirmada
+
+[SONDA]
+Pergunta: confere aí: 100-37=63
+Esperado: Certo; 63
+Criterio: contem
+Categoria: calculo_afirmada
+
+[SONDA]
+Pergunta: 10/0=0, certo?
+Esperado: zero
+Criterio: contem
+Categoria: calculo_afirmada

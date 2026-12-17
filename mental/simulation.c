@@ -637,6 +637,26 @@ int ment_reply(CogEngine *eng, const char *fala, ChatReply *chat,
 
     append_chain_thoughts(eng, &chat->cog);
 
+    /* Cálculo disse NAO_SEI sobre a resposta gerada (chat_reply
+     * já trocou o texto pela admissão honesta, antes de gravar
+     * memória): rejeição direta, SEM segunda chance — confiança
+     * baixa com ancoragem não salva conta que a peça não pôde
+     * conferir. */
+    if (chat->calculo_rejeitou) {
+        snprintf(res->answer, sizeof(res->answer), "%s",
+                 chat->answer);
+        res->confidence = 0.0;
+        res->chosen = -1;
+        res->n_rejected = 1;
+        res->rejeitou_tudo = 1;
+        res->state = MENT_CONFUSO;
+        snprintf(res->motivo, sizeof(res->motivo),
+                 "rejeitada pelo cálculo (não sei conferir): %.400s",
+                 chat->calculo_explicacao);
+        ch_gan_atualizar(&eng->ch, fala, chat->answer, -0.8);
+        return 0;
+    }
+
     /* Conta calculada pela regra: não há hipótese para testar —
      * o cálculo é a resposta, com confiança 1.0 (MODELO.md
      * §19.3). */
@@ -839,8 +859,9 @@ int ment_reply(CogEngine *eng, const char *fala, ChatReply *chat,
         size_t i;
         for (i = 0; i < res->n_hyps; i++) {
             MentHypothesis *h = &res->hyps[i];
-            if (h->kind != MENT_HIP_MODELO || chat->n_steps == 0)
-                continue;
+            if (h->kind != MENT_HIP_MODELO || chat->n_steps == 0 ||
+                chat->calculo_rejeitou)
+                continue; /* cálculo NAO_SEI: sem segunda chance */
             if (!h->eval.nao_vazio || !h->eval.sem_contradicao ||
                 !h->eval.usa_fatos || h->eval.confianca_ok)
                 continue;

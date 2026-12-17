@@ -139,6 +139,41 @@ typedef struct {
     int opiniao_posicao;        /* PrefPosicao da posição dada */
     double opiniao_valencia;    /* valência aprendida do tema */
     double opiniao_confianca;   /* confiança da preferência */
+    /* --- Quatro modelos pequenos ligados no turno ---
+     * Pensamento sempre ativo antes da geração: o sinal
+     * rota/estilo/plano fica aqui para o host exibir. A rota vira
+     * CÓDIGO (conta força o cálculo, imaginação dispara a grade);
+     * o sinal NÃO é injetado no prompt da linguagem — o v9 não
+     * treinou com ele e injetar degradaria a geração (fallback
+     * então, nem pensar). Estilo é exibido; ainda não muda a
+     * frase, pelo mesmo motivo. */
+    int pensamento_disponivel;  /* 1 = sinal veio dos neurônios;
+                                 * 0 = fallback honesto declarado */
+    char pensamento_rota[24];   /* conversa/fato/conta/... ou
+                                 * "desconhecida" no fallback */
+    char pensamento_estilo[24]; /* normal/elegante-1988/... */
+    char pensamento_plano[288]; /* plano curto (ou o motivo do
+                                 * fallback) */
+    char pensamento_sinal[512]; /* "<|PENSAMENTO|> rota: ..." */
+    /* Cálculo confere a resposta gerada no fim do chat_reply,
+     * ANTES de registrar memória: CORRIGE substitui o número,
+     * NAO_SEI rejeita no gate sem segunda chance (o número
+     * errado nunca vira episódio). */
+    int calculo_conferiu;       /* 1 = a peça conferiu a resposta */
+    int calculo_veredito;       /* McVeredito, ou -1 sem conferência */
+    int calculo_corrigiu;       /* 1 = CORRIGE substituiu a resposta */
+    int calculo_rejeitou;       /* 1 = NAO_SEI: gate rejeita direto */
+    char calculo_explicacao[512]; /* por que esse veredito (ou por
+                                 * que não conferiu: peça desligada) */
+    /* Imaginação disparada pela rota: a grade 24x24 mora aqui e o
+     * host salva/exibe (imaginacao.txt). Conceito fora do
+     * vocabulário da peça é limite declarado, não invenção. */
+    int imaginacao_gerou;       /* 1 = grade válida abaixo */
+    int imaginacao_desconhecido;/* 1 = rota pediu, conceito fora
+                                 * do vocabulário da peça */
+    char imaginacao_conceitos[256]; /* conceitos imaginados, ", " */
+    char imaginacao_aviso[256]; /* honesto: desligada/desconhecido */
+    uint8_t imaginacao_grade[IMAG_CELULAS];
     GenStep steps[CHAT_MAX_STEPS];
     size_t n_steps;             /* passos verbosos (0 quando é fato
                                  * ou "não sei") */

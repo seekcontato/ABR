@@ -1,5 +1,35 @@
 # MELHORIAS-ABR.md — Histórico do ABR
 
+## Quatro modelos pequenos ligados no turno — 2026-12-16 (local, não publicado)
+
+Ligação das peças no `chat_reply` (antes só existiam no comando
+`modelos`): `CogEngine` ganhou ponteiros
+pensamento/calculo/imaginacao + `cog_usar_*` (NULL = desligado
+com fallback honesto declarado). Hosts `conversar`/`servir`
+carregam os três `.bin` da pasta do modelo ou do cwd via
+`cognition/modelos_ligacao.c`, imprimindo as peças ligadas;
+`ABR_MODELOS=0` desliga (ablação). Pensamento sempre ativo antes
+da geração: sinal rota/estilo/plano no `ChatReply`, exibido na
+árvore e no JSON do servidor. A rota vira código — o sinal NÃO
+entra no prompt da linguagem (v9 não treinou com ele; injetar
+degradaria, estilo ainda é só exibido). Rota conta com conta
+extraível força a peça de cálculo; rota imaginação dispara a
+grade no `ChatReply` e o host salva/exibe `imaginacao.txt`;
+conceito desconhecido é admitido (com âncora lexical na fala,
+para rota errada não sequestrar pergunta de emoção — regressão
+medida e corrigida). Cálculo confere a resposta gerada no fim do
+`chat_reply`, antes de registrar memória: CORRIGE substitui,
+NAO_SEI rejeita no gate mental sem segunda chance. Bug
+pré-existente corrigido: rede de cálculo sem treino gerava
+vai-um sem fim e estourava buffer (clamp + teto de dígitos).
+Harness ganhou `--modelos`/`--sem-modelos` + env `ABR_MODELOS`
+(carrega também de `~/workspace`). Matriz 78 sondas com/sem:
+todas as células iguais, conta 5/6 → 6/6, tag-leak/atratores 0.
+Build 0 warnings, suíte 3999 ok. `conversa.bin` v9 preservado
+(SHA-256 4d36e473… antes/depois; a suíte em si treina a cópia do
+cwd via teste do servidor — restaurar do backup após rodar).
+Publicar só com o "Publica" do Sergio.
+
 ## Peça das emoções nomeadas — 2026-12-15 (local, não publicado)
 
 Quebra-cabeça peça 6 encaixada. Mapa número → nome em

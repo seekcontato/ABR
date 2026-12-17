@@ -620,6 +620,35 @@ servir/gerar usam a atenção por padrão quando o modelo a tem;
 identidade, conta, fato e o gate mental continuam valendo.
 Desenho, números e limites honestos em `ATENCAO.md`.
 
+## Quatro modelos pequenos ligados no turno
+
+Pensamento, linguagem (`conversa.bin`), cálculo e imaginação são
+peças próprias, cada uma com seu checkpoint. No `conversar` e no
+`servir`, os hosts carregam `pensamento.bin`, `calculo.bin` e
+`imaginacao.bin` da pasta do modelo de linguagem ou do diretório
+atual (no telefone, a raiz do `~/ABR`) e imprimem quais peças
+ligaram; ausente/corrompida = desligada honesta, nunca fingida.
+`ABR_MODELOS=0` desliga as três (ablação).
+
+Em cada turno: o **pensamento** roda sempre antes da geração e o
+sinal rota/estilo/plano aparece na árvore do `conversar` e no JSON
+do `servir`. A rota vira código, não prompt — o sinal não é
+injetado na linguagem (o v9 não treinou com ele; injetar
+degradaria a geração, e o estilo por enquanto é só exibido).
+Rota `conta` com conta na fala força a peça de **cálculo** a
+responder; rota `imaginacao` dispara a grade 24x24, que o host
+salva/exibe em `imaginacao.txt` (conceito fora do vocabulário da
+peça é admitido, não inventado). No fim do turno, antes de
+registrar memória, o cálculo confere a resposta gerada: número
+errado é corrigido, conta que ele não sabe conferir rejeita a
+geração no gate sem segunda chance.
+
+Medição com/sem: `./abr-harness data/sondas.txt
+data/dataset-v10-treino.txt conversa.bin data/conceitos.txt
+--modelos` (ou `--sem-modelos`; sem flag vale `ABR_MODELOS`).
+Com os modelos, a matriz de 78 sondas manteve todas as células e
+conta subiu de 5/6 para 6/6.
+
 ## Compilar
 
 ```sh

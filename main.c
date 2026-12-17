@@ -113,6 +113,7 @@ static void ui_init(void)
 #include "cognition/modelo_pensamento.h"
 #include "cognition/modelo_calculo.h"
 #include "cognition/modelo_imaginacao.h"
+#include "cognition/modelos_ligacao.h"
 #include "cognition/aprendizado.h"
 #include "cognition/emocao_dashboard.h"
 #include "language/generation.h"
@@ -487,7 +488,7 @@ static void usage(const char *prog)
     printf("  %s frases <base> [saida]  gera frases de treino dos conceitos (padrão: conceitos-treino.txt)\n", prog);
     printf("  %s ensinar <base> [modelo] [epocas]  treina a rede com as frases dos conceitos (padrão: abr.bin, 50 épocas)\n", prog);
     printf("  %s demo-memoria   demonstra o sistema de memória\n", prog);
-    printf("  %s conversar [memoria.txt] [conceitos.txt] [modelo.bin] [--char] [--cerebro]  conversa gerativa com o ambiente mental (testa a resposta antes de dizer; comandos: /memoria /consolidar /episodios /associar A B /identidade /autobiografia /preferencias /dormir /sair; aprende com as conversas; com identidade formalizada)\n", prog);
+    printf("  %s conversar [memoria.txt] [conceitos.txt] [modelo.bin] [--char] [--cerebro]  conversa gerativa com o ambiente mental (testa a resposta antes de dizer; comandos: /memoria /consolidar /episodios /associar A B /identidade /autobiografia /preferencias /dormir /sair; aprende com as conversas; com identidade formalizada; pensamento/cálculo/imaginação ligados se os .bin estiverem ao lado do modelo, ABR_MODELOS=0 desliga)\n", prog);
     printf("  %s memoria [memoria.txt]  mostra o estado da memória salva (padrão: memoria.txt)\n", prog);
     printf("  %s perguntar \"pergunta\" [base] [memoria.txt] [modelo.bin]  pensa e simula antes de responder (mostra os pensamentos, as hipóteses testadas e o estado interno)\n", prog);
     printf("  %s pensar [base] [memoria.txt] [modelo.bin]  modo interativo com o ambiente mental (/sair salva a memória)\n", prog);
@@ -2115,6 +2116,10 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
     /* --cerebro: o modelo mora no núcleo (só modo caracteres). */
     CerebroGen cg;
     int tem_cerebro = 0;
+    /* Quatro modelos pequenos: pensamento/cálculo/imaginação
+     * carregados da pasta do modelo ou do cwd (ABR_MODELOS=0
+     * desliga para ablação). */
+    ModelosPecas modelos;
     char linha[2048];
     char ensino_alvo[128];
     int has_net = 0;
@@ -2362,6 +2367,12 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
                    cg_n_modelo_neuronios(net.context) * 32,
                    cerebro_modo_temporal() ? "temporal" : "uniforme");
     }
+    /* Peças dos quatro modelos pequenos no turno: pensamento
+     * sempre ativo, cálculo confere a geração, imaginação
+     * dispara pela rota. Ausente/corrompida = desligada honesta
+     * (a linha impressa diz quais ligaram). */
+    modelos_carregar(&modelos, model_path, 0);
+    modelos_ligar(&modelos, &eng);
     mem_set_context(&m, "conversa com o usuário");
     auto_init(&ap);
     ensino_alvo[0] = '\0';
@@ -2533,6 +2544,48 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
         if (r.pensamento[0] != '\0')
             printf("  %s│  pensamento gerado: %s%s\n", UI_DIM,
                    r.pensamento, UI_RESET);
+        /* Sinal do modelo de pensamento (sempre ativo antes da
+         * geração) ou o fallback honesto quando desligado. */
+        if (r.pensamento_disponivel)
+            printf("  %s├ pensamento (modelo): rota %s · estilo %s · plano: %s%s\n",
+                   UI_DIM, r.pensamento_rota, r.pensamento_estilo,
+                   r.pensamento_plano, UI_RESET);
+        else
+            printf("  %s├ pensamento (modelo): desligado — %s%s\n",
+                   UI_DIM, r.pensamento_plano, UI_RESET);
+        if ((r.calculo_conferiu &&
+             r.calculo_veredito != MC_VEREDITO_SEM_CONTA) ||
+            r.calculo_corrigiu || r.calculo_rejeitou)
+            printf("  %s├ cálculo: %s%s\n", UI_DIM,
+                   r.calculo_explicacao, UI_RESET);
+        if (r.imaginacao_gerou) {
+            char grade_ascii[IMAG_GRADE * (IMAG_GRADE + 1) + 1];
+            const char *linha_grade;
+            if (imaginacao_escrever_ascii("imaginacao.txt",
+                                          r.imaginacao_grade) == 0)
+                printf("  %s├ imaginação: %s (grade salva em imaginacao.txt)%s\n",
+                       UI_DIM, r.imaginacao_conceitos, UI_RESET);
+            else
+                printf("  %s├ imaginação: %s (não consegui salvar imaginacao.txt)%s\n",
+                       UI_DIM, r.imaginacao_conceitos, UI_RESET);
+            if (modelos_grade_ascii(r.imaginacao_grade,
+                                    grade_ascii,
+                                    sizeof(grade_ascii)) == 0) {
+                linha_grade = grade_ascii;
+                while (*linha_grade) {
+                    const char *fim = strchr(linha_grade, '\n');
+                    if (!fim)
+                        break;
+                    printf("  %s│  %.*s%s\n", UI_DIM,
+                           (int)(fim - linha_grade), linha_grade,
+                           UI_RESET);
+                    linha_grade = fim + 1;
+                }
+            }
+        } else if (r.imaginacao_aviso[0] != '\0') {
+            printf("  %s├ imaginação: %s%s\n", UI_DIM,
+                   r.imaginacao_aviso, UI_RESET);
+        }
         print_simulacao(&sim);
         /* Sistemas do cérebro humano, sempre visíveis:
          * neuromoduladores, saliência e a força com que esta
@@ -2590,6 +2643,12 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
         } else if (r.bio) {
             printf("  %s└ via memória autobiográfica — hipocampo (confiança %.2f)%s\n",
                    UI_DIM, sim.confidence, UI_RESET);
+            printf("%sABR ›%s %s\n", UI_ABR, UI_RESET, sim.answer);
+        } else if (r.conta) {
+            printf("  %s└ via cálculo%s%s\n", UI_DIM,
+                   r.calculo_conferiu
+                       ? " (peça de cálculo conferiu)" : "",
+                   UI_RESET);
             printf("%sABR ›%s %s\n", UI_ABR, UI_RESET, sim.answer);
         } else if (r.from_fact) {
             printf("  %s└ via base de conceitos (confiança %.2f)%s\n",
@@ -2696,6 +2755,7 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
 
     if (mem_save(&m, mem_path) != 0) {
         printf("erro: nao consegui salvar a memória em '%s'\n", mem_path);
+        modelos_liberar(&modelos);
         if (tem_nucleo)
             brain_free(&nucleo);
         if (tem_nucleo5)
@@ -2745,6 +2805,7 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
         eng.preferencias.n > 0)
         printf("preferências salvas em '%s' (%zu tema(s)).\n",
                PREF_PATH, eng.preferencias.n);
+    modelos_liberar(&modelos);
     if (tem_nucleo)
         brain_free(&nucleo);
     if (tem_nucleo5)

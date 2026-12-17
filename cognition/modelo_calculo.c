@@ -510,7 +510,15 @@ static long long mc_valor_dos_digitos(const int *digitos, int n, int neg)
 {
     long long v = 0;
     int i;
-    for (i = n - 1; i >= 0; i--) v = v * 10 + digitos[i];
+    /* Rede sem treino/corrompida pode gerar dígitos demais: o
+     * valor satura em vez de transbordar (o conferente exato
+     * diverge e corrige; nunca é UB nem crash no host). */
+    for (i = n - 1; i >= 0; i--) {
+        if (v > (INT64_MAX - 9) / 10)
+            v = INT64_MAX;
+        else
+            v = v * 10 + digitos[i];
+    }
     return neg ? -v : v;
 }
 
@@ -521,7 +529,9 @@ static int mc_soma_digitos(const ModeloCalculo *mc, const int *da, int na,
                            char *passo, size_t passo_tam, int narrar)
 {
     int n = na > nb ? na : nb, i, carry = 0;
-    for (i = 0; i < n || carry; i++) {
+    /* Teto de dígitos: rede sem treino pode nunca zerar o
+     * vai-um — sem teto, o loop estoura o buffer do chamador. */
+    for (i = 0; (i < n || carry) && i < 23; i++) {
         int x = i < na ? da[i] : 0;
         int y = i < nb ? db[i] : 0;
         int dig, sai;
@@ -534,7 +544,7 @@ static int mc_soma_digitos(const ModeloCalculo *mc, const int *da, int na,
             if (sai) mc_anexa_fmt(passo, passo_tam, " vai %lld", sai, 0, 0);
         }
         out[i] = dig;
-        carry = sai;
+        carry = sai > 0 ? 1 : 0; /* soma: vai-um é 0 ou 1 */
     }
     return i;
 }
@@ -612,7 +622,7 @@ int mc_calcular_op(const ModeloCalculo *mc, long long a, McOperacao op,
                     mc_anexa(resultado->passo_a_passo,
                              sizeof resultado->passo_a_passo, " empresta 1");
                 out[i] = dig;
-                borrow = sai;
+                borrow = sai > 0 ? 1 : 0; /* empréstimo é 0 ou 1 */
             }
             nout = nmaior;
         }
@@ -639,7 +649,7 @@ int mc_calcular_op(const ModeloCalculo *mc, long long a, McOperacao op,
             int soma_out[24];
             if (db[j] == 0) continue;
             for (i = 0; i < j; i++) parcial[np++] = 0;
-            for (i = 0; i < na || carry; i++) {
+            for (i = 0; (i < na || carry) && np < 23; i++) {
                 int x = i < na ? da[i] : 0;
                 int dig, sai;
                 mc_passo_rede(mc, MC_OP_MUL, x, db[j], carry, &dig, &sai);

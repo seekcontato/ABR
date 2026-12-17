@@ -110,6 +110,9 @@ typedef struct {
                                   * (formato [IDENTIDADE ABR 1]) */
     int varrer_novos;         /* 1 = varre data/novos/ ao subir */
     int silencioso;           /* 1 = sem printf de inicialização */
+    int sem_modelos;          /* 1 = não carrega pensamento/cálculo/
+                               * imaginação (testes determinísticos;
+                               * ABR_MODELOS=0 também desliga) */
 } SrvHostOpcoes;
 
 /* Cria o hospedeiro: carrega memória/base/modelo/hipocampo/

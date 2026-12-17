@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "avaliacao/harness_glue.h"
+#include "cognition/modelos_ligacao.h"
 #include "mental/simulation.h"
 #include "language/vocabulary.h"
 #include "identity/identity.h"
@@ -16,7 +17,14 @@ static AutoregressiveNet net;
 static Vocabulary vocab;
 static CogEngine eng;
 static Identity identidade;
+static ModelosPecas modelos;
+static int modelos_ligar_flag = -1; /* -1 = vale ABR_MODELOS */
 static int pronto = 0;
+
+void abr_harness_definir_modelos(int ligar)
+{
+    modelos_ligar_flag = ligar ? 1 : 0;
+}
 
 static char *ler_arquivo(const char *caminho)
 {
@@ -66,6 +74,34 @@ int abr_harness_init(const char *modelo, const char *conceitos,
     if (ar_load(&net, &vocab, modelo) != 0)
         return 0;
     cog_init(&eng, &kb, &mem, &net, &vocab);
+    /* Ablação com/sem os quatro modelos pequenos no turno: a
+     * flag (--modelos/--sem-modelos) manda; sem flag, a env
+     * ABR_MODELOS; padrão ligado, carregando os .bin da pasta
+     * do modelo, do cwd ou de ~/workspace (onde os entregues
+     * moram). A linha impressa declara o que ligou. */
+    {
+        int ligar = modelos_ligar_flag >= 0
+                        ? modelos_ligar_flag
+                        : modelos_env_ligado();
+        if (ligar) {
+            char extra[512] = "";
+            const char *home = getenv("HOME");
+            if (home && *home)
+                snprintf(extra, sizeof(extra), "%s/workspace",
+                         home);
+            /* Flag explícita vence a env. */
+            if (modelos_ligar_flag == 1)
+                modelos_carregar_forcado_ex(
+                    &modelos, modelo, extra[0] ? extra : NULL, 0);
+            else
+                modelos_carregar_ex(&modelos, modelo,
+                                    extra[0] ? extra : NULL, 0);
+            modelos_ligar(&modelos, &eng);
+        } else {
+            printf("modelos pequenos: desligados na ablação "
+                   "(--sem-modelos/ABR_MODELOS=0).\n");
+        }
+    }
     /* Mesmo caminho do conversar: identidade formalizada anexada,
      * senão a sonda de identidade mede um ABR sem identidade que
      * não é o do telefone. */
@@ -103,5 +139,6 @@ void abr_harness_reset(void)
 
 void abr_harness_fim(void)
 {
+    modelos_liberar(&modelos);
     pronto = 0;
 }

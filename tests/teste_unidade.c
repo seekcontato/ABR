@@ -41,6 +41,7 @@
 #include "cognition/calculo.h"
 #include "cognition/cerebro_humano.h"
 #include "cognition/emocao.h"
+#include "cognition/modelos_ligacao.h"
 #include "cognition/preferencia.h"
 #include "mental/simulation.h"
 #include "web/server.h"
@@ -6993,6 +6994,7 @@ static void teste_vm3(void)
         op.registro_path = "abr_teste_vm3_registro.txt";
         op.hipocampo_path = "abr_teste_vm3_hipocampo.bin";
         op.silencioso = 1;
+        op.sem_modelos = 1; /* determinístico, sem .bin do cwd */
         host = srv_host_criar(&op);
         CHECA(host != NULL);
         CHECA(srv_host_porta_http(host) > 0);
@@ -8131,6 +8133,7 @@ static void teste_integracao(void)
         op.porta_http = 0;
         op.porta_vm = -1;
         op.silencioso = 1;
+        op.sem_modelos = 1;
         host = srv_host_criar(&op);
         CHECA(host != NULL);
         if (host) {
@@ -9044,6 +9047,269 @@ static void teste_preferencia(void)
 }
 
 
+/* ---------------- quatro modelos pequenos no turno ----------------
+ * Ligação pensamento/cálculo/imaginação no chat_reply: fallback
+ * honesto sem peças, cálculo corrigindo/rejeitando antes da
+ * memória, carregador dos hosts (pasta do modelo/cwd, env de
+ * ablação) e — quando os .bin treinados estão no cwd, como no
+ * ~/ABR do telefone — rota conta forçando o cálculo e rota
+ * imaginação gerando a grade / admitindo conceito desconhecido. */
+static void teste_modelos_turno(void)
+{
+    KnowledgeBase kb;
+    Memory mem;
+    CogEngine eng;
+    ChatReply r;
+    int i;
+
+    kb_init(&kb);
+    mem_init(&mem);
+    CHECA(cog_init(&eng, &kb, &mem, NULL, NULL) == 0);
+    /* Ponteiros nascem desligados; cog_usar_* liga/desliga. */
+    CHECA(eng.pensamento == NULL && eng.calculo == NULL &&
+          eng.imaginacao == NULL);
+    cog_usar_pensamento(NULL, NULL); /* não derruba */
+    cog_usar_calculo(NULL, NULL);
+    cog_usar_imaginacao(NULL, NULL);
+
+    /* Sem peças: fallback honesto declarado, turno como hoje. */
+    CHECA(chat_reply(&eng, "oi, tudo bem?", &r) == 0);
+    CHECA(r.pensamento_disponivel == 0);
+    CHECA(strcmp(r.pensamento_rota, "desconhecida") == 0);
+    CHECA(strstr(r.pensamento_plano, "sem modelo") != NULL);
+    CHECA(r.calculo_conferiu == 0 && r.calculo_veredito == -1);
+    CHECA(r.imaginacao_gerou == 0 &&
+          r.imaginacao_desconhecido == 0);
+
+    /* Âncora de conta afirmada sem peça nenhuma: o conferente
+     * exato (declarado na explicação) corrige 86 -> 85 mesmo
+     * com pensamento/cálculo desligados. */
+    CHECA(chat_reply(&eng, "37+48=86, certo?", &r) == 0);
+    CHECA(r.conta == 1 && r.calculo_corrigiu == 1);
+    CHECA(strstr(r.answer, "= 85") != NULL);
+    CHECA(strstr(r.answer, "não 86") != NULL);
+
+    /* Cálculo CORRIGE a resposta (hábito com número errado
+     * plantado) antes de registrar memória: o episódio guarda
+     * 85, nunca o 86. */
+    {
+        ModeloCalculo *mc = mc_criar(7);
+        int achou_85 = 0, achou_86 = 0;
+        size_t e;
+        CHECA(mc != NULL);
+        cog_usar_calculo(&eng, mc);
+        CHECA(eng.calculo == mc);
+        for (i = 0; i < 6; i++)
+            ch_gan_atualizar(&eng.ch, "me fala da soma",
+                             "37 + 48 = 86, Senhor.", 1.0);
+        CHECA(chat_reply(&eng, "me fala da soma", &r) == 0);
+        CHECA(r.habito == 1);
+        CHECA(r.calculo_conferiu == 1 && r.calculo_corrigiu == 1);
+        CHECA(r.calculo_veredito == MC_VEREDITO_CORRIGE);
+        CHECA(strstr(r.answer, "= 85") != NULL);
+        CHECA(strstr(r.answer, "86") == NULL);
+        for (e = 0; e < mem_count(&mem, MEM_EPISODICA); e++) {
+            const MemEpisode *ep = mem_episode_get(&mem, e);
+            if (ep && strstr(ep->text, "= 85"))
+                achou_85 = 1;
+            if (ep && strstr(ep->text, "= 86"))
+                achou_86 = 1;
+        }
+        CHECA(achou_85 && !achou_86);
+
+        /* Cálculo NAO_SEI (overflow) rejeita no gate sem segunda
+         * chance: ment_reply não aceita nem pelo hábito. */
+        {
+            MentResult sim;
+            for (i = 0; i < 6; i++)
+                ch_gan_atualizar(&eng.ch, "me fala da multiplicação",
+                                 "9999999999 x 9999999999 = 1, Senhor.",
+                                 1.0);
+            CHECA(ment_reply(&eng, "me fala da multiplicação",
+                             &r, &sim) == 0);
+            CHECA(r.calculo_rejeitou == 1);
+            CHECA(r.calculo_veredito == MC_VEREDITO_NAO_SEI);
+            CHECA(sim.rejeitou_tudo == 1);
+            CHECA(strstr(sim.answer, "Não sei conferir") != NULL);
+            CHECA(strstr(sim.motivo, "cálculo") != NULL);
+        }
+        cog_usar_calculo(&eng, NULL);
+        CHECA(eng.calculo == NULL);
+        mc_liberar(mc);
+    }
+
+    /* Carregador dos hosts: .bin na pasta do modelo, env de
+     * ablação desliga, forçado religa, grade ASCII formata. */
+    {
+        ModelosPecas pecas;
+        ModeloPensamento mp;
+        ModeloImaginacao mi;
+        ModeloCalculo *mc = mc_criar(3);
+        char grade_txt[IMAG_GRADE * (IMAG_GRADE + 1) + 1];
+        mkdir("abr_teste_modelos_dir", 0777);
+        CHECA(mp_init_novo(&mp) == 0);
+        CHECA(mp_salvar(&mp,
+                        "abr_teste_modelos_dir/pensamento.bin") == 0);
+        mp_liberar(&mp);
+        CHECA(mc != NULL &&
+              mc_salvar(mc, "abr_teste_modelos_dir/calculo.bin"));
+        mc_liberar(mc);
+        CHECA(imaginacao_init_aleatorio(&mi, 42) == 0);
+        CHECA(imaginacao_salvar(
+                  &mi, "abr_teste_modelos_dir/imaginacao.bin") == 0);
+        imaginacao_liberar(&mi);
+
+        unsetenv("ABR_MODELOS");
+        CHECA(modelos_env_ligado() == 1);
+        CHECA(modelos_carregar(
+                  &pecas, "abr_teste_modelos_dir/conversa.bin",
+                  1) == 3);
+        CHECA(pecas.pensamento_ligado && pecas.calculo != NULL &&
+              pecas.imaginacao_ligado);
+        CHECA(strstr(pecas.pensamento_path,
+                     "abr_teste_modelos_dir/") != NULL);
+        modelos_ligar(&pecas, &eng);
+        CHECA(eng.pensamento == &pecas.pensamento &&
+              eng.calculo == pecas.calculo &&
+              eng.imaginacao == &pecas.imaginacao);
+        modelos_liberar(&pecas);
+        cog_usar_pensamento(&eng, NULL);
+        cog_usar_calculo(&eng, NULL);
+        cog_usar_imaginacao(&eng, NULL);
+
+        setenv("ABR_MODELOS", "0", 1);
+        CHECA(modelos_env_ligado() == 0);
+        CHECA(modelos_carregar(
+                  &pecas, "abr_teste_modelos_dir/conversa.bin",
+                  1) == 0);
+        CHECA(pecas.desligado_por_env == 1 &&
+              !pecas.pensamento_ligado && pecas.calculo == NULL);
+        CHECA(modelos_carregar_forcado_ex(
+                  &pecas, "abr_teste_modelos_dir/conversa.bin",
+                  NULL, 1) == 3);
+        modelos_liberar(&pecas);
+        unsetenv("ABR_MODELOS");
+
+        memset(r.imaginacao_grade, 0, sizeof(r.imaginacao_grade));
+        CHECA(modelos_grade_ascii(r.imaginacao_grade, grade_txt,
+                                  sizeof(grade_txt)) == 0);
+        CHECA(strlen(grade_txt) ==
+              (size_t)(IMAG_GRADE * (IMAG_GRADE + 1)));
+        CHECA(modelos_grade_ascii(r.imaginacao_grade, grade_txt,
+                                  10) == -1);
+        remove("abr_teste_modelos_dir/pensamento.bin");
+        remove("abr_teste_modelos_dir/calculo.bin");
+        remove("abr_teste_modelos_dir/imaginacao.bin");
+        rmdir("abr_teste_modelos_dir");
+    }
+
+    /* JSON do servidor carrega sinal/veredito/grade. */
+    {
+        ChatReply chat;
+        MentResult sim;
+        static char json[SRV_MAX_JSON];
+        memset(&chat, 0, sizeof(chat));
+        memset(&sim, 0, sizeof(sim));
+        snprintf(sim.answer, sizeof(sim.answer), "37 + 48 = 85");
+        chat.pensamento_disponivel = 1;
+        snprintf(chat.pensamento_rota,
+                 sizeof(chat.pensamento_rota), "conta");
+        snprintf(chat.pensamento_estilo,
+                 sizeof(chat.pensamento_estilo), "normal");
+        snprintf(chat.pensamento_plano,
+                 sizeof(chat.pensamento_plano), "somar direto");
+        chat.calculo_conferiu = 1;
+        chat.calculo_veredito = MC_VEREDITO_CORRIGE;
+        chat.calculo_corrigiu = 1;
+        snprintf(chat.calculo_explicacao,
+                 sizeof(chat.calculo_explicacao), "corrigido");
+        chat.imaginacao_gerou = 1;
+        snprintf(chat.imaginacao_conceitos,
+                 sizeof(chat.imaginacao_conceitos), "gato, noite");
+        CHECA(srv_build_chat_json(&chat, &sim, json,
+                                  sizeof(json)) == 0);
+        CHECA(strstr(json, "\"pensamento_modelo\"") != NULL);
+        CHECA(strstr(json, "\"rota\":\"conta\"") != NULL);
+        CHECA(strstr(json, "\"veredito\":\"corrige\"") != NULL);
+        CHECA(strstr(json, "\"imaginacao\"") != NULL);
+        CHECA(strstr(json, "\"conceitos\":\"gato, noite\"") != NULL);
+    }
+
+    /* Peças treinadas no cwd (~/ABR): rota de verdade no turno.
+     * Sem os .bin, esta parte é pulada — o fallback já foi
+     * provado acima e a suíte não depende de checkpoint. */
+    {
+        ModelosPecas pecas;
+        unsetenv("ABR_MODELOS");
+        if (modelos_carregar(&pecas, "conversa.bin", 1) == 3) {
+            modelos_ligar(&pecas, &eng);
+            /* Rota conta força o cálculo mesmo sem a regra
+             * reconhecer a fala como conta. */
+            CHECA(chat_reply(&eng, "37+48 quanto dá?", &r) == 0);
+            CHECA(r.pensamento_disponivel == 1);
+            CHECA(strcmp(r.pensamento_rota, "conta") == 0);
+            CHECA(r.pensamento_estilo[0] != '\0' &&
+                  r.pensamento_plano[0] != '\0');
+            CHECA(r.conta == 1);
+            CHECA(strcmp(r.answer, "37 + 48 = 85, Senhor.") == 0);
+            /* Rota imaginação gera a grade no ChatReply. */
+            CHECA(chat_reply(&eng,
+                             "imagina um gato na janela à noite",
+                             &r) == 0);
+            CHECA(strcmp(r.pensamento_rota, "imaginacao") == 0);
+            CHECA(r.imaginacao_gerou == 1);
+            CHECA(strstr(r.imaginacao_conceitos, "gato") != NULL);
+            /* Conceito desconhecido: honesto, sem inventar. */
+            CHECA(chat_reply(&eng, "desenha um dragao", &r) == 0);
+            CHECA(strcmp(r.pensamento_rota, "imaginacao") == 0);
+            CHECA(r.imaginacao_desconhecido == 1);
+            CHECA(r.nao_sei == 1);
+            CHECA(strstr(r.answer, "Não conheço esse conceito") !=
+                  NULL);
+            /* Rota imaginação errada sem pedido na fala não
+             * sequestra a resposta (harness: emoção regrediu). */
+            CHECA(chat_reply(&eng, "me conta como anda seu humor",
+                             &r) == 0);
+            CHECA(strstr(r.answer, "Não conheço esse conceito") ==
+                  NULL);
+            /* Conta AFIRMADA errada (bug 2026-12-16): o "="
+             * quebrava o sinal do pensamento e a geração livre
+             * respondia sopa sem corrigir. Agora o pensamento
+             * retenta com "=" normalizado (rota conta) e a
+             * âncora da conta afirmada força a conferência. */
+            CHECA(chat_reply(&eng, "37+48=86, certo?", &r) == 0);
+            CHECA(r.pensamento_disponivel == 1);
+            CHECA(strcmp(r.pensamento_rota, "conta") == 0);
+            CHECA(r.conta == 1 && r.calculo_corrigiu == 1);
+            CHECA(r.calculo_veredito == MC_VEREDITO_CORRIGE);
+            CHECA(strstr(r.answer, "= 85") != NULL);
+            CHECA(strstr(r.answer, "não 86") != NULL);
+            /* Afirmada certa confirma, não corrige. */
+            CHECA(chat_reply(&eng, "37+48=85, certo?", &r) == 0);
+            CHECA(r.calculo_veredito == MC_VEREDITO_CONFERE);
+            CHECA(strstr(r.answer, "Certo, Senhor") != NULL);
+            CHECA(strstr(r.answer, "= 85") != NULL);
+            /* Outras operações afirmadas erradas também. */
+            CHECA(chat_reply(&eng, "6x7=41, certo?", &r) == 0);
+            CHECA(strstr(r.answer, "= 42") != NULL);
+            CHECA(strstr(r.answer, "não 41") != NULL);
+            CHECA(chat_reply(&eng, "10/0=0, certo?", &r) == 0);
+            CHECA(strstr(r.answer, "zero") != NULL);
+            cog_usar_pensamento(&eng, NULL);
+            cog_usar_calculo(&eng, NULL);
+            cog_usar_imaginacao(&eng, NULL);
+            modelos_liberar(&pecas);
+        } else {
+            printf("ok: (sem .bin treinados no cwd — rota real "
+                   "pulada, fallback já provado)\n");
+            modelos_liberar(&pecas);
+        }
+    }
+
+    mem_free(&mem);
+    kb_free(&kb);
+}
+
 int main(void)
 {
     printf("ABR — testes da v0.9.3\n\n");
@@ -9091,6 +9357,7 @@ int main(void)
     teste_contexto_memoria();
     teste_emocao();
     teste_preferencia();
+    teste_modelos_turno();
     limpa_temporarios_teste();
     printf("\n%d ok, %d falharam\n", checks_ok, checks_fail);
     if (checks_fail == 0) {

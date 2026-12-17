@@ -874,6 +874,9 @@ int cog_init(CogEngine *e, KnowledgeBase *kb, Memory *mem,
     e->brain = NULL;
     e->nucleo5 = NULL;
     e->cerebro = NULL;
+    e->pensamento = NULL;
+    e->calculo = NULL;
+    e->imaginacao = NULL;
     e->identity = NULL;
     e->log_path = NULL;
     e->bio_vm_associacoes = 0;
@@ -930,6 +933,27 @@ void cog_usar_cerebro(CogEngine *e, CerebroGen *cg)
     if (!e)
         return;
     e->cerebro = cg;
+}
+
+void cog_usar_pensamento(CogEngine *e, ModeloPensamento *mp)
+{
+    if (!e)
+        return;
+    e->pensamento = mp;
+}
+
+void cog_usar_calculo(CogEngine *e, ModeloCalculo *mc)
+{
+    if (!e)
+        return;
+    e->calculo = mc;
+}
+
+void cog_usar_imaginacao(CogEngine *e, ModeloImaginacao *mi)
+{
+    if (!e)
+        return;
+    e->imaginacao = mi;
 }
 
 int cog_ask(CogEngine *e, const char *question, CogAnswer *ans)

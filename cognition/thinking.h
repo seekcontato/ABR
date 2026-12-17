@@ -32,6 +32,9 @@
 #include <stddef.h>
 #include "cognition/cerebro_humano.h"
 #include "cognition/emocao.h"
+#include "cognition/modelo_calculo.h"
+#include "cognition/modelo_imaginacao.h"
+#include "cognition/modelo_pensamento.h"
 #include "cognition/preferencia.h"
 #include "core/brain.h"
 #include "core/nucleo5.h"
@@ -130,6 +133,16 @@ typedef struct {
                                      * não-NULL = o modelo mora no
                                      * núcleo e a geração nasce dele
                                      * (só modo caracteres) */
+    ModeloPensamento *pensamento;   /* NULL = peça desligada: o
+                                     * turno declara o fallback e a
+                                     * linguagem segue como hoje
+                                     * (quatro modelos pequenos) */
+    ModeloCalculo *calculo;         /* NULL = peça desligada: a
+                                     * resposta gerada sai sem a
+                                     * conferência dígito a dígito */
+    ModeloImaginacao *imaginacao;   /* NULL = peça desligada: rota
+                                     * de imaginação declara o
+                                     * limite, não inventa grade */
     const Identity *identity;       /* NULL = sem identidade
                                      * formalizada ("quem é você?"
                                      * segue o caminho de antes) */
@@ -159,6 +172,16 @@ void cog_usar_nucleo5(CogEngine *e, Nucleo5 *n);
  * gera com o núcleo (o modelo importado), não com a tabela. `cg`
  * NULL desliga (volta a tabela). O motor não é dono do gerador. */
 void cog_usar_cerebro(CogEngine *e, CerebroGen *cg);
+
+/* Liga as peças dos quatro modelos pequenos ao motor (o motor não
+ * é dono de nenhuma; quem hospeda carrega os .bin e libera).
+ * NULL desliga a peça: desplugar é honestidade, não invenção —
+ * sem pensamento o sinal vem em fallback declarado, sem cálculo a
+ * resposta gerada não é conferida, sem imaginação nenhuma grade
+ * é fingida. Ver cognition/modelos_ligacao.h (carga nos hosts). */
+void cog_usar_pensamento(CogEngine *e, ModeloPensamento *mp);
+void cog_usar_calculo(CogEngine *e, ModeloCalculo *mc);
+void cog_usar_imaginacao(CogEngine *e, ModeloImaginacao *mi);
 
 /* Anexa a identidade formalizada ao motor (NULL desanexa): com
  * ela, "quem é você?" / "o que é você?" respondem com a

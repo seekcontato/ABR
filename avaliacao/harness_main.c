@@ -1,7 +1,12 @@
 /* harness_main.c — binário abr-harness: matriz forma vs
  * significado. Uso:
  *   abr-harness data/sondas.txt data/dataset-v3-treino.txt \
- *       [modelo] [conceitos]
+ *       [modelo] [conceitos] [--modelos|--sem-modelos]
+ * Ablação dos quatro modelos pequenos no turno: --modelos liga
+ * pensamento/cálculo/imaginação (carrega os .bin da pasta do
+ * modelo, do cwd ou de ~/workspace), --sem-modelos desliga;
+ * sem flag vale ABR_MODELOS (padrão ligado). Rodar dos dois
+ * jeitos e comparar a matriz é a medição com/sem.
  * Sonda cuja pergunta aparece no corpus é vazada (dedup) e não
  * conta: medir memorização como se fosse significado é fraude. */
 #include <stdio.h>
@@ -36,10 +41,24 @@ int main(int argc, char **argv)
     char bloco[8192] = "";
     char linha[2048];
 
+    /* Flags de ablação em qualquer posição; o resto continua
+     * posicional (sondas, corpus, modelo, conceitos). */
+    {
+        int i, j = 1;
+        for (i = 1; i < argc; i++) {
+            if (strcmp(argv[i], "--modelos") == 0)
+                abr_harness_definir_modelos(1);
+            else if (strcmp(argv[i], "--sem-modelos") == 0)
+                abr_harness_definir_modelos(0);
+            else
+                argv[j++] = argv[i];
+        }
+        argc = j;
+    }
     if (argc < 3) {
         fprintf(stderr,
                 "uso: abr-harness <sondas.txt> <corpus.txt> "
-                "[modelo] [conceitos]\n");
+                "[modelo] [conceitos] [--modelos|--sem-modelos]\n");
         return 2;
     }
     corpus = sonda_corpus_carregar(argv[2]);
