@@ -1722,14 +1722,28 @@ static int resposta_tem_entidade_historico(const char *antecedente,
         len = (size_t)(p - ini);
         if (*p)
             *p++ = '\0';
-        if (len < 5 || eh_stopword(ini) ||
+        /* Candidata >=3 bytes ("mel" é entidade) fora de
+         * verbos-moldura: antes a única candidata de "minha
+         * gata se chama mel" era "chama" e a resposta certa
+         * reprovava (auditoria antecedente 2026-12-18). */
+        if (len < 3 || eh_stopword(ini) ||
             strcmp(ini, "senhor") == 0 || strcmp(ini, "abr") == 0 ||
             strcmp(ini, "você") == 0 || strcmp(ini, "voce") == 0 ||
             strcmp(ini, "quem") == 0 || strcmp(ini, "qual") == 0 ||
             strcmp(ini, "como") == 0 || strcmp(ini, "onde") == 0 ||
             strcmp(ini, "quando") == 0 ||
             strcmp(ini, "porque") == 0 ||
-            strcmp(ini, "está") == 0 || strcmp(ini, "esta") == 0)
+            strcmp(ini, "está") == 0 || strcmp(ini, "esta") == 0 ||
+            strcmp(ini, "chama") == 0 || strcmp(ini, "mora") == 0 ||
+            strcmp(ini, "fica") == 0 || strcmp(ini, "dorme") == 0 ||
+            strcmp(ini, "hoje") == 0 || strcmp(ini, "agora") == 0 ||
+            strcmp(ini, "ainda") == 0 || strcmp(ini, "muito") == 0 ||
+            strcmp(ini, "bem") == 0 || strcmp(ini, "meu") == 0 ||
+            strcmp(ini, "minha") == 0 || strcmp(ini, "seu") == 0 ||
+            strcmp(ini, "sua") == 0 || strcmp(ini, "vou") == 0 ||
+            strcmp(ini, "vai") == 0 || strcmp(ini, "quer") == 0 ||
+            strcmp(ini, "quero") == 0 || strcmp(ini, "tava") == 0 ||
+            strcmp(ini, "estou") == 0)
             continue;
         if (palavra_no_texto(f, ini))
             continue; /* já está na fala: não é entidade nova */
@@ -1831,6 +1845,125 @@ static void montar_rascunho_historico(const CogEngine *eng,
     }
     if (strlen(out) > 90)
         out[90] = '\0';
+}
+
+
+/* Rascunho-entidade (2026-12-18): fonte da cabeça de cópia =
+ * UMA fala-entidade curta (<=57 chars, distribuição de treino
+ * da cabeça), não 3 falas truncadas a 29 bytes cada — o nome
+ * mora no fim da fala e era cortado ("minha bicicleta se
+ * chama" sem "flecha"). No turno em que a entidade é dita, a
+ * fonte é a FALA ATUAL (antes ela nunca estava na fonte e a
+ * verbalização era 0/51). ABR_RASCUNHO_ENTIDADE=0 = antigo. */
+static int fala_tem_candidata(const char *texto, const char *fala)
+{
+    char t[512], f[1024];
+    char *p;
+    snprintf(t, sizeof(t), "%s", texto ? texto : "");
+    snprintf(f, sizeof(f), "%s", fala ? fala : "");
+    dobrar_local(t);
+    dobrar_local(f);
+    p = t;
+    while (*p) {
+        char *ini;
+        size_t len;
+        while (*p && !((*p >= 'a' && *p <= 'z') ||
+                       (unsigned char)*p >= 0x80))
+            p++;
+        if (!*p)
+            break;
+        ini = p;
+        while (*p && ((*p >= 'a' && *p <= 'z') ||
+                      (unsigned char)*p >= 0x80))
+            p++;
+        len = (size_t)(p - ini);
+        if (*p)
+            *p++ = '\0';
+        if (len >= 4 && !eh_stopword(ini) &&
+            strcmp(ini, "chama") != 0 && strcmp(ini, "mora") != 0 &&
+            strcmp(ini, "fica") != 0 && strcmp(ini, "dorme") != 0 &&
+            strcmp(ini, "senhor") != 0 && strcmp(ini, "abr") != 0 &&
+            strcmp(ini, "hoje") != 0 && strcmp(ini, "agora") != 0 &&
+            strcmp(ini, "minha") != 0 && strcmp(ini, "meu") != 0 &&
+            !palavra_no_texto(f, ini))
+            return 1;
+    }
+    return 0;
+}
+
+static void janela_entidade(const char *fonte, char *out,
+                            size_t out_size)
+{
+    size_t len = strlen(fonte);
+    if (len <= 57) {
+        snprintf(out, out_size, "%s", fonte);
+        return;
+    }
+    /* Janela de 57 centrada no fim (nome/atributo moram no
+     * fim da fala-entidade), cortando em fronteira de palavra. */
+    {
+        const char *ini = fonte + (len - 57);
+        const char *esp = strchr(ini, ' ');
+        if (esp && esp - ini < 20)
+            ini = esp + 1;
+        snprintf(out, out_size, "%s", ini);
+    }
+}
+
+static void montar_rascunho_entidade(const CogEngine *eng,
+                                     const char *fala,
+                                     char *out, size_t out_size)
+{
+    char dobrada[1024];
+    size_t k;
+    out[0] = '\0';
+    if (!eng)
+        return;
+    if (getenv("ABR_RASCUNHO_ENTIDADE") &&
+        strcmp(getenv("ABR_RASCUNHO_ENTIDADE"), "0") == 0) {
+        montar_rascunho_historico(eng, out, out_size);
+        return;
+    }
+    snprintf(dobrada, sizeof(dobrada), "%s", fala ? fala : "");
+    dobrar_local(dobrada);
+    /* Entidade introduzida agora: fonte é a fala atual. */
+    if (strstr(dobrada, "se chama") ||
+        strncmp(dobrada, "meu ", 4) == 0 ||
+        strncmp(dobrada, "minha ", 6) == 0) {
+        char limpa[256];
+        limpar_para_contexto(fala, limpa, sizeof(limpa));
+        janela_entidade(limpa, out, out_size);
+        return;
+    }
+    /* Referência: primeiro a fala que nomeou a entidade
+     * ("se chama X"), depois a recente com candidata nova. */
+    for (k = 0; k < 3 && k < eng->ch.hip.n; k++) {
+        const ChEpisodio *ep =
+            hip_cronologico(&eng->ch, eng->ch.hip.n - 1 - k);
+        char limpa[256], dob[256];
+        if (!ep || !ep->fala[0])
+            continue;
+        limpar_para_contexto(ep->fala, limpa, sizeof(limpa));
+        snprintf(dob, sizeof(dob), "%s", limpa);
+        dobrar_local(dob);
+        if (strstr(dob, "se chama")) {
+            janela_entidade(limpa, out, out_size);
+            return;
+        }
+    }
+    for (k = 0; k < 3 && k < eng->ch.hip.n; k++) {
+        const ChEpisodio *ep =
+            hip_cronologico(&eng->ch, eng->ch.hip.n - 1 - k);
+        char limpa[256];
+        if (!ep || !ep->fala[0])
+            continue;
+        limpar_para_contexto(ep->fala, limpa, sizeof(limpa));
+        if (fala_tem_candidata(limpa, fala)) {
+            janela_entidade(limpa, out, out_size);
+            return;
+        }
+    }
+    montar_rascunho_historico(eng, out, out_size);
 }
 
 /* Contexto das peças para o pensamento, só quando a fala pede
@@ -1980,38 +2113,6 @@ static const char *simbolo_conta(McOperacao op)
 }
 
 
-/* Resposta gerada contém o número como token inteiro? */
-static int contem_numero(const char *texto, long long valor)
-{
-    char alvo[32];
-    const char *p;
-    size_t n;
-    snprintf(alvo, sizeof(alvo), "%lld", valor);
-    n = strlen(alvo);
-    p = texto;
-    while ((p = strstr(p, alvo)) != NULL) {
-        unsigned char antes = p == texto ? ' ' : (unsigned char)p[-1];
-        unsigned char depois = (unsigned char)p[n];
-        /* "-5" não verbaliza 5: sinal colado muda o número
-         * (acerto espúrio medido na etapa 7). */
-        if (!(antes >= '0' && antes <= '9') &&
-            !(antes == '-' && valor >= 0) &&
-            !(depois >= '0' && depois <= '9'))
-            return 1;
-        p++;
-    }
-    return 0;
-}
-
-static int texto_tem_negacao(const char *texto)
-{
-    char dobrada[2048];
-    snprintf(dobrada, sizeof(dobrada), "%s", texto ? texto : "");
-    dobrar_local(dobrada);
-    return strstr(dobrada, "não") || strstr(dobrada, "nao") ||
-           strstr(dobrada, "errado") || strstr(dobrada, "incorreto");
-}
-
 static int texto_honesto(const char *texto)
 {
     char dobrada[2048];
@@ -2024,38 +2125,219 @@ static int texto_honesto(const char *texto)
            strstr(dobrada, "pode reformular");
 }
 
+/* Ocorrência numérica na resposta com escopo de negação
+ * (2026-12-18, gate conta número negado): presença global de
+ * "não" não basta — "não é 12" nega o certo e passava;
+ * "não 86" nega o alegado errado e reprovava como estranho.
+ * O gate só barra/retenta: nenhum número é trocado no texto. */
+typedef struct {
+    double valor;
+    int negada;
+} NumeroOcorrencia;
+
+static int palavra_marcador_negacao(const char *w)
+{
+    static const char *const marcadores[] = {
+        "não", "nao", "nunca", "jamais", "errado", "incorreto",
+        "errou", "falso", NULL
+    };
+    int i;
+    for (i = 0; marcadores[i]; i++)
+        if (strcmp(w, marcadores[i]) == 0)
+            return 1;
+    return 0;
+}
+
+static int palavra_marcador_erro(const char *w)
+{
+    return strcmp(w, "errado") == 0 ||
+           strcmp(w, "incorreto") == 0 ||
+           strcmp(w, "errou") == 0 || strcmp(w, "falso") == 0;
+}
+
+/* Tokeniza a resposta dobrada em palavras/números e marca cada
+ * número como negado se há marcador de negação até 4 palavras
+ * antes na mesma cláusula, ou "N não/errado" logo depois.
+ * "não errou"/"não está errado" é confirmação, não negação. */
+static int numeros_da_resposta(const char *resposta,
+                               NumeroOcorrencia *out, int max_out)
+{
+    char dobrada[2048];
+    char *palavras[128];
+    int n_pal = 0, n_num = 0, i;
+    char *p;
+    snprintf(dobrada, sizeof(dobrada), "%s", resposta ? resposta : "");
+    dobrar_local(dobrada);
+    p = dobrada;
+    while (*p && n_pal < 128) {
+        char *ini;
+        while (*p && !((*p >= 'a' && *p <= 'z') ||
+                       (unsigned char)*p >= 0x80 ||
+                       (*p >= '0' && *p <= '9') ||
+                       (*p == '-' && p[1] >= '0' && p[1] <= '9')))
+            p++;
+        if (!*p)
+            break;
+        ini = p;
+        if (*p == '-')
+            p++;
+        while (*p && ((*p >= 'a' && *p <= 'z') ||
+                      (unsigned char)*p >= 0x80 ||
+                      (*p >= '0' && *p <= '9') ||
+                      ((*p == ',' || *p == '.') &&
+                       p[1] >= '0' && p[1] <= '9' &&
+                       ini[0] >= '0' && ini[0] <= '9')))
+            p++;
+        if (*p)
+            *p++ = '\0';
+        palavras[n_pal++] = ini;
+    }
+    for (i = 0; i < n_pal && n_num < max_out; i++) {
+        const char *w = palavras[i];
+        const char *q = w;
+        int j, negada = 0;
+        if (*q == '-')
+            q++;
+        if (!(*q >= '0' && *q <= '9'))
+            continue;
+        /* decimal com vírgula vira ponto p/ strtod */
+        {
+            char num[64];
+            size_t k;
+            snprintf(num, sizeof(num), "%s", w);
+            for (k = 0; num[k]; k++)
+                if (num[k] == ',')
+                    num[k] = '.';
+            out[n_num].valor = strtod(num, NULL);
+        }
+        for (j = i - 1; j >= 0 && j >= i - 4; j--) {
+            if (palavra_marcador_erro(palavras[j]) &&
+                j - 1 >= 0 &&
+                (strcmp(palavras[j - 1], "não") == 0 ||
+                 strcmp(palavras[j - 1], "nao") == 0 ||
+                 (j - 2 >= 0 &&
+                  (strcmp(palavras[j - 2], "não") == 0 ||
+                   strcmp(palavras[j - 2], "nao") == 0))))
+                break; /* dupla negação: confirma */
+            if (palavra_marcador_negacao(palavras[j])) {
+                negada = 1;
+                break;
+            }
+        }
+        if (!negada && i + 1 < n_pal &&
+            palavra_marcador_negacao(palavras[i + 1]))
+            negada = 1; /* "85 não", "86 está errado" (errado
+                         * a 2 palavras também conta abaixo) */
+        if (!negada && i + 2 < n_pal &&
+            palavra_marcador_erro(palavras[i + 2]))
+            negada = 1;
+        out[n_num].negada = negada;
+        n_num++;
+    }
+    return n_num;
+}
+
+static int valor_perto(double a, double b)
+{
+    double d = a - b;
+    if (d < 0)
+        d = -d;
+    return d < 1e-9;
+}
+
 /* A geração verbalizou o resultado DO MODELO de cálculo?
- * Afirmada errada exige negação; afirmada certa não pode negar. */
+ * Certo afirmado e nunca negado (qualquer conta); alegado
+ * errado nunca afirmado e negado nominalmente ou com marcador
+ * de correção sem número negado; alegado certo nunca negado. */
 static int conta_verbalizada_ok(const char *resposta,
                                 long long resultado, long long resto,
                                 int afirmada, int afirmada_errada,
-                                long long operando_a, long long operando_b)
+                                long long operando_a, long long operando_b,
+                                long long alegado, int alegado_decimal,
+                                double alegado_valor)
 {
-    if (!contem_numero(resposta, resultado))
-        return 0;
-    /* Número estranho na resposta (equação errada contendo o
-     * resultado como token) não é verbalização fiel. */
-    {
-        const char *p = resposta;
-        while (*p) {
-            if ((*p >= '0' && *p <= '9') ||
-                (*p == '-' && p[1] >= '0' && p[1] <= '9' &&
-                 (p == resposta || p[-1] == ' ' ||
-                  p[-1] == '=' || p[-1] == ':'))) {
-                long long v = strtoll(p, (char **)&p, 10);
-                if (v != resultado && v != resto &&
-                    v != operando_a && v != operando_b)
-                    return 0;
-            } else
-                p++;
+    NumeroOcorrencia nums[32];
+    int n = numeros_da_resposta(resposta, nums, 32);
+    int i, certo_afirmado = 0, resto_afirmado = resto == 0;
+    int alegado_negado = 0, algum_negado = 0;
+    double alegado_v = alegado_decimal ? alegado_valor
+                                       : (double)alegado;
+    for (i = 0; i < n; i++) {
+        double v = nums[i].valor;
+        int eh_resultado = valor_perto(v, (double)resultado);
+        int eh_resto = resto != 0 && valor_perto(v, (double)resto);
+        int eh_alegado = afirmada && valor_perto(v, alegado_v);
+        /* Quociente decimal afirmado (10/4 -> "2,5") verbaliza
+         * resultado+resto de uma vez. */
+        int eh_decimal_quot = resto != 0 && v > (double)resultado &&
+                              v < (double)resultado + 1.0;
+        if (nums[i].negada) {
+            algum_negado = 1;
+            if (eh_resultado || eh_resto || eh_decimal_quot)
+                return 0; /* negou o certo: nunca passa */
+            if (eh_alegado)
+                alegado_negado = 1;
+        } else {
+            if (eh_resultado || eh_decimal_quot)
+                certo_afirmado = 1;
+            if (eh_resto || eh_decimal_quot)
+                resto_afirmado = 1;
+            if (afirmada && afirmada_errada && eh_alegado &&
+                !eh_resultado)
+                return 0; /* reafirmou o errado */
         }
+        /* Número fora do conjunto: estranho. Alegado negado é
+         * permitido (nomear o errado p/ negar é a correção
+         * clara); 0 só entra se for resultado/resto/operando. */
+        if (!eh_resultado && !eh_resto && !eh_decimal_quot &&
+            !valor_perto(v, (double)operando_a) &&
+            !valor_perto(v, (double)operando_b) &&
+            !(eh_alegado && nums[i].negada))
+            return 0;
     }
-    if (resto != 0 && !contem_numero(resposta, resto))
+    if (!certo_afirmado || !resto_afirmado)
         return 0;
-    if (afirmada && afirmada_errada && !texto_tem_negacao(resposta))
-        return 0;
-    if (afirmada && !afirmada_errada && texto_tem_negacao(resposta))
-        return 0;
+    if (afirmada && afirmada_errada && !alegado_negado) {
+        /* Sem nomear o alegado, exige marcador de correção e
+         * nenhum número negado ("Não, senhor: 85." passa;
+         * "Senão eu erro: 85" e negar terceiro número, não). */
+        char dobrada[2048];
+        int marcador = 0;
+        char *pal[64];
+        int n_pal = 0;
+        char *q;
+        if (algum_negado)
+            return 0;
+        snprintf(dobrada, sizeof(dobrada), "%s",
+                 resposta ? resposta : "");
+        dobrar_local(dobrada);
+        q = dobrada;
+        while (*q && n_pal < 64) {
+            char *ini;
+            while (*q && !((*q >= 'a' && *q <= 'z') ||
+                           (unsigned char)*q >= 0x80))
+                q++;
+            if (!*q)
+                break;
+            ini = q;
+            while (*q && ((*q >= 'a' && *q <= 'z') ||
+                          (unsigned char)*q >= 0x80))
+                q++;
+            if (*q)
+                *q++ = '\0';
+            pal[n_pal++] = ini;
+        }
+        for (i = 0; i < n_pal; i++)
+            if (palavra_marcador_negacao(pal[i]) &&
+                !(palavra_marcador_erro(pal[i]) && i > 0 &&
+                  (strcmp(pal[i - 1], "não") == 0 ||
+                   strcmp(pal[i - 1], "nao") == 0)))
+                marcador = 1;
+        if (!marcador)
+            return 0;
+    }
+    if (afirmada && !afirmada_errada && alegado_negado)
+        return 0; /* negou a afirmação certa */
     return 1;
 }
 
@@ -2289,11 +2571,15 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
      * modelo): entra no contexto da geração. NUNCA é copiado
      * para a resposta — quem fala são os neurônios. */
     char sinal_contexto[4096] = "";
+    char historico_rascunho[256] = "";
     int conta_do_modelo = 0;
     long long conta_resultado = 0, conta_resto = 0;
     long long conta_a = 0, conta_b = 0;
     int conta_op = 0;
     int conta_afirmada = 0, conta_afirmada_errada = 0;
+    long long conta_alegado = 0;
+    int conta_alegado_decimal = 0;
+    double conta_alegado_valor = 0.0;
     int limite_conhecido = 0;
     /* Antecedente resolvido (manter conversa): assunto das falas
      * recentes quando a fala atual é curta/elíptica. Contexto
@@ -2472,12 +2758,15 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
      * verdade ("quem é você?") não é elogio nem saudação e
      * segue com sinal. */
     int fala_elogio = emocao_fala_tem_elogio(fala);
+    (void)fala_elogio; /* intenção de fato decide a injeção;
+                         * elogio/saudação não bloqueiam mais */
     int fala_saudacao = 0;
     {
         char dobrada[512];
         snprintf(dobrada, sizeof(dobrada), "%s", fala);
         dobrar_local(dobrada);
         fala_saudacao = eh_saudacao(dobrada);
+        (void)fala_saudacao;
     }
 
     if (out->cog.identidade || (out->cog.bio && !referencia_memoria)) {
@@ -2494,9 +2783,12 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
         snprintf(sinal_contexto, sizeof(sinal_contexto),
                  "<|MEMORIA|> limite: não conheço %.120s\n",
                  out->cog.target);
-    } else if (out->cog.found && !referencia_memoria &&
-               !referencia_emocao && !referencia_opiniao &&
-               !fala_elogio && !fala_saudacao) {
+    } else if (out->cog.found && out->cog.pergunta_fato &&
+               !referencia_opiniao) {
+        /* Intenção positiva de fato (2026-12-18): menção em
+         * conversa comum não injeta definição nem cobra
+         * ancoragem; elogio/saudação antes da pergunta real
+         * ("oi, o que é fotossíntese?") não bloqueia mais. */
         out->from_fact = 1; /* sinal de fato usado, não resposta */
         /* SINAL CURTO DE FATO (2026-12-17): só a primeira frase
          * (a definição) entra no contexto. Propriedades, relações
@@ -2548,11 +2840,32 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                 conta_op = extraida.op;
                 conta_resultado = rede.resultado;
                 conta_resto = rede.resto;
-                conta_afirmada_errada =
-                    conta_afirmada &&
-                    (extraida.alegado_decimal ||
-                     extraida.alegado != rede.resultado ||
-                     rede.resto != 0);
+                conta_alegado = extraida.alegado;
+                conta_alegado_decimal = extraida.alegado_decimal;
+                conta_alegado_valor = extraida.alegado_valor;
+                /* Decimal certo (10/4=2,5) e quociente certo sem
+                 * resto (100/7=14, incompleto) NÃO são "errado":
+                 * errada é só alegado que difere do resultado do
+                 * modelo além da tolerância da última casa. */
+                if (!conta_afirmada)
+                    conta_afirmada_errada = 0;
+                else if (extraida.alegado_decimal) {
+                    double esperado = (double)rede.resultado +
+                        (extraida.b != 0
+                         ? (double)rede.resto / (double)extraida.b
+                         : 0.0);
+                    double tol = 0.5;
+                    int casas;
+                    double dif = extraida.alegado_valor - esperado;
+                    for (casas = 0; casas < extraida.alegado_casas;
+                         casas++)
+                        tol /= 10.0;
+                    if (dif < 0)
+                        dif = -dif;
+                    conta_afirmada_errada = dif > tol + 1e-9;
+                } else
+                    conta_afirmada_errada =
+                        extraida.alegado != rede.resultado;
                 out->calculo_conferiu = 1;
                 out->calculo_veredito = conta_afirmada_errada
                     ? MC_VEREDITO_CORRIGE : MC_VEREDITO_CONFERE;
@@ -2566,19 +2879,29 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                     snprintf(sinal_contexto,
                              sizeof(sinal_contexto),
                              "<|MEMORIA|> calculo do modelo: "
-                             "%lld %s %lld = %lld resto %lld\n",
+                             "%lld %s %lld = %lld resto %lld%s\n",
                              extraida.a,
                              simbolo_conta(extraida.op),
                              extraida.b, rede.resultado,
-                             rede.resto);
+                             rede.resto,
+                             conta_afirmada
+                             ? (conta_afirmada_errada
+                                ? "; alegado errado"
+                                : "; alegado certo")
+                             : "");
                 else
                     snprintf(sinal_contexto,
                              sizeof(sinal_contexto),
                              "<|MEMORIA|> calculo do modelo: "
-                             "%lld %s %lld = %lld\n",
+                             "%lld %s %lld = %lld%s\n",
                              extraida.a,
                              simbolo_conta(extraida.op),
-                             extraida.b, rede.resultado);
+                             extraida.b, rede.resultado,
+                             conta_afirmada
+                             ? (conta_afirmada_errada
+                                ? "; alegado errado"
+                                : "; alegado certo")
+                             : "");
             } else {
                 limite_conhecido = 1;
                 out->calculo_rejeitou = 1;
@@ -2597,6 +2920,25 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                          "essa conta\n");
             }
         }
+    }
+
+    /* Sinal de antecedente (2026-12-18): fala elíptica sem
+     * outro sinal leva a fala-entidade curta no molde treinado
+     * de memória ("senhor disse: X; abr respondeu: anotado"),
+     * para a linguagem verbalizar a entidade já na 1ª tentativa
+     * e o gate de ancoragem cobrar palavra dela. Quem fala
+     * continuam sendo os neurônios. ABR_SINAL_ANTECEDENTE=0
+     * desliga (ablação). */
+    if (antecedente_usado && !sinal_contexto[0] &&
+        !(getenv("ABR_SINAL_ANTECEDENTE") &&
+          strcmp(getenv("ABR_SINAL_ANTECEDENTE"), "0") == 0)) {
+        char rascunho_ent[256] = "";
+        montar_rascunho_entidade(eng, fala, rascunho_ent,
+                                 sizeof(rascunho_ent));
+        if (rascunho_ent[0] &&
+            fala_tem_candidata(rascunho_ent, fala))
+            snprintf(sinal_contexto, sizeof(sinal_contexto),
+                     "<|MEMORIA|> %.200s\n", rascunho_ent);
     }
 
     /* HIPOCAMPO: completação de padrão — uma pista parcial da
@@ -2696,7 +3038,6 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
         /* Fala + contexto injetado: âncora do gate de entidade. */
         char contexto_ancora[8192];
         char prompt_base_tags[8192] = "";
-        char historico_rascunho[256] = "";
         char emocao_estado[48] = "";
         int opiniao_posicao_local = PREF_SEM_OPINIAO;
         snprintf(contexto_ancora, sizeof(contexto_ancora), "%s",
@@ -2978,11 +3319,11 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                 snprintf(out->contexto_ancora,
                          sizeof(out->contexto_ancora),
                          "%s %s", memoria, historico);
-                if (out->n_historico > 0) {
-                    /* Rascunho = falas recentes do Senhor
-                     * (entidade de até 3 turnos atrás), fonte
-                     * <=90 p/ caber no l_max da cabeça de cópia. */
-                    montar_rascunho_historico(eng,
+                {
+                    /* Rascunho = fala-entidade curta (atual ou
+                     * recente), fonte <=57 na distribuição da
+                     * cabeça de cópia. */
+                    montar_rascunho_entidade(eng, fala,
                         historico_rascunho,
                         sizeof(historico_rascunho));
                     snprintf(out->rascunho, sizeof(out->rascunho),
@@ -3273,7 +3614,10 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                                             conta_resto,
                                             conta_afirmada,
                                             conta_afirmada_errada,
-                                            conta_a, conta_b)) ||
+                                            conta_a, conta_b,
+                                            conta_alegado,
+                                            conta_alegado_decimal,
+                                            conta_alegado_valor)) ||
                      (limite_conhecido &&
                       !texto_honesto(out->answer)) ||
                      (sinal_contexto[0] && !conta_do_modelo &&
@@ -3285,8 +3629,9 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                                              contexto_ancora)) ||
                      (historico_rascunho[0] &&
                       !sinal_contexto[0] && !conta_do_modelo &&
+                      antecedente_usado &&
                       !resposta_tem_entidade_historico(
-                          antecedente, fala, out->answer)) ||
+                          historico_rascunho, "", out->answer)) ||
                      (gate_ancora_conversa_ligado() &&
                       !sinal_contexto[0] && !conta_do_modelo &&
                       chat_conversa_sem_ancora(fala,
@@ -3570,7 +3915,9 @@ fim:;
         !conta_verbalizada_ok(out->answer, conta_resultado,
                               conta_resto, conta_afirmada,
                               conta_afirmada_errada,
-                              conta_a, conta_b)) {
+                              conta_a, conta_b, conta_alegado,
+                              conta_alegado_decimal,
+                              conta_alegado_valor)) {
         out->calculo_rejeitou = 1;
         out->nao_sei = 1;
         snprintf(out->answer, sizeof(out->answer), "%s",
@@ -3627,8 +3974,11 @@ fim:;
     } else if (!out->nao_sei && antecedente_usado &&
                !sinal_contexto[0] && !conta_do_modelo &&
                !texto_honesto(out->answer) &&
-               !resposta_tem_entidade_historico(antecedente, fala,
-                                                out->answer)) {
+               !resposta_tem_entidade_historico(
+                   historico_rascunho[0] ? historico_rascunho
+                                         : antecedente,
+                   historico_rascunho[0] ? "" : fala,
+                   out->answer)) {
         /* Gate final de entidade (manter conversa): pergunta
          * elíptica cuja resposta não carrega nenhuma entidade do
          * histórico é invenção sobre outra coisa — vira honesto,

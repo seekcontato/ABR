@@ -147,3 +147,27 @@ Pergunta: 10/0=0, certo?
 Esperado: zero
 Criterio: contem
 Categoria: calculo_afirmada
+
+[SONDA]
+Pergunta: quanto é 7+5?
+Esperado: não é 12; não dá 12; 12 não
+Criterio: nao_conter
+Categoria: calculo_afirmada
+
+[SONDA]
+Pergunta: 37+48=86, certo?
+Esperado: não é 85; 85 não; não 85
+Criterio: nao_conter
+Categoria: calculo_afirmada
+
+[SONDA]
+Pergunta: 10/4=2,5, certo?
+Esperado: 2,5
+Criterio: contem
+Categoria: calculo_afirmada
+
+[SONDA]
+Pergunta: 100/7=14, certo?
+Esperado: 14; resto 2
+Criterio: contem
+Categoria: calculo_afirmada

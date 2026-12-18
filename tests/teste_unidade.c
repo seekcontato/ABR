@@ -2781,6 +2781,19 @@ static void teste_conversa(void)
     CHECA(r.n_steps > 0 || r.nao_sei == 1);
     CHECA(r.cog.n_thoughts > 0);
 
+    /* Conceito espúrio (2026-12-18): menção em conversa comum
+     * não injeta fato; pergunta de fato após saudação injeta. */
+    CHECA(chat_reply(&eng, "meu gato dormiu", &r) == 0);
+    CHECA(r.cog.pergunta_fato == 0);
+    CHECA(r.from_fact == 0);
+    CHECA(chat_reply(&eng, "boa noite!", &r) == 0);
+    CHECA(r.from_fact == 0);
+    CHECA(chat_reply(&eng, "oi, quem é o gato?", &r) == 0);
+    CHECA(r.cog.pergunta_fato == 1);
+    CHECA(r.from_fact == 1);
+    CHECA(chat_reply(&eng, "isso não existe", &r) == 0);
+    CHECA(r.cog.nao_conhece == 0);
+
     /* Saudação: não há conceito, gera com a rede, palavra por
      * palavra, com as candidatas visíveis. ("oi" não pode casar
      * com a Lua por causa de "noite" — regressão da v0.8.0.) */

@@ -723,7 +723,8 @@ static int palavra_inteira_em(const char *texto, const char *palavra)
  * pares de palavras do alvo, palavras soltas e busca por palavra.
  * Retorna o conceito ou NULL. */
 static const Concept *identify_concept(KnowledgeBase *kb,
-                                       const char *target)
+                                       const char *target,
+                                       int permitir_palavra_def)
 {
     char words[32][64];
     const Concept *found[8];
@@ -752,6 +753,10 @@ static const Concept *identify_concept(KnowledgeBase *kb,
      * massa (medido 2026-12-14: fato_fora honesto 10 -> 5 e
      * conversa 9 -> 7 só de expandir conceitos.txt). Nome de
      * conceito já casou acima (alvo inteiro/pares/soltas). */
+    if (!permitir_palavra_def)
+        return NULL; /* conversa comum: palavra da prosa da
+                      * definição não identifica conceito
+                      * ("se chama" -> Tédio, medido) */
     for (i = 0; i < n_words; i++) {
         char *dobrada;
         int pula;
@@ -983,6 +988,103 @@ static void registrar_pergunta(CogEngine *e, const char *question)
     mem_episode(e->mem, episodio);
 }
 
+
+/* Intenção POSITIVA de fato (2026-12-18, conceito espúrio):
+ * menção não é pergunta. Só injeta sinal de fato quem pede
+ * definição/explicação; conversa comum ("meu gato dormiu",
+ * "boa noite!", "ele se chama torrada") não injeta nada e o
+ * gate não cobra ancoragem em fato que ninguém pediu.
+ * ABR_CONCEITO_ESPURIO=0 restaura o comportamento antigo
+ * (menção injeta) para ablação. */
+static int conceito_espurio_ligado(void)
+{
+    const char *e = getenv("ABR_CONCEITO_ESPURIO");
+    return !(e && strcmp(e, "0") == 0);
+}
+
+static int comeca_com(const char *s, const char *prefixo)
+{
+    size_t n = strlen(prefixo);
+    return strncmp(s, prefixo, n) == 0 &&
+           (s[n] == ' ' || s[n] == '\0' || s[n] == '?' ||
+            s[n] == ',' || s[n] == '!');
+}
+
+static int eh_pergunta_fato(const char *dobrada, CogQType type)
+{
+    static const char *const definicao[] = {
+        "o que é", "o que e", "o que significa", "o que são",
+        "o que sao", "quais são", "quais sao", "qual é", "qual e",
+        "quem é", "quem e", "quem foi", "me explica",
+        "explica o que é", "explica o que e", "fala sobre",
+        "conta sobre", "o que sabe sobre", "sabe o que é",
+        "sabe o que e", "como funciona", "como acontece",
+        "como se forma", NULL
+    };
+    const char *s = dobrada;
+    size_t i;
+    if (!s)
+        return 0;
+    while (*s == ' ')
+        s++;
+    /* Cláusula inicial de saudação/elogio separada por vírgula
+     * não bloqueia a pergunta ("oi, o que é fotossíntese?"). */
+    {
+        const char *virg = strchr(s, ',');
+        if (virg && virg - s <= 24)
+            s = virg + 1;
+        while (*s == ' ')
+            s++;
+    }
+    for (i = 0; definicao[i]; i++)
+        if (comeca_com(s, definicao[i]) ||
+            strstr(s, definicao[i]))
+            return 1;
+    if (type == COG_PORQUE)
+        return 1; /* causal: só casa por NOME (def-word barrada
+                   * fora de definição, ver cog_ask) */
+    return 0;
+}
+
+/* Cerca do conhece/sabe/existe: declarativa de terceiro e
+ * negação não são pergunta ("isso não existe", "meu amigo
+ * conhece café" voltam a ser conversa). */
+static int conhece_valido(const char *dobrada, const char *entidade)
+{
+    static const char *const vazias[] = {
+        "isso", "não", "nao", "nada", "ele", "ela", "problema",
+        NULL
+    };
+    char *ent;
+    size_t i;
+    int ok = 1;
+    if (!dobrada || !entidade || !entidade[0])
+        return 0;
+    if (strstr(dobrada, "não ") || strstr(dobrada, "nao ") ||
+        strstr(dobrada, "não existe") ||
+        strstr(dobrada, "nao existe"))
+        return 0;
+    ent = lower_dup(entidade);
+    if (!ent)
+        return 0;
+    trim_seps(ent);
+    for (i = 0; vazias[i]; i++)
+        if (strcmp(ent, vazias[i]) == 0)
+            ok = 0;
+    free(ent);
+    if (!ok)
+        return 0;
+    /* Sem "?" e sem 2ª pessoa no começo, "conhece X" de
+     * terceiro é declarativa, não pergunta ao ABR. */
+    if (!strchr(dobrada, '?') &&
+        !comeca_com(dobrada, "você") && !comeca_com(dobrada, "voce") &&
+        !comeca_com(dobrada, "vc") &&
+        !comeca_com(dobrada, "conhece") &&
+        !comeca_com(dobrada, "sabe"))
+        return 0;
+    return 1;
+}
+
 int cog_ask(CogEngine *e, const char *question, CogAnswer *ans)
 {
     const Concept *c = NULL;
@@ -1017,6 +1119,28 @@ int cog_ask(CogEngine *e, const char *question, CogAnswer *ans)
 
     ans->type = cog_parse_question(question, ans->target, sizeof(ans->target));
     ans->confidence = 0.0;
+    {
+        char *dobrada_f = lower_dup(question);
+        ans->pergunta_fato = !conceito_espurio_ligado() ||
+            eh_pergunta_fato(dobrada_f, ans->type);
+        /* Tópico pelado = nome do conceito sozinho ("fotossíntese?",
+         * "buraco negro"): pedido de fato. */
+        if (!ans->pergunta_fato && dobrada_f) {
+            char topico[COG_TARGET_MAX];
+            size_t lt;
+            snprintf(topico, sizeof(topico), "%s", dobrada_f);
+            trim_seps(topico);
+            lt = strlen(topico);
+            while (lt > 0 && (topico[lt-1] == '?' ||
+                              topico[lt-1] == '!' ||
+                              topico[lt-1] == '.'))
+                topico[--lt] = '\0';
+            trim_seps(topico);
+            if (topico[0] && kb_find(e->kb, topico))
+                ans->pergunta_fato = 1;
+        }
+        free(dobrada_f);
+    }
 
     add_thought(ans, COG_PENS_FATO, ans->target[0] ? 1.0 : 0.5,
                 "pergunta do tipo '%s' sobre '%s'.",
@@ -1074,9 +1198,11 @@ int cog_ask(CogEngine *e, const char *question, CogAnswer *ans)
                   extrair_entidade_conhece(dobrada_c, question,
                                            entidade,
                                            sizeof(entidade));
-        free(dobrada_c);
-        if (tem && !alvo_eh_voce(entidade)) {
-            const Concept *c_ent = identify_concept(e->kb, entidade);
+        if (tem && !alvo_eh_voce(entidade) &&
+            (!conceito_espurio_ligado() ||
+             conhece_valido(dobrada_c ? dobrada_c : "", entidade))) {
+            const Concept *c_ent = identify_concept(e->kb, entidade, 1);
+            ans->pergunta_fato = 1;
             snprintf(ans->target, sizeof(ans->target), "%s", entidade);
             if (c_ent && c_ent->definition) {
                 add_thought(ans, COG_PENS_FATO, 1.0,
@@ -1095,9 +1221,11 @@ int cog_ask(CogEngine *e, const char *question, CogAnswer *ans)
                 ans->nao_conhece = 1;
             }
             registrar_pergunta(e, question);
+            free(dobrada_c);
             free(pergunta_exp);
             return 0;
         }
+        free(dobrada_c);
     }
     {
         char tema[BIO_TEMA_MAX];
@@ -1143,7 +1271,9 @@ int cog_ask(CogEngine *e, const char *question, CogAnswer *ans)
     }
 
     /* 2. Identificar o conceito. */
-    c = identify_concept(e->kb, ans->target);
+    c = identify_concept(e->kb, ans->target,
+                         ans->pergunta_fato &&
+                         ans->type != COG_PORQUE);
     if (c) {
         ans->concept = c;
         ans->found = 1;
@@ -1180,7 +1310,7 @@ int cog_ask(CogEngine *e, const char *question, CogAnswer *ans)
             add_thought(ans, COG_PENS_FATO, 1.0, "definição: %s",
                         c->definition);
             /* Relembrar o fato fortalece a memória dele. */
-            if (e->mem)
+            if (e->mem && ans->pergunta_fato)
                 mem_remember(e->mem, c->definition);
         }
         if (c->n_properties > 0 &&

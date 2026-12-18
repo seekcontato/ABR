@@ -87,6 +87,11 @@ typedef struct {
                                      * resposta ao usuário */
     double confidence;              /* confiança da resposta */
     int found;                      /* 1 se achou o conceito */
+    int pergunta_fato;              /* 1 = intenção positiva de
+                                     * fato (definição pedida);
+                                     * menção em conversa comum
+                                     * NÃO injeta sinal de fato
+                                     * (conceito espúrio, 2026-12-18) */
     int conta;                      /* 1 = a resposta é uma conta
                                      * calculada pela regra (v0.9.1,
                                      * MODELO.md §19.3), não um fato
