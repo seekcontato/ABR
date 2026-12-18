@@ -67,8 +67,23 @@ double ch_observar_turno(CerebroHumano *ch, double novidade,
         m->dopamina = clamp01(m->dopamina + 0.35);
         m->noradrenalina = clamp01(m->noradrenalina + 0.25);
     }
-    if (!corrigido && !rejeitado && surpresa < 0.35)
-        m->serotonina = clamp01(m->serotonina + 0.12); /* rotina */
+    if (!corrigido && !rejeitado && surpresa < 0.35) {
+        /* Rotina calma sobe a serotonina — mas +0,12 saturava:
+         * ponto fixo 1,2 > clamp 1,0, presa no teto em ~5 turnos
+         * (medido na auditoria 2026-12-17). +0,04 tem ponto fixo
+         * 0,80: calma alta sem saturar. ABR_SEROTONINA_ROTINA
+         * sobrescreve p/ ablação (ex.: =0.12 restaura o antigo e
+         * mede a correção separada do sono automático). */
+        double rotina = 0.04;
+        const char *env = getenv("ABR_SEROTONINA_ROTINA");
+        if (env && *env) {
+            char *fim = NULL;
+            double v = strtod(env, &fim);
+            if (fim != env && v >= 0.0 && v <= 0.5)
+                rotina = v;
+        }
+        m->serotonina = clamp01(m->serotonina + rotina);
+    }
     /* Amígdala: a saliência mistura os sinais; a serotonina
      * amortece (calma = grava menos forte). */
     m->saliencia = clamp01(0.35 * m->dopamina +
@@ -430,6 +445,19 @@ int ch_precisa_dormir(const CerebroHumano *ch)
     if (!ch)
         return 0;
     return ch->hom.necessidade_sono > 0.7 || ch->hom.energia < 0.25;
+}
+
+int ch_sono_automatico_devido(const CerebroHumano *ch)
+{
+    const char *env;
+    if (!ch)
+        return 0;
+    env = getenv("ABR_SONO_AUTO");
+    if (env && strcmp(env, "0") == 0)
+        return 0;
+    /* Gatilho único: ch_precisa_dormir (necessidade > 0,7 ou
+     * energia < 0,25; o piso energia < 0,10 está contido). */
+    return ch_precisa_dormir(ch);
 }
 
 /* ---------------- 3. sono / consolidação ---------------- */

@@ -2421,6 +2421,10 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
         ChatReply r;
         MentResult sim;
         size_t i;
+        int sono_auto = 0;          /* dormiu antes deste turno */
+        double sono_energia_antes = 0.0;
+        double sono_necessidade_antes = 0.0;
+        int sono_replay = 0;
 
         trim_linha(linha);
         if (linha[0] == '\0')
@@ -2547,6 +2551,42 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
             }
         }
 
+        /* Sono automático (órgão do HOST, nunca de
+         * chat_reply/ment_reply): gatilho único
+         * ch_precisa_dormir (necessidade > 0,7 ou energia <
+         * 0,25, piso 0,10 contido) dorme ANTES de responder a
+         * este turno, com salvamento imediato do modelo.
+         * ABR_SONO_AUTO=0 desliga.
+         * Correção pendente: se esta fala corrige a troca
+         * anterior, NÃO dorme neste turno — adia um turno. A
+         * correção é registrada acordado logo abaixo (gan -1,
+         * dopamina, auto_troca treina só a fala com força
+         * >= 1,8) e o sono dispara no próximo turno sem
+         * correção. Nada se perde e o replay nunca consolida
+         * a resposta corrigida antes do registro. */
+        if (ch_sono_automatico_devido(&eng.ch) &&
+            !(ap.tem_pendente && auto_eh_correcao(linha))) {
+            ChSonoResultado sono;
+            sono_energia_antes = eng.ch.hom.energia;
+            sono_necessidade_antes = eng.ch.hom.necessidade_sono;
+            ch_dormir(&eng.ch, has_net ? &net : NULL,
+                      has_net ? &v : NULL, &m,
+                      tem_nucleo5 ? &nucleo5 : NULL, 16, &sono);
+            sono_auto = 1;
+            sono_replay = sono.episodios_replay;
+            if (has_net && model_path)
+                cont_save_atomic(&net, &v, model_path);
+            ch_salvar(&eng.ch, CH_HIPOCAMPO_PATH);
+            if (tem_cerebro)
+                cg_importar(&cg, &nucleo5, &net, &v, 0.0,
+                            cerebro_modo_temporal());
+            printf("  %s├ sono automático: necessidade %.2f, energia %.2f — dormi antes de responder (replay de %d episódio(s), %d consolidado(s), modelo salvo); acordei com energia %.2f, necessidade %.2f%s\n",
+                   UI_DIM, sono_necessidade_antes,
+                   sono_energia_antes, sono.episodios_replay,
+                   sono.consolidados, eng.ch.hom.energia,
+                   eng.ch.hom.necessidade_sono, UI_RESET);
+        }
+
         /* Correção da resposta anterior: erro de previsão —
          * dopamina sobe (marca a troca) e o valor da resposta
          * corrigida cai nos gânglios da base. */
@@ -2558,6 +2598,10 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
             printf("erro: nao consegui responder\n\n");
             continue;
         }
+        r.sono_automatico = sono_auto;
+        r.sono_energia_antes = sono_energia_antes;
+        r.sono_necessidade_antes = sono_necessidade_antes;
+        r.sono_replay = sono_replay;
         printf("  %s┌ pensando%s\n", UI_DIM, UI_RESET);
         for (i = 0; i < r.cog.n_thoughts; i++) {
             printf("  %s│%s %d. %s[%s %.2f]%s %s\n", UI_DIM, UI_RESET,
@@ -2615,10 +2659,10 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
         /* Sistemas do cérebro humano, sempre visíveis:
          * neuromoduladores, saliência e a força com que esta
          * troca vai treinar. */
-        printf("  %s├ neuromoduladores: dopamina %.2f · acetilcolina %.2f · noradrenalina %.2f · serotonina %.2f (saliência %.2f, força do treino %.2f)%s\n",
+        printf("  %s├ neuromoduladores: dopamina %.2f · acetilcolina %.2f · noradrenalina %.2f · serotonina %.2f (saliência %.2f, força do treino %.2f, energia %.2f, necessidade de sono %.2f)%s\n",
                UI_DIM, r.dopamina, r.acetilcolina, r.noradrenalina,
                r.serotonina, r.saliencia, ch_forca_treino(&eng.ch),
-               UI_RESET);
+               r.energia, eng.ch.hom.necessidade_sono, UI_RESET);
         if (r.usou_opiniao)
             printf("  %s├ opinião: tema '%s' -> %s (valência %+.2f, confiança %.2f — posição da experiência, frase dos neurônios)%s\n",
                    UI_DIM, r.opiniao_tema,

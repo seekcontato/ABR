@@ -13,6 +13,7 @@
 #include "network/tags_abr.h"
 #include "training/autonomo.h"
 #include "cognition/copia_cabeca.h"
+#include "cognition/lexico_conhecido.h"
 
 /* Codifica o prompt no modo do modelo: palavras (gen_encode_prompt)
  * ou caracteres (tokenizer_encode_char, quando o vocabulário é o
@@ -649,6 +650,299 @@ static int geracao_sem_ancora(const char *pensamento,
             return 1;
     }
     return 0;
+}
+
+
+/* Gate anti-eco do histórico (telefone 2026-12-17: "q?" ecoou
+ * a transcrição em loop "abr: então... abr: então..."). O
+ * histórico injetado tem marcadores "senhor:/abr:" em texto puro
+ * e o modelo continua a transcrição; o critério de entidade é
+ * maximamente satisfeito pelo eco. Barra: (a) marcador de turno
+ * vazado; (b) shingle de 4 palavras repetido; (c) 6-grama
+ * literal do histórico. Entidade legítima compartilha 1-2
+ * palavras, não 6 consecutivas. Conta/sinal isentos no chamador. */
+static int eco_tokenizar(char *texto, char **pal, int max)
+{
+    int n = 0;
+    char *p = texto;
+    while (*p && n < max) {
+        while (*p && !((*p >= 'a' && *p <= 'z') ||
+                       (*p >= '0' && *p <= '9') ||
+                       (unsigned char)*p >= 0x80))
+            p++;
+        if (!*p) break;
+        pal[n++] = p;
+        while (*p && ((*p >= 'a' && *p <= 'z') ||
+                      (*p >= '0' && *p <= '9') ||
+                      (unsigned char)*p >= 0x80))
+            p++;
+        if (*p) *p++ = '\0';
+    }
+    return n;
+}
+static int eco_shingle_igual(char **a, char **b, int k)
+{
+    int i;
+    for (i = 0; i < k; i++)
+        if (strcmp(a[i], b[i]) != 0) return 0;
+    return 1;
+}
+static int resposta_eco_historico(const char *resposta,
+                                  const char *historico)
+{
+    char resp[4096], hist[8192];
+    char *pr[256], *ph[512];
+    int nr, nh, i, j;
+    if (!resposta || !resposta[0]) return 0;
+    snprintf(resp, sizeof(resp), "%s", resposta);
+    dobrar_local(resp);
+    if (strstr(resp, "abr:") || strstr(resp, "| senhor:") ||
+        strncmp(resp, "senhor:", 7) == 0)
+        return 1;
+    nr = eco_tokenizar(resp, pr, 256);
+    for (i = 0; i + 4 <= nr; i++)
+        for (j = i + 1; j + 4 <= nr; j++)
+            if (eco_shingle_igual(pr + i, pr + j, 4))
+                return 1;
+    if (!historico || !historico[0] || nr < 6) return 0;
+    snprintf(hist, sizeof(hist), "%s", historico);
+    dobrar_local(hist);
+    nh = eco_tokenizar(hist, ph, 512);
+    for (i = 0; i + 6 <= nr; i++)
+        for (j = 0; j + 6 <= nh; j++)
+            if (eco_shingle_igual(pr + i, ph + j, 6))
+                return 1;
+    return 0;
+}
+
+/* Gate anti-sopa (frente coerência, 2026-12-17): a conversa
+ * livre passava no gate mental com nota fixa 0.90 mesmo sendo
+ * sopa ("de filme, senhor. e o mia de rata calor do sergio."
+ * para "muito bem abr"; "senhor, diária." para "então oq vc
+ * vai fazer?"). Score medido nas respostas reais da matriz78/
+ * telefone32 (fatia1): frase limpa 0, leve 2 (1 palavra fora
+ * do léxico), sopa grave >= 4. Sinais, nenhum texto pronto:
+ * palavra inventada (fora do léxico conhecido do corpus e
+ * fora do contexto — cópia de entidade do antecedente passa),
+ * vazamento de bloco ("fato:", "abr respondeu", template de
+ * conta fora de conta), cláusula de 3+ palavras sem verbo,
+ * fragmento de até 2 palavras sem verbo nem palavra curta
+ * legítima ("oi, senhor!"/"obrigado, senhor." passam; conta
+ * é isenta no chamador), repetição interna e frase longa.
+ * Quem chama retenta com temperatura menor e fica com a
+ * tentativa menos sopa; persistindo grave sem sinal, o gate
+ * final vira o "não sei" honesto já existente. */
+#define SOPA_GRAVE 4
+static int sopa_palavra_conhecida(const char *palavra,
+                                  const char *contexto_dobrado)
+{
+    char agulha[80];
+    if (strlen(palavra) < 3)
+        return 1;
+    snprintf(agulha, sizeof(agulha), " %s ", palavra);
+    if (strstr(ABR_LEXICO_CONHECIDO, agulha))
+        return 1;
+    return contexto_dobrado &&
+           palavra_no_texto(contexto_dobrado, palavra);
+}
+static int sopa_tem_verbo(char **pal, int ini, int fim)
+{
+    static const char *const verbos[] = {
+        "é", "são", "está", "estão", "estou", "vou", "vai",
+        "vão", "vamos", "sei", "sabe", "quer", "quero", "gosto",
+        "gosta", "dá", "faz", "faço", "pode", "posso", "tem",
+        "tenho", "sou", "foi", "era", "fica", "fico", "aprende",
+        "conversa", "durmo", "dorme", "lembro", "entendo",
+        "entende", "ajuda", "ajudo", "fala", "falo", "diz",
+        "digo", "chama", "chamo", "mora", "moro", "vive",
+        "vivo", "come", "bebe", "late", "joga", "leio", "lê",
+        "escreve", "responde", "respondo", "pergunta",
+        "pergunto", "tá", "to", "tô", NULL
+    };
+    static const char *const sufixos[] = {
+        "ando", "endo", "indo", "ado", "ido", "ada", "ida",
+        "ou", "ei", "amos", "aram", "eram", "ava", "iam",
+        "ar", "er", "ir", NULL
+    };
+    int i, j;
+    for (i = ini; i < fim; i++) {
+        size_t lp = strlen(pal[i]);
+        for (j = 0; verbos[j]; j++)
+            if (strcmp(pal[i], verbos[j]) == 0)
+                return 1;
+        if (lp >= 5)
+            for (j = 0; sufixos[j]; j++) {
+                size_t ls = strlen(sufixos[j]);
+                if (lp > ls &&
+                    strcmp(pal[i] + lp - ls, sufixos[j]) == 0)
+                    return 1;
+            }
+    }
+    return 0;
+}
+int chat_resposta_sopa(const char *resposta, const char *contexto)
+{
+    static const char *const vazamentos[] = {
+        "fato:", "senhor disse", "abr respondeu", "<|",
+        "de forma simples", NULL
+    };
+    static const char *const curtas[] = {
+        "oi", "olá", "obrigado", "obrigada", "tchau", "certo",
+        "sim", "não", "valeu", "bom", "boa", "noite", "dia",
+        "tarde", "entendi", "beleza", "perfeito", "legal",
+        "gostei", "parabéns", NULL
+    };
+    char resp[4096], ctx[8192];
+    char *pal[256];
+    int n, i, j, score = 0;
+    if (!resposta || !resposta[0])
+        return 0;
+    snprintf(resp, sizeof(resp), "%s", resposta);
+    dobrar_local(resp);
+    if (strstr(resp, "não sei") && strlen(resp) <= 12)
+        return 0; /* honesto curto não é sopa */
+    snprintf(ctx, sizeof(ctx), "%s", contexto ? contexto : "");
+    dobrar_local(ctx);
+    for (i = 0; vazamentos[i]; i++)
+        if (strstr(resp, vazamentos[i]))
+            score += 3;
+    /* Template de conta fora de conta ("senhor, dá -0." para
+     * emoção): conta de verdade é isenta no chamador. */
+    {
+        const char *p = resp;
+        while ((p = strstr(p, "dá ")) != NULL) {
+            const char *q = p + 4;
+            if (*q == '-')
+                q++;
+            if (*q >= '0' && *q <= '9') {
+                score += 4;
+                break;
+            }
+            p += 4;
+        }
+    }
+    /* Cláusulas por pontuação, antes de tokenizar (o
+     * tokenizador apaga a pontuação). */
+    {
+        char clausulas[4096];
+        char *p;
+        snprintf(clausulas, sizeof(clausulas), "%s", resp);
+        p = clausulas;
+        for (;;) {
+            char *fim = p;
+            char *cpal[128];
+            int cn;
+            while (*fim && *fim != '.' && *fim != '!' &&
+                   *fim != '?' && *fim != ';' && *fim != ':')
+                fim++;
+            if (*fim)
+                *fim++ = '\0';
+            cn = eco_tokenizar(p, cpal, 128);
+            if (cn >= 3 && !sopa_tem_verbo(cpal, 0, cn))
+                score += 2;
+            if (!*fim)
+                break;
+            p = fim;
+        }
+    }
+    n = eco_tokenizar(resp, pal, 256);
+    if (n == 0)
+        return score;
+    for (i = 0; i < n; i++)
+        if (!sopa_palavra_conhecida(pal[i], ctx))
+            score += 2;
+    for (i = 0; i < n; i++) {
+        int rep = 0;
+        if (strlen(pal[i]) < 4)
+            continue;
+        for (j = 0; j < n; j++)
+            if (strcmp(pal[i], pal[j]) == 0)
+                rep++;
+        if (rep >= 3) {
+            score += 2;
+            break;
+        }
+    }
+    if (n <= 2 && !sopa_tem_verbo(pal, 0, n)) {
+        int curta = 0;
+        for (i = 0; i < n; i++)
+            for (j = 0; curtas[j]; j++)
+                if (strcmp(pal[i], curtas[j]) == 0)
+                    curta = 1;
+        if (!curta)
+            score += 4;
+    }
+    if (n > 18)
+        score += 1;
+    return score;
+}
+
+
+/* Gate de ancoragem de conversa SEM fato (hipótese coerência
+ * 2026-12-17, atrás de ABR_GATE_ANCORA_CONVERSA=1): conversa
+ * livre sem sinal de fato/identidade/conta passava com nota
+ * fixa mesmo respondendo sobre outra coisa ("senhor, diária."
+ * para "então oq vc vai fazer?"). Barra resposta que não
+ * compartilha palavra de conteúdo com a fala — reação social
+ * ("obrigado, senhor.", "oi, senhor! tudo bem?") e honesto
+ * passam, porque elogio/saudação não pedem âncora de tema.
+ * Só barra/retenta; quem fala continuam sendo os neurônios. */
+int chat_conversa_sem_ancora(const char *fala, const char *resposta)
+{
+    static const char *const sociais[] = {
+        "obrigado", "obrigada", "que bom", "tudo bem", "oi,",
+        "olá", "ola,", "pode perguntar", "estou aqui", "entendi",
+        "valeu", "beleza", "perfeito", "legal", "gostei",
+        "parabéns", "bom dia", "boa tarde", "boa noite", NULL
+    };
+    static const char *const enchimento[] = {
+        "para", "como", "qual", "quem", "onde", "quando",
+        "porque", "você", "voce", "isso", "esse", "essa",
+        "este", "esta", "sobre", "então", "entao", "muito",
+        "bem", "abr", "senhor", "fazer", "quero", "queria",
+        "pode", "posso", "está", "esta", "estou", "agora",
+        "hoje", "aqui", "ainda", "também", "tambem", NULL
+    };
+    char f[1024], r[4096];
+    char *pal[128];
+    int n, i, j, tem_conteudo = 0;
+    if (!fala || !resposta || !resposta[0])
+        return 0;
+    snprintf(r, sizeof(r), "%s", resposta);
+    dobrar_local(r);
+    if (strstr(r, "não sei") || strstr(r, "nao sei") ||
+        strstr(r, "não entendi") || strstr(r, "não conheço"))
+        return 0;
+    for (i = 0; sociais[i]; i++)
+        if (strstr(r, sociais[i]))
+            return 0;
+    snprintf(f, sizeof(f), "%s", fala);
+    dobrar_local(f);
+    n = eco_tokenizar(f, pal, 128);
+    for (i = 0; i < n; i++) {
+        int pula = 0;
+        if (strlen(pal[i]) < 4)
+            continue;
+        for (j = 0; enchimento[j]; j++)
+            if (strcmp(pal[i], enchimento[j]) == 0)
+                pula = 1;
+        if (pula)
+            continue;
+        tem_conteudo = 1;
+        if (palavra_no_texto(r, pal[i]))
+            return 0;
+    }
+    return tem_conteudo;
+}
+static int gate_ancora_conversa_ligado(void)
+{
+    const char *e = getenv("ABR_GATE_ANCORA_CONVERSA");
+    return e && (strcmp(e, "1") == 0 || strcmp(e, "2") == 0);
+}
+static int gate_ancora_conversa_final(void)
+{
+    const char *e = getenv("ABR_GATE_ANCORA_CONVERSA");
+    return e && strcmp(e, "1") == 0; /* =2: só retenta */
 }
 
 /* Gate P0 atrator de opinião fora de rota (telefone
@@ -2168,6 +2462,23 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
         !strstr(fala, "lembra de mim") &&
         !strstr(fala, "o que você lembra") &&
         !strstr(fala, "o que vc lembra");
+    /* Elogio/saudação não é pergunta de fato (telefone
+     * 2026-12-17): "muito bem abr" casava o conceito ABR e
+     * injetava o sinal de fato da definição; a geração não
+     * ancorava e virava "não sei"/sopa, e a rota do pensamento
+     * caía em imaginação. Elogio/saudação conversa livre, sem
+     * sinal de fato/identidade — quem responde são os
+     * neurônios, sem texto pronto. Pergunta de identidade de
+     * verdade ("quem é você?") não é elogio nem saudação e
+     * segue com sinal. */
+    int fala_elogio = emocao_fala_tem_elogio(fala);
+    int fala_saudacao = 0;
+    {
+        char dobrada[512];
+        snprintf(dobrada, sizeof(dobrada), "%s", fala);
+        dobrar_local(dobrada);
+        fala_saudacao = eh_saudacao(dobrada);
+    }
 
     if (out->cog.identidade || (out->cog.bio && !referencia_memoria)) {
         out->from_identity = out->cog.identidade;
@@ -2184,7 +2495,8 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                  "<|MEMORIA|> limite: não conheço %.120s\n",
                  out->cog.target);
     } else if (out->cog.found && !referencia_memoria &&
-               !referencia_emocao && !referencia_opiniao) {
+               !referencia_emocao && !referencia_opiniao &&
+               !fala_elogio && !fala_saudacao) {
         out->from_fact = 1; /* sinal de fato usado, não resposta */
         /* SINAL CURTO DE FATO (2026-12-17): só a primeira frase
          * (a definição) entra no contexto. Propriedades, relações
@@ -2734,7 +3046,17 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
             int tentativa;
             int semeou_pensamento = 0;
             char pensamento_semeado[256] = "";
-            for (tentativa = 0; tentativa < 3; tentativa++) {
+            /* Best-of anti-sopa: a tentativa menos sopa fica
+             * guardada (resposta+pensamento+passos); se as
+             * retentativas piorarem, vale a melhor, não a
+             * última. Rank = sopa + 100 se outro gate reprovou. */
+            char melhor_answer[CHAT_ANSWER_MAX] = "";
+            char melhor_pensamento[512] = "";
+            GenStep melhor_steps[CHAT_MAX_STEPS];
+            size_t melhor_n_steps = 0;
+            int melhor_rank = 1000000;
+            int melhor_semeou = 0;
+            for (tentativa = 0; tentativa < 4; tentativa++) {
             /* DUAS CHANCES (etapa 7, cópia): a 1ª é a geração
              * livre (temp 0,7 e 0,3). Se o gate reprovou conta/
              * identidade, a 2ª chance encurta a cópia: o
@@ -2742,7 +3064,29 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
              * modelo de cálculo / identidade curta) colado no
              * <|ABR|>, e quem gera a resposta continuam sendo
              * os neurônios — nenhum texto pronto vira resposta. */
-            if (tentativa == 2 && prompt_base_tags[0] &&
+            /* Hipótese coerência: ABR_COPIA_PRIMEIRA=1 semeia o
+             * antecedente já na 1ª tentativa (só conversa com
+             * histórico, sem conta/identidade/fato); se o gate
+             * reprovar, a tentativa seguinte volta ao prompt
+             * livre — best-of decide, nada é forçado. */
+            if (tentativa == 1 && semeou_pensamento &&
+                getenv("ABR_COPIA_PRIMEIRA") &&
+                strcmp(getenv("ABR_COPIA_PRIMEIRA"), "1") == 0 &&
+                historico_rascunho[0] && !conta_do_modelo &&
+                !out->from_identity && prompt_base_tags[0]) {
+                n_prompt = codificar_prompt_modo(
+                    eng->vocab, prompt_base_tags,
+                    prompt_ids, 1024);
+                semeou_pensamento = 0;
+                pensamento_semeado[0] = '\0';
+            }
+            if (((tentativa == 2) ||
+                 (tentativa == 0 && historico_rascunho[0] &&
+                  !conta_do_modelo && !out->from_identity &&
+                  !sinal_contexto[0] &&
+                  getenv("ABR_COPIA_PRIMEIRA") &&
+                  strcmp(getenv("ABR_COPIA_PRIMEIRA"), "1") == 0)) &&
+                prompt_base_tags[0] &&
                 (conta_do_modelo || out->from_identity ||
                  historico_rascunho[0] ||
                  (out->from_fact && getenv("ABR_COPIA_FATO") &&
@@ -2805,10 +3149,22 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                 int copia_ids[256];
                 size_t n_copia = 0;
                 float vies_copia = 0.0f;
-                if (semeou_pensamento) {
+                /* ABR_COPIA_PRIMEIRA=2: cabeça ligada já na 1ª
+                 * tentativa com antecedente, prompt livre (sem
+                 * semear pensamento — semear ecoou identidade
+                 * na sessão6). =1 é a variante semeada. */
+                int copia_primeira_b =
+                    tentativa < 2 && antecedente_usado &&
+                    historico_rascunho[0] && !sinal_contexto[0] &&
+                    !conta_do_modelo &&
+                    getenv("ABR_COPIA_PRIMEIRA") &&
+                    strcmp(getenv("ABR_COPIA_PRIMEIRA"), "2") == 0;
+                if (semeou_pensamento || copia_primeira_b) {
                     const char *env = getenv("ABR_COPIA_VIES");
                     int nc = codificar_prompt_modo(
-                        eng->vocab, pensamento_semeado,
+                        eng->vocab,
+                        semeou_pensamento ? pensamento_semeado
+                                          : historico_rascunho,
                         copia_ids, 256);
                     if (nc > 96)
                         nc = 96; /* l_max da cabeça: fonte maior
@@ -2819,7 +3175,8 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                 }
                 {
                     CopiaCtx cctx;
-                    CopiaCabeca *cc = semeou_pensamento
+                    CopiaCabeca *cc =
+                        (semeou_pensamento || copia_primeira_b)
                         ? copia_cabeca_global() : NULL;
                     const char *env_gate = getenv("ABR_COPIA_GATE");
                     cctx.cc = cc;
@@ -2831,7 +3188,8 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                         out_ids, passos_atn, CHAT_MAX_STEPS,
                         &n_passos_atn,
                         tentativa == 0 ? 0.7
-                        : tentativa == 1 ? 0.3 : 0.0,
+                        : tentativa == 1 ? 0.3
+                        : tentativa == 2 ? 0.0 : 0.15,
                         10, eng->net->formato_tags ? 2 : 1,
                         copia_ids, n_copia,
                         cc ? 0.0f : vies_copia,
@@ -2887,8 +3245,14 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                  * 2ª chance com rascunho — inclusive quando a
                  * geração foi honesta ("não sei" gerado não pode
                  * pular a chance de copiar o nome; honesto só é
-                 * final depois da 2ª chance, no gate). */
-                if (tentativa < 2 &&
+                 * final depois da 2ª chance, no gate). Sopa grave
+                 * (gate anti-sopa) também retenta, com uma 4ª
+                 * tentativa a temperatura baixa; conta é isenta
+                 * (o template "dá N" é a verbalização dela) e
+                 * sinal de fato/identidade só retenta — o gate
+                 * final dele continua sendo a ancoragem. */
+                {
+                    int outros_gates =
                     (geracao_sem_ancora(out->pensamento, out->answer,
                                         contexto_ancora) ||
                      (!referencia_opiniao &&
@@ -2916,11 +3280,61 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                       !limite_conhecido &&
                       !sinal_ancorado(sinal_contexto,
                                       out->answer)) ||
+                     (!conta_do_modelo && !sinal_contexto[0] &&
+                      resposta_eco_historico(out->answer,
+                                             contexto_ancora)) ||
                      (historico_rascunho[0] &&
                       !sinal_contexto[0] && !conta_do_modelo &&
                       !resposta_tem_entidade_historico(
-                          antecedente, fala, out->answer))))
-                    continue;
+                          antecedente, fala, out->answer)) ||
+                     (gate_ancora_conversa_ligado() &&
+                      !sinal_contexto[0] && !conta_do_modelo &&
+                      chat_conversa_sem_ancora(fala,
+                                               out->answer)));
+                    int sopa = conta_do_modelo ? 0
+                        : chat_resposta_sopa(out->answer,
+                                             contexto_ancora);
+                    int rank = sopa + (outros_gates ? 100 : 0);
+                    if (getenv("ABR_GATE_DEBUG"))
+                        fprintf(stderr,
+                                "[gate] tentativa %d sopa %d "
+                                "outros %d: %s\n",
+                                tentativa, sopa, outros_gates,
+                                out->answer);
+                    if (rank < melhor_rank) {
+                        size_t ns = n_steps > CHAT_MAX_STEPS
+                            ? CHAT_MAX_STEPS : n_steps;
+                        melhor_rank = rank;
+                        melhor_semeou = semeou_pensamento;
+                        snprintf(melhor_answer,
+                                 sizeof(melhor_answer), "%s",
+                                 out->answer);
+                        snprintf(melhor_pensamento,
+                                 sizeof(melhor_pensamento), "%s",
+                                 out->pensamento);
+                        memcpy(melhor_steps, steps,
+                               ns * sizeof(GenStep));
+                        melhor_n_steps = ns;
+                    }
+                    if ((tentativa < 2 && outros_gates) ||
+                        (tentativa < 3 && sopa >= SOPA_GRAVE &&
+                         !texto_honesto(out->answer)))
+                        continue;
+                    /* Vale a tentativa menos sopa, não a última. */
+                    if (melhor_answer[0] &&
+                        strcmp(melhor_answer, out->answer) != 0) {
+                        snprintf(out->answer,
+                                 sizeof(out->answer), "%s",
+                                 melhor_answer);
+                        snprintf(out->pensamento,
+                                 sizeof(out->pensamento), "%s",
+                                 melhor_pensamento);
+                        memcpy(steps, melhor_steps,
+                               melhor_n_steps * sizeof(GenStep));
+                        n_steps = melhor_n_steps;
+                        semeou_pensamento = melhor_semeou;
+                    }
+                }
                 if (semeou_pensamento)
                     snprintf(out->pensamento,
                              sizeof(out->pensamento),
@@ -3141,7 +3555,13 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out)
                  CHAT_FALLBACK);
     }
 
-fim:
+fim:;
+    /* Contexto do gate anti-sopa final: fala + memória/
+     * histórico — palavra copiada da fala/antecedente não é
+     * palavra inventada. */
+    char contexto_sopa[8192];
+    snprintf(contexto_sopa, sizeof(contexto_sopa), "%s %s", fala,
+             out->contexto_ancora);
     /* Gate final do sinal: geração que não verbalizou a conta
      * do modelo, inventou apesar do limite conhecido, ou não
      * ancorou no fato/identidade/memória vira "não sei" — nunca
@@ -3163,6 +3583,44 @@ fim:
     } else if (!out->nao_sei && sinal_contexto[0] &&
                !conta_do_modelo && !limite_conhecido &&
                !sinal_ancorado(sinal_contexto, out->answer)) {
+        out->nao_sei = 1;
+        snprintf(out->answer, sizeof(out->answer), "%s",
+                 CHAT_FALLBACK);
+    } else if (!out->nao_sei && !conta_do_modelo &&
+               !sinal_contexto[0] &&
+               !texto_honesto(out->answer) &&
+               resposta_eco_historico(out->answer,
+                                      out->contexto_ancora)) {
+        /* Eco do histórico persistiu até a 2ª chance: honesto,
+         * nunca a transcrição repetida. */
+        out->nao_sei = 1;
+        snprintf(out->answer, sizeof(out->answer), "%s",
+                 CHAT_FALLBACK);
+    } else if (!out->nao_sei && !conta_do_modelo &&
+               !sinal_contexto[0] &&
+               gate_ancora_conversa_final() &&
+               chat_conversa_sem_ancora(fala, out->answer)) {
+        /* Âncora de conversa persistiu sem tema da fala em
+         * todas as tentativas: honesto, nunca a frase solta. */
+        out->nao_sei = 1;
+        snprintf(out->answer, sizeof(out->answer), "%s",
+                 CHAT_FALLBACK);
+    } else if (!out->nao_sei && !conta_do_modelo &&
+               !sinal_contexto[0] &&
+               eng->net && eng->net->attn &&
+               eng->net->formato_tags &&
+               !texto_honesto(out->answer) &&
+               chat_resposta_sopa(out->answer, contexto_sopa) >=
+                   SOPA_GRAVE) {
+        /* Sopa grave persistiu em todas as tentativas (a
+         * melhor delas): honesto, nunca a frase quebrada.
+         * Só modelo de caracteres com tags: o de palavras tem
+         * vocabulário fechado, palavra inventada não existe
+         * nele e o léxico do corpus não é o vocabulário dele.
+         * Conta e sinal de fato/identidade são isentos aqui —
+         * o gate deles é a verbalização/ancoragem acima, e
+         * rejeitar identidade ancorada derrubaria a medição
+         * sem deixar a conversa mais coerente. */
         out->nao_sei = 1;
         snprintf(out->answer, sizeof(out->answer), "%s",
                  CHAT_FALLBACK);

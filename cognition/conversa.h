@@ -86,6 +86,14 @@ typedef struct {
     int talamo_limite;          /* sinais que o portão deixou passar */
     double energia;             /* homeostase */
     int precisa_dormir;         /* necessidade de consolidação */
+    /* Sono automático do HOST neste turno (preenchido por
+     * cmd_conversar/atender_cliente DEPOIS do ment_reply, que
+     * zera a struct; chat_reply nunca dorme): visível na
+     * tela/JSON, nunca vira texto da resposta. */
+    int sono_automatico;        /* 1 = dormiu antes deste turno */
+    double sono_energia_antes;  /* energia ao disparar */
+    double sono_necessidade_antes; /* necessidade_sono ao disparar */
+    int sono_replay;            /* episódios revividos no sono */
     char answer[CHAT_ANSWER_MAX];
     /* Pensamento gerado pelos neurônios (dataset v3 com tags):
      * o trecho entre <|THINK|> e <|ABR|> da geração, separado
@@ -193,5 +201,16 @@ int chat_reply(CogEngine *eng, const char *fala, ChatReply *out);
  * (kb_save) — sem salvar, o ensino vale só nesta sessão. */
 int chat_ensinar(CogEngine *eng, const char *alvo,
                  const char *explicacao);
+
+/* Score de sopa da resposta gerada (gate anti-sopa, 2026-12-17):
+ * 0 = frase limpa, 2 = leve, >= 4 = sopa grave (palavra
+ * inventada fora do léxico conhecido e do contexto, vazamento
+ * de bloco, cláusula sem verbo, fragmento). Só barra/retenta;
+ * nunca produz texto de resposta. Conta é isenta no chamador. */
+int chat_resposta_sopa(const char *resposta, const char *contexto);
+/* Gate de ancoragem de conversa sem fato (coerência): 1 se a
+ * resposta não compartilha palavra de conteúdo com a fala nem
+ * é reação social/honesta. Só barra; nunca escreve texto. */
+int chat_conversa_sem_ancora(const char *fala, const char *resposta);
 
 #endif /* ABR_CONVERSA_H */

@@ -1339,9 +1339,20 @@ int atn_gerar_copia_cabeca(AtencaoNet *net, const int *prompt_ids,
     for (t = 0; t < max_tokens; t++) {
         int escolhido;
         float mx = -1e30f, soma = 0.0f;
-        /* Penalidade de repetição sobre os últimos 32 gerados. */
+        /* Penalidade de repetição sobre os últimos 32 gerados.
+         * Padrão 1,05 (coerência 2026-12-17, medido no
+         * candidato A: matriz 36->39, telefone 19->22, conta
+         * 6/6; 1,15 penalizava letras comuns do português).
+         * ABR_REPETICAO_PENALIDADE restaura/mede outro valor. */
         {
+            float penalidade = 1.05f;
+            const char *env_pen = getenv("ABR_REPETICAO_PENALIDADE");
             int vistos[32], n_vistos = 0, i2, k2;
+            if (env_pen) {
+                penalidade = (float)atof(env_pen);
+                if (penalidade < 1.0f) penalidade = 1.0f;
+                if (penalidade > 1.5f) penalidade = 1.5f;
+            }
             for (i2 = gerados - 1; i2 >= 0 && n_vistos < 32; i2--) {
                 int tok = out_ids[i2], ja = 0;
                 for (k2 = 0; k2 < n_vistos; k2++)
@@ -1352,7 +1363,7 @@ int atn_gerar_copia_cabeca(AtencaoNet *net, const int *prompt_ids,
             }
             for (i2 = 0; i2 < n_vistos; i2++) {
                 float *lp = &logits[vistos[i2]];
-                *lp = *lp > 0.0f ? *lp / 1.15f : *lp * 1.15f;
+                *lp = *lp > 0.0f ? *lp / penalidade : *lp * penalidade;
             }
         }
         /* Viés de cópia: caracteres do rascunho competem melhor;

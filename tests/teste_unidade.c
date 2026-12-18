@@ -5180,6 +5180,18 @@ static void teste_servidor(void)
         chat.cog.n_thoughts = 0;
         CHECA(srv_build_chat_json(&chat, &sim, saida, sizeof(saida)) == 0);
         CHECA(strstr(saida, "\"pensamentos\":[]") != NULL);
+        /* Sono automático do host visível no JSON. */
+        chat.sono_automatico = 1;
+        chat.sono_energia_antes = 0.08;
+        chat.sono_replay = 3;
+        chat.sono_necessidade_antes = 0.75;
+        chat.energia = 0.97;
+        CHECA(srv_build_chat_json(&chat, &sim, saida, sizeof(saida)) == 0);
+        CHECA(strstr(saida, "\"sono_automatico\":{\"dormiu\":true,\"energia_antes\":0.080,\"necessidade_antes\":0.750,\"replay\":3}") != NULL);
+        CHECA(strstr(saida, "\"energia\":0.970}") != NULL);
+        chat.sono_automatico = 0;
+        CHECA(srv_build_chat_json(&chat, &sim, saida, sizeof(saida)) == 0);
+        CHECA(strstr(saida, "\"dormiu\":false") != NULL);
         /* Não cabe e argumentos inválidos. */
         CHECA(srv_build_chat_json(&chat, &sim, saida, 10) == -1);
         CHECA(srv_build_chat_json(NULL, &sim, saida, sizeof(saida)) == -1);
@@ -5718,6 +5730,74 @@ static void teste_cerebro_humano(void)
         ar_free(&net);
         vocab_free(&v);
     }
+
+    /* Serotonina de rotina: +0,04 (ponto fixo 0,80) não satura
+     * em 20 turnos de rotina; a ablação ABR_SEROTONINA_ROTINA=
+     * 0.12 restaura o +0,12 antigo (ponto fixo 1,2) e satura no
+     * clamp — correção medida separada do sono automático. */
+    printf("\n-- cérebro humano: serotonina de rotina --\n");
+    unsetenv("ABR_SEROTONINA_ROTINA");
+    ch_init(&ch);
+    for (i = 0; i < 20; i++)
+        ch_observar_turno(&ch, 0.1, 0.1, 0, 0);
+    CHECA(ch.mod.serotonina > 0.7);   /* calma sobe na rotina */
+    CHECA(ch.mod.serotonina < 0.85);  /* mas não satura */
+    setenv("ABR_SEROTONINA_ROTINA", "0.12", 1);
+    ch_init(&ch);
+    for (i = 0; i < 20; i++)
+        ch_observar_turno(&ch, 0.1, 0.1, 0, 0);
+    CHECA(ch.mod.serotonina >= 0.99); /* antigo: preso no teto */
+    setenv("ABR_SEROTONINA_ROTINA", "lixo", 1);
+    ch_init(&ch);
+    for (i = 0; i < 20; i++)
+        ch_observar_turno(&ch, 0.1, 0.1, 0, 0);
+    CHECA(ch.mod.serotonina < 0.85);  /* inválido cai no padrão */
+    unsetenv("ABR_SEROTONINA_ROTINA");
+
+    /* Sono automático: gatilho único do órgão
+     * (ch_precisa_dormir: necessidade > 0,7 OU energia < 0,25;
+     * piso energia < 0,10 contido). ABR_SONO_AUTO=0 desliga;
+     * dormir restaura e o predicado desarma. */
+    printf("\n-- cérebro humano: sono automático --\n");
+    unsetenv("ABR_SONO_AUTO");
+    ch_init(&ch);
+    CHECA(ch_sono_automatico_devido(&ch) == 0);
+    ch.hom.energia = 0.25; /* limiar estrito, necessidade 0 */
+    CHECA(ch_sono_automatico_devido(&ch) == 0);
+    ch.hom.energia = 0.24;
+    CHECA(ch_sono_automatico_devido(&ch) == 1);
+    ch.hom.energia = 0.09; /* piso garantido */
+    CHECA(ch_sono_automatico_devido(&ch) == 1);
+    ch_init(&ch);
+    ch.hom.necessidade_sono = 0.70; /* limiar estrito */
+    CHECA(ch_sono_automatico_devido(&ch) == 0);
+    ch.hom.necessidade_sono = 0.71; /* dispara mesmo descansado */
+    CHECA(ch.hom.energia == 1.0);
+    CHECA(ch_sono_automatico_devido(&ch) == 1);
+    ch.hom.energia = 0.09;
+    setenv("ABR_SONO_AUTO", "0", 1);
+    CHECA(ch_sono_automatico_devido(&ch) == 0); /* ablação desliga */
+    unsetenv("ABR_SONO_AUTO");
+    CHECA(ch_sono_automatico_devido(&ch) == 1);
+    CHECA(ch_sono_automatico_devido(NULL) == 0);
+    {
+        ChSonoResultado sono;
+        CHECA(ch_dormir(&ch, NULL, NULL, NULL, NULL, 16, &sono) == 0);
+        CHECA(ch.hom.energia == 1.0);
+        CHECA(ch_sono_automatico_devido(&ch) == 0);
+    }
+    /* Sessão longa simulada (homeostase + episódio/turno, como
+     * no chat_reply): o gatilho do órgão dispara cedo — a
+     * necessidade cruza 0,7 muito antes de a energia chegar a
+     * 0,10 (auditoria v2 §3: 6-9 turnos vs ~26). */
+    ch_init(&ch);
+    for (i = 0; i < 40 && !ch_sono_automatico_devido(&ch); i++) {
+        ch_hip_registrar(&ch, NULL, "oi abr", "oi, senhor.", 0.35);
+        ch_homeostase_turno(&ch, 0.5);
+    }
+    CHECA(ch_sono_automatico_devido(&ch) == 1);
+    CHECA(i >= 4 && i <= 12);
+    CHECA(ch.hom.energia > 0.5); /* dorme antes de exaurir */
 }
 
 /* ---------------- VM do cérebro (fase 1) ---------------- */
@@ -9331,6 +9411,52 @@ static void teste_modelos_turno(void)
     kb_free(&kb);
 }
 
+/* Gate anti-sopa (frente coerência, 2026-12-17): casos reais
+ * do telefone/matriz — sopa grave >= 4, frase limpa e curta
+ * legítima < 4, entidade copiada do contexto não é invenção. */
+static void teste_gate_sopa(void)
+{
+    CHECA(chat_resposta_sopa(
+              "de filme, senhor. e o mia de rata calor do "
+              "sergio.", "") >= 4);
+    CHECA(chat_resposta_sopa("senhor, diária.", "") >= 4);
+    CHECA(chat_resposta_sopa(
+              "é susas marcaram o carrompitalicar e emuitos, "
+              "camados e sultados.", "") >= 4);
+    CHECA(chat_resposta_sopa("lemb", "") >= 4);
+    CHECA(chat_resposta_sopa(
+              "fato: é o momento de de novo mida dia.", "") >= 4);
+    CHECA(chat_resposta_sopa("senhor, dá -0.", "") >= 4);
+    CHECA(chat_resposta_sopa("oi, senhor!", "") < 4);
+    CHECA(chat_resposta_sopa("obrigado, senhor.", "") < 4);
+    CHECA(chat_resposta_sopa("certo, senhor.", "") < 4);
+    CHECA(chat_resposta_sopa("estou bem, senhor.", "") < 4);
+    CHECA(chat_resposta_sopa(
+              "eu sou o abr, um cérebro artificial criado "
+              "pelo sergio.", "") < 4);
+    CHECA(chat_resposta_sopa("não sei", "") == 0);
+    /* Entidade do antecedente copiada: conhecida pelo
+     * contexto, não palavra inventada. */
+    CHECA(chat_resposta_sopa(
+              "a zorilda está bem, senhor.",
+              "minha gata zorilda dormiu") < 4);
+    CHECA(chat_resposta_sopa(
+              "a zorilda está bem, senhor.", "") >= 2);
+    /* Gate ancoragem conversa sem fato: tema ausente barra,
+     * social/honesto/ancorado passam. */
+    CHECA(chat_conversa_sem_ancora(
+              "meu cachorro trovão dorme no tapete",
+              "senhor, diária.") == 1);
+    CHECA(chat_conversa_sem_ancora(
+              "meu cachorro trovão dorme no tapete",
+              "o trovão está bem, senhor.") == 0);
+    CHECA(chat_conversa_sem_ancora("muito bem abr",
+                                   "obrigado, senhor.") == 0);
+    CHECA(chat_conversa_sem_ancora("oi", "oi, senhor!") == 0);
+    CHECA(chat_conversa_sem_ancora(
+              "meu cachorro trovão", "não sei") == 0);
+}
+
 int main(void)
 {
     printf("ABR — testes da v0.9.3\n\n");
@@ -9378,6 +9504,7 @@ int main(void)
     teste_emocao();
     teste_preferencia();
     teste_modelos_turno();
+    teste_gate_sopa();
     limpa_temporarios_teste();
     printf("\n%d ok, %d falharam\n", checks_ok, checks_fail);
     if (checks_fail == 0) {

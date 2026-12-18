@@ -49,6 +49,7 @@
 #define CH_MAX_VALORES 256     /* pares (fala,resposta) nos gânglios */
 #define CH_EP_PALAVRAS 24      /* hashes de palavras por episódio */
 #define CH_HIPOCAMPO_PATH "hipocampo.bin"
+#define CH_ENERGIA_SONO_AUTO 0.10 /* piso garantido do sono automático (contido no gatilho) */
 
 /* --- 1. Neuromoduladores + amígdala --- */
 typedef struct {
@@ -186,6 +187,19 @@ void ch_homeostase_turno(CerebroHumano *ch, double custo);
 
 /* 1 quando a necessidade de sono pede consolidação. */
 int ch_precisa_dormir(const CerebroHumano *ch);
+
+/* Sono automático (órgão do HOST, nunca de chat_reply/ment_reply).
+ * GATILHO ÚNICO (pré-declarado 2026-12-17, auditoria v2 §3): o do
+ * próprio órgão, ch_precisa_dormir — necessidade_sono > 0,7 OU
+ * energia < 0,25. O piso energia < 0,10 está contido (0,10 < 0,25),
+ * então nunca passa disso acordado. Energia<0,10 sozinho disparava
+ * 15-30 turnos DEPOIS de a necessidade saturar (sono>0,7 em 6-9
+ * turnos; energia 1,0->0,10 em ~26 típicos): rejeitado por medição.
+ * Quem chama (cmd_conversar/atender_cliente) dispara ch_dormir
+ * ANTES de responder ao turno e salva o modelo na hora; se a fala
+ * atual corrige a troca pendente, o host ADIA o sono um turno
+ * (não dorme com correção pendente). ABR_SONO_AUTO=0 desliga. */
+int ch_sono_automatico_devido(const CerebroHumano *ch);
 
 /* Sono: replay dos episódios mais salientes (até max_replay)
  * treinando a rede, consolidação da memória, poda do núcleo e

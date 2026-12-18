@@ -26,6 +26,7 @@
 #include "memory/memory.h"
 #include "network/autoregressive.h"
 #include "training/autonomo.h"
+#include "training/continuous.h"
 #include "core/nucleo_memoria.h"
 #include "core/cerebro_geracao.h"
 #include "identity/identity.h"
@@ -456,7 +457,18 @@ int srv_build_chat_json(const ChatReply *chat, const MentResult *sim,
             buf_add_esc(out, out_size, &o, grade) != 0)
             return -1;
     }
-    if (buf_add(out, out_size, &o, "\"}}") != 0)
+    /* Sono automático do host neste turno + energia atual:
+     * visível no JSON (a página mostra), nunca texto da
+     * resposta. */
+    snprintf(num, sizeof(num),
+             "\"},\"sono_automatico\":{\"dormiu\":%s,"
+             "\"energia_antes\":%.3f,\"necessidade_antes\":%.3f,"
+             "\"replay\":%d},\"energia\":%.3f}",
+             chat->sono_automatico ? "true" : "false",
+             chat->sono_energia_antes,
+             chat->sono_necessidade_antes, chat->sono_replay,
+             chat->energia);
+    if (buf_add(out, out_size, &o, num) != 0)
         return -1;
     return 0;
 }
@@ -513,6 +525,7 @@ const char *srv_chat_page(void)
         "  j.pensamentos.forEach(function(p){var d=document.createElement('div');d.className='pensamento';d.textContent='['+p.tipo+' '+p.confianca.toFixed(2)+'] '+p.texto;det.appendChild(d);});\n"
         "  if(j.pensamento_modelo){var d2=document.createElement('div');d2.className='pensamento';d2.textContent=j.pensamento_modelo.disponivel?('pensamento (modelo): rota '+j.pensamento_modelo.rota+' · estilo '+j.pensamento_modelo.estilo+' · plano: '+j.pensamento_modelo.plano):('pensamento (modelo): desligado — '+j.pensamento_modelo.plano);det.appendChild(d2);}\n"
         "  if(j.calculo&&((j.calculo.conferiu&&j.calculo.veredito!=='sem_conta')||j.calculo.corrigiu||j.calculo.rejeitou)){var d3=document.createElement('div');d3.className='pensamento';d3.textContent='cálculo: '+j.calculo.explicacao;det.appendChild(d3);}\n"
+        "  if(j.sono_automatico&&j.sono_automatico.dormiu){var d6=document.createElement('div');d6.className='pensamento';d6.textContent='sono automático: energia '+j.sono_automatico.energia_antes.toFixed(2)+', necessidade '+j.sono_automatico.necessidade_antes.toFixed(2)+' — dormiu antes de responder (replay de '+j.sono_automatico.replay+' episódio(s)), energia agora '+j.energia.toFixed(2);det.appendChild(d6);}\n"
         "  if(j.imaginacao&&j.imaginacao.gerou){var d4=document.createElement('div');d4.className='pensamento';d4.textContent='imaginação: '+j.imaginacao.conceitos+' (grade salva em imaginacao.txt)';det.appendChild(d4);var pre=document.createElement('pre');pre.textContent=j.imaginacao.grade;det.appendChild(pre);}else if(j.imaginacao&&j.imaginacao.aviso){var d5=document.createElement('div');d5.className='pensamento';d5.textContent='imaginação: '+j.imaginacao.aviso;det.appendChild(d5);}\n"
         "  esp.appendChild(det);log.scrollTop=log.scrollHeight;\n"
         " })\n"
@@ -1161,15 +1174,70 @@ static void atender_cliente(SrvHost *host, int fd)
                     send_resposta(fd, 200, "OK",
                                   "application/json; charset=utf-8",
                                   json, strlen(json));
-            } else if (ment_reply(&host->eng, msg, &chat,
-                                  &sim) != 0) {
-                send_json_erro(fd, 500, "Internal Server Error",
-                               "não consegui responder");
-            } else if (srv_build_chat_json(&chat, &sim, json,
-                                           SRV_MAX_JSON) != 0) {
-                send_json_erro(fd, 500, "Internal Server Error",
-                               "resposta grande demais");
             } else {
+                /* Sono automático (órgão do HOST, igual ao
+                 * cmd_conversar; nunca dentro de
+                 * chat_reply/ment_reply): gatilho único
+                 * ch_precisa_dormir (necessidade > 0,7 ou
+                 * energia < 0,25, piso 0,10 contido) dorme
+                 * ANTES de responder, salvamento imediato do
+                 * modelo. ABR_SONO_AUTO=0 desliga. Se esta
+                 * mensagem corrige a troca pendente, adia o
+                 * sono um turno: não dorme com correção
+                 * pendente, a correção registra acordado no
+                 * auto_troca e o sono dispara no próximo turno
+                 * sem correção. */
+                int sono_auto = 0;
+                double sono_energia_antes = 0.0;
+                double sono_necessidade_antes = 0.0;
+                int sono_replay = 0;
+                if (ch_sono_automatico_devido(&host->eng.ch) &&
+                    !(host->ap.tem_pendente &&
+                      auto_eh_correcao(msg))) {
+                    ChSonoResultado sono;
+                    sono_energia_antes = host->eng.ch.hom.energia;
+                    sono_necessidade_antes =
+                        host->eng.ch.hom.necessidade_sono;
+                    ch_dormir(&host->eng.ch,
+                              host->has_net ? &host->net : NULL,
+                              host->has_net ? &host->v : NULL,
+                              &host->m,
+                              host->tem_n5 ? &host->n5 : NULL,
+                              16, &sono);
+                    sono_auto = 1;
+                    sono_replay = sono.episodios_replay;
+                    if (host->has_net && host->model_path)
+                        cont_save_atomic(&host->net, &host->v,
+                                         host->model_path);
+                    if (host->hipocampo_path)
+                        ch_salvar(&host->eng.ch,
+                                  host->hipocampo_path);
+                    if (host->tem_cerebro)
+                        cg_importar(&host->cg, &host->n5,
+                                    &host->net, &host->v, 0.0, 1);
+                    if (!host->silencioso)
+                        printf("sono automático: necessidade %.2f, energia %.2f — dormi antes de responder (replay de %d episódio(s), modelo salvo); energia %.2f, necessidade %.2f\n",
+                               sono_necessidade_antes,
+                               sono_energia_antes,
+                               sono.episodios_replay,
+                               host->eng.ch.hom.energia,
+                               host->eng.ch.hom.necessidade_sono);
+                }
+                if (ment_reply(&host->eng, msg, &chat, &sim) != 0) {
+                    send_json_erro(fd, 500, "Internal Server Error",
+                                   "não consegui responder");
+                } else {
+                    chat.sono_automatico = sono_auto;
+                    chat.sono_energia_antes = sono_energia_antes;
+                    chat.sono_necessidade_antes =
+                        sono_necessidade_antes;
+                    chat.sono_replay = sono_replay;
+                    if (srv_build_chat_json(&chat, &sim, json,
+                                            SRV_MAX_JSON) != 0) {
+                        send_json_erro(fd, 500,
+                                       "Internal Server Error",
+                                       "resposta grande demais");
+                    } else {
                 send_resposta(fd, 200, "OK",
                               "application/json; charset=utf-8",
                               json, strlen(json));
@@ -1202,7 +1270,9 @@ static void atender_cliente(SrvHost *host, int fd)
                 if (host->tem_cerebro)
                     cg_importar(&host->cg, &host->n5, &host->net,
                                 &host->v, 0.0, 1);
-                host_salvar_vm(host);
+                        host_salvar_vm(host);
+                    }
+                }
             }
         }
     } else {
