@@ -8822,6 +8822,11 @@ static void teste_atencao(void)
     CHECA(atn_bytes_cache_kv(&a) == 3 * 2 * 224 * 96 * sizeof(float));
     atn_free(&a);
 
+    /* Perfil grande: consulta sem alocar os ~473 MiB de pesos. */
+    CHECA(atn_contar_parametros(129, 224, 1024, 16, 10, 3983) ==
+          124010519);
+    CHECA(atn_contar_parametros(129, 224, 1024, 16, 10, 4300) == 0);
+
     /* Escala pedida pelo Sergio (20 cabeças/12 camadas): sem dim
      * explícita resolve 160 (8/cabeça), ff = 4*dim; matemática
      * causal e gradiente também nessa topologia (contexto/dim
