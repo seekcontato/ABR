@@ -55,7 +55,7 @@ int web_add_region(NeuralWeb *web, const char *name);
 int web_add_neuron(NeuralWeb *web, int region_id, int spec);
 
 /* Conecta dois neurônios. Retorna o índice da sinapse, ou -1 se os ids
- * forem inválidos ou from == to. */
+ * forem inválidos, from == to ou o peso não for finito. */
 int web_connect(NeuralWeb *web, int from, int to, double weight);
 
 /* Busca um neurônio pelo id (NULL se não existir). */

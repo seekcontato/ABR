@@ -1,7 +1,19 @@
 /* ABR — Artificial Brain Runtime
  * core/neuron.c — Neurônio (PLANO.md §3.1, MODELO.md §1–§4)
  */
+#include <float.h>
+#include <math.h>
+
 #include "neuron.h"
+
+static double saturating_sum(double a, double b)
+{
+    if (b > 0.0 && a > DBL_MAX - b)
+        return DBL_MAX;
+    if (b < 0.0 && a < -DBL_MAX - b)
+        return -DBL_MAX;
+    return a + b;
+}
 
 void neuron_init(Neuron *n, int id, int spec)
 {
@@ -22,7 +34,18 @@ void neuron_init(Neuron *n, int id, int spec)
 
 void neuron_add_input(Neuron *n, double value)
 {
-    n->input_acc += value;
+    if (!n)
+        return;
+    if (!isfinite(n->input_acc))
+        n->input_acc = 0.0;
+    if (!isfinite(value))
+        return;
+    if (value > 0.0 && n->input_acc > DBL_MAX - value)
+        n->input_acc = DBL_MAX;
+    else if (value < 0.0 && n->input_acc < -DBL_MAX - value)
+        n->input_acc = -DBL_MAX;
+    else
+        n->input_acc += value;
 }
 
 double neuron_effective_threshold(const Neuron *n)
@@ -32,10 +55,10 @@ double neuron_effective_threshold(const Neuron *n)
 
 int neuron_state(const Neuron *n)
 {
-    if (n->fatigue > 0.7 || n->energy < NEURON_ENERGY_MIN_FIRE)
-        return NEURON_FATIGUED;
     if (n->activation > 0.0)
         return NEURON_ACTIVE;
+    if (n->fatigue > 0.7 || n->energy < NEURON_ENERGY_MIN_FIRE)
+        return NEURON_FATIGUED;
     return NEURON_RESTING;
 }
 
@@ -74,7 +97,8 @@ void neuron_step(Neuron *n)
     n->resting = 0;
 
     /* Integração: V = decay * V + estímulos acumulados. */
-    n->potential = n->potential * NEURON_DECAY + n->input_acc;
+    n->potential = saturating_sum(n->potential * NEURON_DECAY,
+                                  n->input_acc);
     n->input_acc = 0.0;
 
     /* Disparo: potencial acima do limiar efetivo e energia suficiente. */

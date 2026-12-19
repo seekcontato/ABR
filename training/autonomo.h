@@ -44,6 +44,27 @@
 #define AUTO_FALA_MAX 2048         /* maior fala guardada como pendente */
 #define AUTO_RESPOSTA_MAX 2048     /* maior resposta guardada como pendente */
 #define AUTO_TEXTO_TROCA_MAX 8192  /* maior texto de treino de uma troca */
+#define AUTO_RECUPERACAO_MAX 8     /* trocas validadas aguardando retry */
+#define AUTO_MODELO_PATH_MAX 1024  /* caminho exato do checkpoint vinculado */
+
+/* Resultados especiais de persistência; erros preservam recovery. */
+#define AUTO_ESTADO_MODELO_DIFERENTE (-2)
+#define AUTO_ESTADO_MODELO_SEM_VINCULO (-3)
+#define AUTO_ESTADO_FSYNC_DIRETORIO_INCIERTO (-4)
+
+#ifdef ABR_AUTONOMO_TESTING
+#define AUTO_ESTADO_TESTE_FALHA_FSYNC 1
+#define AUTO_ESTADO_TESTE_FALHA_RENAME 2
+#define AUTO_ESTADO_TESTE_FALHA_FSYNC_DIRETORIO 3
+void auto_estado_teste_falha(int etapa);
+#endif
+
+/* Uma troca validada cujo treino precisa ser repetido após falha. */
+typedef struct {
+    char fala[AUTO_FALA_MAX];
+    char resposta[AUTO_RESPOSTA_MAX];
+    double forca;
+} AutoTrocaRecuperacao;
 
 /* Uma troca de conversa aguardando validação: a resposta só entra
  * no treino quando a fala seguinte do usuário não a corrige. */
@@ -56,6 +77,11 @@ typedef struct {
                           * (saliência/amígdala: rotina treina
                           * fraco, correção/novidade forte;
                           * 1,0 = força de sempre) */
+    AutoTrocaRecuperacao recuperacao[AUTO_RECUPERACAO_MAX];
+    size_t n_recuperacao;
+    int persistencia_bloqueada;
+    char modelo_path[AUTO_MODELO_PATH_MAX];
+    int modelo_vinculado;
 } AutoAprendiz;
 
 /* Resultado de uma varredura de `abr observar`. */
@@ -69,6 +95,19 @@ typedef struct {
 
 /* Zera o aprendiz (sem troca pendente). */
 void auto_init(AutoAprendiz *a);
+
+/* Estado em <log_path>.pendentes, vinculado ao caminho exato do checkpoint.
+ * Caminhos diferentes não compartilham pendências. Erro, incompatibilidade
+ * ou sidecar antigo sem vínculo preservam o arquivo e bloqueiam gravações.
+ * auto_salvar_estado retorna 0 em sucesso, -1 se não alterou o destino,
+ * ou AUTO_ESTADO_FSYNC_DIRETORIO_INCIERTO quando rename/unlink ocorreu mas
+ * o fsync do diretório falhou: a mudança está visível nesta execução, porém
+ * sua durabilidade após queda é incerta; preserve o estado em memória e tente
+ * sincronizar de novo. Sem log_path é no-op. */
+int auto_carregar_estado(AutoAprendiz *a, const char *log_path,
+                         const char *model_path);
+int auto_salvar_estado(const AutoAprendiz *a, const char *log_path,
+                       const char *model_path);
 
 /* 1 se a fala parece uma correção da resposta anterior ("não, é
  * 5", "errado", "você errou", "o certo é...", "na verdade...").
@@ -138,19 +177,15 @@ int auto_aprender_troca(AutoregressiveNet *net, Vocabulary *v,
                         const char *fala, const char *resposta);
 
 /* Processa uma fala nova DEPOIS de responder: valida a troca
- * pendente (se a fala atual corrige a resposta anterior, ou se a
- * resposta anterior foi uma recusa ("não sei..."), treina só a
- * fala anterior; senão, treina a troca anterior inteira) e
- * guarda a troca atual (fala + resposta) como pendente. Retorna
- * 0 ou -1 (a validação falhou — a troca atual fica pendente do
- * mesmo jeito). */
+ * pendente e guarda a atual. Se o treino falhar, a troca validada
+ * fica na fila de recuperação e a atual continua pendente. Retorna
+ * 0 ou -1. */
 int auto_troca(AutoAprendiz *a, AutoregressiveNet *net, Vocabulary *v,
                const char *log_path, const char *model_path,
                const char *fala, const char *resposta);
 
-/* Fecha a sessão: a última troca nunca foi validada (não há fala
- * seguinte), então treina só a última fala — nunca a última
- * resposta. Retorna 0 ou -1. */
+/* Fecha a sessão: a última troca nunca foi validada, então treina só
+ * a última fala. Falhas permanecem na fila de recuperação. */
 int auto_fechar_sessao(AutoAprendiz *a, AutoregressiveNet *net,
                        Vocabulary *v, const char *log_path,
                        const char *model_path);

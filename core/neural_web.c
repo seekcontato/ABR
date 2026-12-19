@@ -3,6 +3,7 @@
  */
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include "neural_web.h"
 
 static int grow(void **arr, size_t *cap, size_t need, size_t item_size)
@@ -83,6 +84,8 @@ int web_add_neuron(NeuralWeb *web, int region_id, int spec)
 
 int web_connect(NeuralWeb *web, int from, int to, double weight)
 {
+    if (!isfinite(weight))
+        return -1;
     if (from < 0 || (size_t)from >= web->n_neurons)
         return -1;
     if (to < 0 || (size_t)to >= web->n_neurons)

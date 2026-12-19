@@ -5,6 +5,10 @@
  */
 #define _POSIX_C_SOURCE 200809L
 #define _DEFAULT_SOURCE
+#include <float.h>
+#include <errno.h>
+#include <signal.h>
+#include <sys/time.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,6 +53,7 @@
 #include "vm/transporte.h"
 #include "vm/cliente.h"
 #include "visao/visao.h"
+#include "visao/fluxo_util.h"
 #include "visao/movimento.h"
 #include "visao/tags.h"
 #include "avaliacao/harness.h"
@@ -74,6 +79,66 @@ static int approx(double a, double b)
     return d < 1e-9;
 }
 
+static int arquivos_iguais(const char *a, const char *b)
+{
+    FILE *fa = fopen(a, "rb");
+    FILE *fb = fopen(b, "rb");
+    int iguais = 1;
+    if (!fa || !fb) {
+        if (fa)
+            fclose(fa);
+        if (fb)
+            fclose(fb);
+        return 0;
+    }
+    for (;;) {
+        unsigned char ba[4096], bb[4096];
+        size_t na = fread(ba, 1, sizeof(ba), fa);
+        size_t nb = fread(bb, 1, sizeof(bb), fb);
+        if (na != nb || memcmp(ba, bb, na) != 0) {
+            iguais = 0;
+            break;
+        }
+        if (na < sizeof(ba))
+            break;
+    }
+    fclose(fa);
+    fclose(fb);
+    return iguais;
+}
+
+static int copia_arquivo_teste(const char *origem, const char *destino)
+{
+    FILE *in = fopen(origem, "rb");
+    FILE *out;
+    unsigned char buf[4096];
+    size_t n;
+    int rc = 0;
+    if (!in)
+        return -1;
+    out = fopen(destino, "wb");
+    if (!out) {
+        fclose(in);
+        return -1;
+    }
+    while ((n = fread(buf, 1, sizeof(buf), in)) > 0) {
+        if (fwrite(buf, 1, n, out) != n) {
+            rc = -1;
+            break;
+        }
+    }
+    if (ferror(in))
+        rc = -1;
+    if (fclose(in) != 0)
+        rc = -1;
+    if (fclose(out) != 0)
+        rc = -1;
+    if (rc != 0)
+        remove(destino);
+    return rc;
+}
+
+
 /* Arquivos temporários dos testes: no diretório atual, não em /tmp
  * (que não existe no Termux por padrão). Removidos ao fim da suíte
  * (e no início, caso uma execução anterior tenha sido interrompida). */
@@ -95,10 +160,17 @@ static const char *tmp_teste_arquivos[] = {
     "abr_teste_memoria2.txt",
     "abr_teste_memoria_ruim.txt",
     "abr_teste_conversas.txt",
+    "abr_teste_conversas.txt.pendentes",
+    "abr_teste_conversas.txt.pendentes.tmp",
+    "abr_teste_estado.txt",
+    "abr_teste_estado.txt.pendentes",
+    "abr_teste_estado.txt.pendentes.tmp",
+    "abr_teste_estado_modelo.bin",
     "abr_teste_modelo.bin",
     "abr_teste_modelo.bin.tmp",
     "abr_teste_char.bin",
     "abr_teste_nucleo.bin",
+    "abr_teste_nucleo_antes.bin",
     "abr_teste_nucleo_trunc.bin",
     "abr_teste_cerebro.bin",
     "abr_teste_posw.bin",
@@ -217,6 +289,15 @@ static void teste_neuron(void)
     CHECA(approx(n.energy, 0.15));
     CHECA(neuron_state(&n) == NEURON_FATIGUED);
 
+    /* Um disparo válido permanece ATIVO neste passo mesmo gastando a
+     * energia abaixo do mínimo exigido para o próximo disparo. */
+    neuron_init(&n, 0, NEURON_SPEC_GERAL);
+    n.energy = NEURON_ENERGY_MIN_FIRE;
+    neuron_add_input(&n, 2.0);
+    neuron_step(&n);
+    CHECA(n.activation == 1.0 && approx(n.energy, 0.05));
+    CHECA(neuron_state(&n) == NEURON_ACTIVE);
+
     /* Recuperação de energia em repouso. */
     neuron_init(&n, 0, NEURON_SPEC_GERAL);
     neuron_add_input(&n, 1.5);
@@ -237,6 +318,42 @@ static void teste_neuron(void)
     CHECA(strcmp(neuron_spec_name(NEURON_SPEC_SAIDA), "saida") == 0);
     CHECA(strcmp(neuron_spec_name(NEURON_SPEC_MEMORIA), "memoria") == 0);
     CHECA(strcmp(neuron_spec_name(NEURON_SPEC_GERAL), "geral") == 0);
+
+    /* O acumulador central satura overflow e ignora não finitos. */
+    neuron_init(&n, 0, NEURON_SPEC_GERAL);
+    neuron_add_input(&n, DBL_MAX);
+    neuron_add_input(&n, DBL_MAX);
+    CHECA(n.input_acc == DBL_MAX && isfinite(n.input_acc));
+    neuron_add_input(&n, -DBL_MAX);
+    CHECA(n.input_acc == 0.0);
+    neuron_add_input(&n, -DBL_MAX);
+    neuron_add_input(&n, -DBL_MAX);
+    CHECA(n.input_acc == -DBL_MAX && isfinite(n.input_acc));
+    neuron_add_input(&n, NAN);
+    CHECA(n.input_acc == -DBL_MAX);
+    n.input_acc = INFINITY;
+    neuron_add_input(&n, 0.25);
+    CHECA(approx(n.input_acc, 0.25));
+    neuron_add_input(NULL, 1.0);
+
+    /* Potencial decaído + entrada extrema permanece representável. */
+    neuron_init(&n, 0, NEURON_SPEC_GERAL);
+    n.potential = DBL_MAX;
+    n.energy = 0.15;
+    neuron_add_input(&n, DBL_MAX);
+    neuron_step(&n);
+    CHECA(n.potential == DBL_MAX && isfinite(n.potential));
+    CHECA(n.activation == 0.0 && approx(n.energy, 0.2));
+    neuron_step(&n);
+    CHECA(n.fired_count == 1 && n.potential == 0.0);
+
+    neuron_init(&n, 0, NEURON_SPEC_GERAL);
+    n.potential = -DBL_MAX;
+    neuron_add_input(&n, -DBL_MAX);
+    neuron_step(&n);
+    CHECA(n.potential == -DBL_MAX && isfinite(n.potential));
+    neuron_step(&n);
+    CHECA(isfinite(n.potential) && n.potential > -DBL_MAX);
 }
 
 /* ---------------- Sinapse ---------------- */
@@ -257,6 +374,16 @@ static void teste_synapse(void)
 
     synapse_init(&s, 0, 1, -0.7);
     CHECA(approx(synapse_strength(&s), 0.7));
+
+    synapse_init(&s, 0, 1, NAN);
+    CHECA(s.weight == 0.0 && s.active == 0);
+    CHECA(synapse_output(&s, 1.0) == 0.0);
+    s.active = 1;
+    s.weight = NAN;
+    CHECA(synapse_output(&s, 1.0) == 0.0);
+    CHECA(synapse_strength(&s) == 0.0);
+    synapse_hebb(&s, 1, 1);
+    CHECA(s.weight == 0.0 && isfinite(s.weight));
 
     /* Transmissão. */
     synapse_init(&s, 0, 1, 0.5);
@@ -348,6 +475,9 @@ static void teste_web(void)
     CHECA(web_connect(&web, a, c, 0.8) == 2);
     CHECA(web_count_local_synapses(&web) == 2);
     CHECA(web_count_inter_synapses(&web) == 1);
+    CHECA(web_connect(&web, a, c, NAN) == -1);
+    CHECA(web_connect(&web, a, c, INFINITY) == -1);
+    CHECA(web.n_synapses == 3);
 
     /* Propagação: o sinal atravessa a sinapse em um passo. */
     NeuralWeb w2;
@@ -356,6 +486,13 @@ static void teste_web(void)
     int x = web_add_neuron(&w2, r, NEURON_SPEC_ENTRADA);
     int y = web_add_neuron(&w2, r, NEURON_SPEC_SAIDA);
     web_connect(&w2, x, y, 1.0);
+    web_synapse(&w2, 0)->weight = NAN;
+    web_neuron(&w2, x)->activation = 1.0;
+    web_propagate(&w2, 6);
+    CHECA(web_neuron(&w2, y)->input_acc == 0.0);
+    CHECA(web_synapse(&w2, 0)->use_count == 0);
+    CHECA(web_synapse(&w2, 0)->last_step == 0);
+    web_synapse(&w2, 0)->weight = 1.0;
     web_neuron(&w2, x)->activation = 1.0;
     web_propagate(&w2, 7);
     CHECA(approx(web_neuron(&w2, y)->input_acc, 1.0));
@@ -408,7 +545,12 @@ static void teste_brain(void)
     CHECA(brain_connect(&b, n0, n1, 1.0) == 0);
     CHECA(brain_connect(&b, n1, n2, 1.0) == 1);
 
+    CHECA(brain_inject(NULL, n0, 2.0) == -1);
     CHECA(brain_inject(&b, 99, 2.0) == -1);
+    CHECA(brain_inject(&b, n0, NAN) == -1);
+    CHECA(brain_inject(&b, n0, INFINITY) == -1);
+    CHECA(brain_active_count(&b) == 0);
+    CHECA(web_neuron(&b.web, n0)->input_acc == 0.0);
     CHECA(brain_inject(&b, n0, 2.0) == 0);
 
     /* Passo 1: só a entrada dispara. */
@@ -638,6 +780,7 @@ static void teste_life_desenvolvimento(void)
         Brain b3;
         size_t i;
         int herda_in = 0, herda_out = 0;
+        int novas_no_ciclo = 1;
         life_init(&l3);
         brain_init(&b3);
         r = brain_add_region(&b3, "tudo");
@@ -647,6 +790,7 @@ static void teste_life_desenvolvimento(void)
         brain_connect(&b3, a, fraco, 0.6);
         brain_connect(&b3, fraco, c, -0.4);
         web_neuron(&b3.web, fraco)->age = LIFE_WEAK_MIN_AGE + 1;
+        b3.step_count = 100; /* conexões novas não devem envelhecer desde o passo zero */
 
         life_develop(&l3, &b3);
         CHECA(l3.replaced == 1);
@@ -658,11 +802,14 @@ static void teste_life_desenvolvimento(void)
             Synapse *s = &b3.web.synapses[i];
             if (!s->active)
                 continue;
+            if (s->last_step != b3.step_count)
+                novas_no_ciclo = 0;
             if (s->from == a && s->to == 3 && approx(s->weight, 0.6))
                 herda_in = 1;
             if (s->from == 3 && s->to == c && approx(s->weight, -0.4))
                 herda_out = 1;
         }
+        CHECA(novas_no_ciclo == 1); /* nascidas e herdadas ancoradas no passo 100 */
         CHECA(herda_in == 1);   /* a -> novo, mesmo peso */
         CHECA(herda_out == 1);  /* novo -> c, mesmo peso */
         /* As sinapses antigas do fraco foram desativadas. */
@@ -673,6 +820,8 @@ static void teste_life_desenvolvimento(void)
                      NEURON_THRESHOLD_MAX));
         CHECA(web_neuron(&b3.web, fraco)->energy == 0.0);
         CHECA(web_neuron(&b3.web, fraco)->resting == 1);
+        life_maintenance(&l3, &b3, LIFE_IDLE_STEPS, LIFE_MIN_WEIGHT);
+        CHECA(l3.decayed == 0 && l3.pruned == 0); /* recém-criadas têm janela de uso */
         /* E não é substituído de novo no ciclo seguinte. */
         life_develop(&l3, &b3);
         CHECA(l3.replaced == 1);
@@ -685,7 +834,10 @@ static void teste_life_desenvolvimento(void)
 static void teste_scheduler(void)
 {
     Brain b;
-    Scheduler s;
+    Scheduler s, sem_cerebro;
+    uint64_t repousos_antes;
+    uint64_t nascidos_antes;
+    size_t neuronios_antes;
     brain_init(&b);
     int r_in = brain_add_region(&b, "entrada");
     int r_out = brain_add_region(&b, "saida");
@@ -694,6 +846,15 @@ static void teste_scheduler(void)
     brain_connect(&b, n0, n1, 1.0);
 
     scheduler_init(&s, &b);
+    scheduler_init(NULL, &b);
+    scheduler_cycle(NULL);
+    scheduler_run(NULL, 2);
+    CHECA(scheduler_inject(NULL, n0, 1.0) == -1);
+    scheduler_init(&sem_cerebro, NULL);
+    CHECA(scheduler_inject(&sem_cerebro, n0, 1.0) == -1);
+    scheduler_cycle(&sem_cerebro);
+    scheduler_run(&sem_cerebro, 1000000);
+    CHECA(sem_cerebro.cycles == 0 && sem_cerebro.rest_cycles == 0);
     CHECA(s.brain == &b);
     CHECA(s.cycles == 0);
     CHECA(s.rest_cycles == 0);
@@ -706,16 +867,45 @@ static void teste_scheduler(void)
     scheduler_cycle(&s);
     CHECA(s.cycles == 1);
     CHECA(approx(web_neuron(&b.web, n0)->activation, 1.0));
+    CHECA(s.life.born == LIFE_BIRTH_BATCH);
     CHECA(s.rest_mode == 0);
 
     /* Ciclo 2: o sinal chega a n1; ciclo 3: nada dispara -> repouso. */
     scheduler_cycle(&s);
     CHECA(approx(web_neuron(&b.web, n1)->activation, 1.0));
+    CHECA(s.life.born == 2 * LIFE_BIRTH_BATCH);
     CHECA(s.rest_mode == 0);
     scheduler_cycle(&s);
     CHECA(s.rest_mode == 1);
     CHECA(s.rest_cycles == 1);
     CHECA(s.life.rest_cycles == 1);
+    nascidos_antes = s.life.born;
+    neuronios_antes = b.web.n_neurons;
+    scheduler_cycle(&s);
+    CHECA(s.rest_mode == 1);
+    CHECA(s.life.born == nascidos_antes);
+    CHECA(b.web.n_neurons == neuronios_antes);
+
+    /* Entradas inválidas são rejeitadas e não impedem o repouso. */
+    repousos_antes = s.rest_cycles;
+    CHECA(scheduler_inject(&s, -1, 1.0) == -1);
+    CHECA(scheduler_inject(&s, 999999, 1.0) == -1);
+    CHECA(scheduler_inject(&s, n0, NAN) == -1);
+    CHECA(scheduler_inject(&s, n0, INFINITY) == -1);
+    CHECA(s.n_queued == 0 && s.dropped == 0);
+    scheduler_cycle(&s);
+    CHECA(s.rest_mode == 1);
+    CHECA(s.rest_cycles == repousos_antes + 1);
+
+    /* Duas entradas finitas cuja soma transbordaria: rejeita só a
+     * segunda, mantém a fila válida e ainda permite cancelamento. */
+    CHECA(scheduler_inject(&s, n0, DBL_MAX) == 0);
+    CHECA(scheduler_inject(&s, n0, DBL_MAX) == -1);
+    CHECA(s.n_queued == 1 && s.dropped == 0);
+    CHECA(scheduler_inject(&s, n0, -DBL_MAX) == 0);
+    CHECA(s.n_queued == 2);
+    scheduler_cycle(&s);
+    CHECA(isfinite(web_neuron(&b.web, n0)->input_acc));
 
     /* Fila cheia descarta e conta. */
     int i;
@@ -3473,6 +3663,30 @@ static void teste_persistencia_nucleo(void)
      * dariam ~500 KB — aqui, 20 + 200 neurônios: poucos KB). */
     CHECA(nucleo_salvar(arq, &b, &vida, &n5) == 0);
     {
+        const char *snapshot = "abr_teste_nucleo_antes.bin";
+        int snapshot_ok = copia_arquivo_teste(arq, snapshot) == 0;
+        CHECA(snapshot_ok);
+        if (snapshot_ok) {
+            nucleo_memoria_teste_falha(
+                NUCLEO_MEMORIA_TESTE_FALHA_FLUSH);
+            CHECA(nucleo_salvar(arq, &b, &vida, &n5) == -1);
+            nucleo_memoria_teste_falha(
+                NUCLEO_MEMORIA_TESTE_SEM_FALHA);
+            CHECA(arquivos_iguais(arq, snapshot));
+
+            nucleo_memoria_teste_falha(
+                NUCLEO_MEMORIA_TESTE_FALHA_RENAME);
+            CHECA(nucleo_salvar(arq, &b, &vida, &n5) == -1);
+            nucleo_memoria_teste_falha(
+                NUCLEO_MEMORIA_TESTE_SEM_FALHA);
+            CHECA(arquivos_iguais(arq, snapshot));
+
+            CHECA(nucleo_salvar(arq, &b, &vida, &n5) == 0);
+            CHECA(arquivos_iguais(arq, snapshot));
+        }
+        remove(snapshot);
+    }
+    {
         size_t nf, sf, nn5, sn5;
         long bytes = 0;
         CHECA(nucleo_info(arq, &nf, &sf, &nn5, &sn5, &bytes) == 0);
@@ -5224,6 +5438,170 @@ static void teste_servidor(void)
     CHECA(strstr(pagina, "Digite aqui, Senhor") != NULL);
 }
 
+/* Exercita o host real com uma conexão incompleta e exige resposta
+ * completa/fechamento; o processo chamador aplica watchdog externo. */
+static int teste_http_exchange(SrvHost *host, const char *requisicao,
+                               const char *status)
+{
+    int fd = -1, eof = 0, resultado = -1;
+    struct sockaddr_in addr;
+    struct timeval limite;
+    char resposta[16384];
+    size_t enviado = 0, recebido = 0, req_len = strlen(requisicao);
+
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0)
+        goto fim;
+    limite.tv_sec = 5;
+    limite.tv_usec = 0;
+    if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO,
+                   &limite, sizeof(limite)) != 0)
+        goto fim;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((unsigned short)srv_host_porta_http(host));
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0)
+        goto fim;
+    while (enviado < req_len) {
+        ssize_t n = send(fd, requisicao + enviado, req_len - enviado,
+                         MSG_NOSIGNAL);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0)
+            goto fim;
+        enviado += (size_t)n;
+    }
+    if (srv_host_passo(host, 1000) != 1)
+        goto fim;
+    while (recebido + 1 < sizeof(resposta)) {
+        ssize_t n = recv(fd, resposta + recebido,
+                         sizeof(resposta) - recebido - 1, 0);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n < 0)
+            goto fim;
+        if (n == 0) {
+            eof = 1;
+            break;
+        }
+        recebido += (size_t)n;
+    }
+    resposta[recebido] = '\0';
+    if (eof && strncmp(resposta, status, strlen(status)) == 0)
+        resultado = 0;
+fim:
+    if (fd >= 0)
+        close(fd);
+    return resultado;
+}
+
+static int executar_teste_http_timeout(const char *diretorio)
+{
+    SrvHostOpcoes op;
+    SrvHost *host = NULL;
+    int resultado = -1;
+
+    if (chdir(diretorio) != 0 || mkdir("data", 0700) != 0)
+        goto fim;
+    memset(&op, 0, sizeof(op));
+    op.porta_http = 0;
+    op.porta_vm = -1;
+    op.silencioso = 1;
+    op.sem_modelos = 1;
+    host = srv_host_criar(&op);
+    if (!host)
+        goto fim;
+
+    if (teste_http_exchange(
+            host, "GET / HTTP/1.1\r\nHost: localhost\r\n",
+            "HTTP/1.1 408 ") != 0) {
+        fprintf(stderr, "Falha: cabeçalho HTTP incompleto não expirou/fechou\n");
+        goto fim;
+    }
+    if (teste_http_exchange(
+            host, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            "HTTP/1.1 200 ") != 0) {
+        fprintf(stderr, "Falha: servidor não aceitou GET após timeout de cabeçalho\n");
+        goto fim;
+    }
+    if (teste_http_exchange(
+            host, "POST /api/chat HTTP/1.1\r\nHost: localhost\r\n"
+                  "Content-Length: 100\r\n\r\n{\"mensagem\":\"oi\"}",
+            "HTTP/1.1 408 ") != 0) {
+        fprintf(stderr, "Falha: corpo HTTP parcial não expirou/fechou\n");
+        goto fim;
+    }
+    if (teste_http_exchange(
+            host, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            "HTTP/1.1 200 ") != 0) {
+        fprintf(stderr, "Falha: servidor não aceitou GET após timeout de corpo\n");
+        goto fim;
+    }
+    resultado = 0;
+fim:
+    if (host)
+        srv_host_destruir(host);
+    return resultado;
+}
+
+static void limpar_diretorio_teste_http(const char *diretorio)
+{
+    char caminho[512];
+    int n;
+    n = snprintf(caminho, sizeof(caminho),
+                 "%s/data/conversas.txt.pendentes.tmp", diretorio);
+    if (n > 0 && (size_t)n < sizeof(caminho))
+        unlink(caminho);
+    n = snprintf(caminho, sizeof(caminho),
+                 "%s/data/conversas.txt.pendentes", diretorio);
+    if (n > 0 && (size_t)n < sizeof(caminho))
+        unlink(caminho);
+    n = snprintf(caminho, sizeof(caminho),
+                 "%s/data/conversas.txt", diretorio);
+    if (n > 0 && (size_t)n < sizeof(caminho))
+        unlink(caminho);
+    n = snprintf(caminho, sizeof(caminho), "%s/data", diretorio);
+    if (n > 0 && (size_t)n < sizeof(caminho))
+        rmdir(caminho);
+    rmdir(diretorio);
+}
+
+static void teste_servidor_timeout(void)
+{
+    char diretorio[] = "abr_http_timeout.XXXXXX";
+    pid_t pid;
+    int status = 0, terminou = 0, i;
+
+    if (!mkdtemp(diretorio)) {
+        CHECA(0);
+        return;
+    }
+    fflush(stdout);
+    pid = fork();
+    if (pid == 0)
+        _exit(executar_teste_http_timeout(diretorio) == 0 ? 0 : 1);
+    if (pid > 0) {
+        for (i = 0; i < 1200; i++) {
+            pid_t w = waitpid(pid, &status, WNOHANG);
+            if (w == pid) {
+                terminou = 1;
+                break;
+            }
+            if (w < 0)
+                break;
+            usleep(10000);
+        }
+        if (!terminou) {
+            kill(pid, SIGKILL);
+            while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+                ;
+        }
+    }
+    limpar_diretorio_teste_http(diretorio);
+    CHECA(terminou && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
 /* ---------------- Treino autônomo (v0.9.3) ---------------- */
 
 static void teste_autonomo(void)
@@ -5444,6 +5822,215 @@ static void teste_autonomo(void)
         }
         ar_free(&net);
         vocab_free(&v);
+    }
+
+    /* Falha de checkpoint: a rede ativa não recebe pesos/hash parciais;
+     * a troca validada fica na fila e é treinada quando o caminho volta. */
+    {
+        const char *modelo = "abr_teste_recuperacao.bin";
+        AutoregressiveNet net;
+        Vocabulary v;
+        AutoAprendiz ap;
+        char tx[AUTO_TEXTO_TROCA_MAX];
+        size_t hashes_antes;
+        size_t vocab_antes;
+
+        remove(modelo);
+        rmdir(modelo);
+        CHECA(mkdir(modelo, 0755) == 0);
+        ar_init(&net, 0, 0, 0.0f);
+        vocab_init(&v, 0);
+        auto_init(&ap);
+        CHECA(auto_troca(&ap, &net, &v, NULL, modelo,
+                         "pergunta", "resposta") == 0);
+        hashes_antes = net.n_text_hashes;
+        vocab_antes = vocab_size(&v);
+        /* Salvar sobre um diretório falha depois do treino da cópia. */
+        CHECA(auto_troca(&ap, &net, &v, NULL, modelo,
+                         "oi", "olá") == -1);
+        CHECA(net.n_text_hashes == hashes_antes);
+        CHECA(vocab_size(&v) == vocab_antes);
+        CHECA(ap.n_recuperacao == 1);
+        CHECA(ap.tem_pendente == 1);
+        CHECA(strcmp(ap.fala, "oi") == 0);
+        /* Próximo turno tenta a fila antes da troca atual. */
+        CHECA(rmdir(modelo) == 0);
+        CHECA(auto_troca(&ap, &net, &v, NULL, modelo,
+                         "tchau", "tchau.") == 0);
+        CHECA(ap.n_recuperacao == 0);
+        CHECA(net.n_text_hashes == hashes_antes + 2);
+        /* Uma falha ao fechar também vira item recuperável. */
+        CHECA(remove(modelo) == 0);
+        CHECA(mkdir(modelo, 0755) == 0);
+        CHECA(auto_fechar_sessao(&ap, &net, &v, NULL,
+                                 modelo) == -1);
+        CHECA(ap.tem_pendente == 0);
+        CHECA(ap.n_recuperacao == 1);
+        CHECA(rmdir(modelo) == 0);
+        CHECA(auto_fechar_sessao(&ap, &net, &v, NULL,
+                                 modelo) == 0);
+        CHECA(ap.n_recuperacao == 0);
+        CHECA(auto_texto_troca("tchau", NULL, tx, sizeof(tx)) == 0);
+        CHECA(ar_hash_has(&net, cont_hash(tx, strlen(tx))));
+        ar_free(&net);
+        vocab_free(&v);
+        remove(modelo);
+    }
+
+    /* O estado pendente sobrevive a um reinício e sidecars inválidos
+     * são preservados em vez de sobrescritos por uma sessão nova. */
+    {
+        const char *log_estado = "abr_teste_estado.txt";
+        const char *modelo_ok = "abr_teste_estado_modelo.bin";
+        const char *modelo_ruim = "abr_teste_estado_modelo_b.bin";
+        const char *sidecar = "abr_teste_estado.txt.pendentes";
+        const char *sidecar_anterior = "abr_teste_estado.antes";
+        AutoAprendiz ap, retomada, errada, apos_mismatch, vazia, verificacao;
+        AutoregressiveNet net;
+        Vocabulary v;
+        FILE *f;
+        char *conteudo;
+
+        remove("abr_teste_estado.txt.pendentes");
+        remove("abr_teste_estado.txt.pendentes.tmp");
+        remove(sidecar_anterior);
+        remove(modelo_ok);
+        rmdir(modelo_ok);
+        CHECA(mkdir(modelo_ok, 0755) == 0);
+        ar_init(&net, 0, 0, 0.0f);
+        vocab_init(&v, 0);
+        auto_init(&ap);
+        CHECA(auto_troca(&ap, &net, &v, log_estado, modelo_ok,
+                         "fala original", "resposta original") == 0);
+        ap.forca = 1.7;
+        CHECA(auto_salvar_estado(&ap, log_estado, modelo_ok) == 0);
+        CHECA(link(sidecar, sidecar_anterior) == 0);
+        auto_estado_teste_falha(AUTO_ESTADO_TESTE_FALHA_FSYNC);
+        CHECA(auto_salvar_estado(&ap, log_estado, modelo_ok) == -1);
+        auto_estado_teste_falha(0);
+        CHECA(arquivos_iguais(sidecar, sidecar_anterior));
+        auto_estado_teste_falha(AUTO_ESTADO_TESTE_FALHA_RENAME);
+        CHECA(auto_salvar_estado(&ap, log_estado, modelo_ok) == -1);
+        auto_estado_teste_falha(0);
+        CHECA(arquivos_iguais(sidecar, sidecar_anterior));
+        ap.forca = 2.3;
+        CHECA(auto_salvar_estado(&ap, log_estado, modelo_ok) == 0);
+        auto_init(&verificacao);
+        CHECA(auto_carregar_estado(&verificacao, log_estado, modelo_ok) == 0);
+        CHECA(verificacao.tem_pendente == 1 &&
+              strcmp(verificacao.fala, "fala original") == 0);
+        CHECA(approx(verificacao.forca, 2.3));
+        ap.forca = 1.7;
+        auto_estado_teste_falha(
+            AUTO_ESTADO_TESTE_FALHA_FSYNC_DIRETORIO);
+        CHECA(auto_troca(&ap, &net, &v, log_estado, modelo_ok,
+                         "fala seguinte", "resposta seguinte") ==
+              AUTO_ESTADO_FSYNC_DIRETORIO_INCIERTO);
+        auto_estado_teste_falha(0);
+        CHECA(access(sidecar_anterior, F_OK) == 0);
+        CHECA(!arquivos_iguais(sidecar, sidecar_anterior));
+        auto_init(&verificacao);
+        CHECA(auto_carregar_estado(&verificacao, log_estado, modelo_ok) == 0);
+        CHECA(verificacao.n_recuperacao == 1 &&
+              verificacao.tem_pendente == 1);
+        CHECA(strcmp(verificacao.recuperacao[0].fala,
+                     "fala original") == 0);
+        CHECA(auto_salvar_estado(&ap, log_estado, modelo_ok) == 0);
+        remove(sidecar_anterior);
+        CHECA(ap.n_recuperacao == 1 && ap.tem_pendente == 1);
+
+        auto_init(&retomada);
+        CHECA(auto_carregar_estado(&retomada, log_estado, modelo_ok) == 0);
+        CHECA(retomada.n_recuperacao == 1 &&
+              retomada.tem_pendente == 1);
+        CHECA(strcmp(retomada.recuperacao[0].fala,
+                     "fala original") == 0);
+        CHECA(strcmp(retomada.recuperacao[0].resposta,
+                     "resposta original") == 0);
+        CHECA(strcmp(retomada.fala, "fala seguinte") == 0);
+        CHECA(strcmp(retomada.resposta, "resposta seguinte") == 0);
+        CHECA(approx(retomada.forca, 1.7));
+        CHECA(approx(retomada.recuperacao[0].forca, 1.7));
+        CHECA(auto_troca(&retomada, &net, &v, log_estado, modelo_ruim,
+                         "fala incompatível", "resposta incompatível") == -1);
+        CHECA(retomada.persistencia_bloqueada == 1);
+        CHECA(retomada.tem_pendente == 1 &&
+              retomada.n_recuperacao == 1);
+        auto_init(&errada);
+        CHECA(auto_carregar_estado(&errada, log_estado, modelo_ruim) ==
+              AUTO_ESTADO_MODELO_DIFERENTE);
+        CHECA(errada.persistencia_bloqueada == 1);
+        CHECA(strcmp(errada.modelo_path, modelo_ok) == 0);
+        CHECA(errada.tem_pendente == 0 && errada.n_recuperacao == 0);
+        CHECA(auto_troca(&errada, &net, &v, log_estado, modelo_ruim,
+                         "fala incompatível", "resposta incompatível") == -1);
+        CHECA(auto_salvar_estado(&errada, log_estado, modelo_ruim) == -1);
+        auto_init(&apos_mismatch);
+        CHECA(auto_carregar_estado(&apos_mismatch, log_estado,
+                                  modelo_ok) == 0);
+        CHECA(apos_mismatch.tem_pendente == 1 &&
+              apos_mismatch.n_recuperacao == 1);
+        CHECA(rmdir(modelo_ok) == 0);
+        CHECA(auto_fechar_sessao(&apos_mismatch, &net, &v, log_estado,
+                                 modelo_ok) == 0);
+        CHECA(apos_mismatch.n_recuperacao == 0 &&
+              apos_mismatch.tem_pendente == 0);
+        CHECA(net.n_text_hashes == 2);
+        f = fopen("abr_teste_estado.txt.pendentes", "rb");
+        CHECA(f == NULL);
+        if (f)
+            fclose(f);
+
+        f = fopen("abr_teste_estado.txt.pendentes", "wb");
+        CHECA(f != NULL);
+        if (f) {
+            fputs("estado parcial", f);
+            fclose(f);
+        }
+        auto_init(&vazia);
+        CHECA(auto_carregar_estado(&vazia, log_estado, modelo_ok) == -1);
+        CHECA(vazia.persistencia_bloqueada == 1);
+        CHECA(auto_salvar_estado(&vazia, log_estado, modelo_ok) == -1);
+        conteudo = ler_texto_teste("abr_teste_estado.txt.pendentes",
+                                   NULL);
+        CHECA(conteudo != NULL);
+        if (conteudo) {
+            CHECA(strcmp(conteudo, "estado parcial") == 0);
+            free(conteudo);
+        }
+        /* Sidecar v1 não possui identidade de modelo: deve continuar
+         * recuperável para inspeção, nunca ser aplicado ou sobrescrito. */
+        f = fopen("abr_teste_estado.txt.pendentes", "wb");
+        CHECA(f != NULL);
+        if (f) {
+            const unsigned char cabecalho_v1[12] = {
+                'A', 'B', 'R', 'A', 'U', 'T', '0', '1', 1, 0, 0, 0
+            };
+            CHECA(fwrite(cabecalho_v1, 1, sizeof(cabecalho_v1), f) ==
+                  sizeof(cabecalho_v1));
+            CHECA(fputs("pendência antiga", f) >= 0);
+            fclose(f);
+        }
+        auto_init(&vazia);
+        CHECA(auto_carregar_estado(&vazia, log_estado, modelo_ok) ==
+              AUTO_ESTADO_MODELO_SEM_VINCULO);
+        CHECA(vazia.persistencia_bloqueada == 1);
+        CHECA(auto_salvar_estado(&vazia, log_estado, modelo_ok) == -1);
+        f = fopen("abr_teste_estado.txt.pendentes", "rb");
+        CHECA(f != NULL);
+        if (f) {
+            unsigned char cabecalho_lido[12];
+            CHECA(fread(cabecalho_lido, 1, sizeof(cabecalho_lido), f) ==
+                  sizeof(cabecalho_lido));
+            CHECA(memcmp(cabecalho_lido, "ABRAUT01\1\0\0\0", 12) == 0);
+            fclose(f);
+        }
+        ar_free(&net);
+        vocab_free(&v);
+        remove("abr_teste_estado.txt.pendentes");
+        remove("abr_teste_estado.txt.pendentes.tmp");
+        remove(sidecar_anterior);
+        remove(modelo_ok);
     }
 
     /* Fluxo com recusa: a resposta "não sei..." nunca entra no
@@ -6182,6 +6769,34 @@ static void teste_vm2(void)
 
     /* --- extração de características (propriedades conhecidas) --- */
     CHECA(visao_n_caracteristicas <= VM_MAX_FEATURES_SINAL);
+    {
+        char nome[257], copia[256], pasta[257], caminho[512];
+        memset(nome, 'n', 255);
+        nome[255] = '\0';
+        CHECA(visao_fluxo_copiar_nome(copia, sizeof(copia), nome) == 0);
+        CHECA(strlen(copia) == 255 && strcmp(copia, nome) == 0);
+        nome[255] = 'n';
+        nome[256] = '\0';
+        CHECA(visao_fluxo_copiar_nome(copia, sizeof(copia), nome) == -1);
+        CHECA(copia[0] == '\0');
+
+        memset(pasta, 'p', 255);
+        pasta[255] = '\0';
+        nome[255] = '\0';
+        CHECA(visao_fluxo_montar_caminho(
+                  caminho, sizeof(caminho), pasta, nome) == 0);
+        CHECA(strlen(caminho) == 511 && caminho[255] == '/');
+        CHECA(strcmp(caminho + 256, nome) == 0);
+        CHECA(visao_fluxo_montar_caminho(
+                  caminho, sizeof(caminho) - 1, pasta, nome) == -1);
+        CHECA(caminho[0] == '\0');
+        pasta[255] = 'p';
+        pasta[256] = '\0';
+        CHECA(visao_fluxo_montar_caminho(
+                  caminho, sizeof(caminho), pasta, nome) == -1);
+        CHECA(caminho[0] == '\0');
+    }
+
 
     img = vm2_imagem(32, 32, 0, 255, 0, 0, 0, 0, 0); /* tudo vermelho */
     n = visao_extrair(&img, feats, VM_MAX_FEATURES_SINAL,
@@ -9502,6 +10117,7 @@ int main(void)
     teste_mlp();
     teste_mental();
     teste_servidor();
+    teste_servidor_timeout();
     teste_autonomo();
     teste_cerebro_humano();
     teste_vm();

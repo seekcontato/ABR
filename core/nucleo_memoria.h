@@ -39,11 +39,21 @@
 #define NUCLEO_MEMORIA_VERSION 1
 
 /* Salva o estado vivo dos dois núcleos em `path` (cria ou
- * sobrescreve). `b`/`vida` ou `n5` podem ser NULL — nesse caso a
- * seção correspondente é salva vazia. Retorna 0 ou -1 (erro de
- * escrita). */
+ * sobrescreve), usando temporário no mesmo diretório, sincronização
+ * e rename atômico. Falhas antes da substituição preservam o destino
+ * anterior. `b`/`vida` ou `n5` podem ser NULL — nesse caso a seção
+ * correspondente é salva vazia. Retorna 0 ou -1 (erro de escrita). */
 int nucleo_salvar(const char *path, const Brain *b, const Life *vida,
                   const Nucleo5 *n5);
+
+#ifdef ABR_NUCLEO_MEMORIA_TESTING
+enum {
+    NUCLEO_MEMORIA_TESTE_SEM_FALHA = 0,
+    NUCLEO_MEMORIA_TESTE_FALHA_FLUSH = 1,
+    NUCLEO_MEMORIA_TESTE_FALHA_RENAME = 2
+};
+void nucleo_memoria_teste_falha(int etapa);
+#endif
 
 /* Carrega o estado salvo em `path` para `b`/`vida`/`n5` (que devem
  * estar inicializados e VAZIOS: brain_init/life_init/n5_init).

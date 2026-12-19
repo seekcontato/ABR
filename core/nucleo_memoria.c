@@ -9,9 +9,12 @@
  * estruturas temporárias e só passa para as do chamador quando o
  * arquivo inteiro foi validado.
  */
+#define _POSIX_C_SOURCE 200809L
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include "nucleo_memoria.h"
 
 #define NUCLEO_MAGIC "ABRNUC01"
@@ -20,6 +23,37 @@
  * nunca chega perto disso (2.000 neurônios ~ 500 KB; 5M cheios
  * seriam ~400 MB — acima do teto, o que é outro problema). */
 #define NUCLEO_PAYLOAD_MAX ((uint64_t)1 << 31)
+
+#ifdef ABR_NUCLEO_MEMORIA_TESTING
+static int nucleo_falha_teste;
+
+void nucleo_memoria_teste_falha(int etapa)
+{
+    nucleo_falha_teste = etapa;
+}
+#endif
+
+static int nucleo_flush(FILE *f)
+{
+#ifdef ABR_NUCLEO_MEMORIA_TESTING
+    if (nucleo_falha_teste == NUCLEO_MEMORIA_TESTE_FALHA_FLUSH) {
+        errno = ENOSPC;
+        return -1;
+    }
+#endif
+    return fflush(f);
+}
+
+static int nucleo_rename(const char *temporario, const char *destino)
+{
+#ifdef ABR_NUCLEO_MEMORIA_TESTING
+    if (nucleo_falha_teste == NUCLEO_MEMORIA_TESTE_FALHA_RENAME) {
+        errno = EIO;
+        return -1;
+    }
+#endif
+    return rename(temporario, destino);
+}
 
 /* --- checksum FNV-1a (32 bits) --- */
 
@@ -502,42 +536,54 @@ static int nucleo_carregar_n5(NucleoLeitor *r, Nucleo5 *n)
 int nucleo_salvar(const char *path, const Brain *b, const Life *vida,
                   const Nucleo5 *n5)
 {
-    FILE *f;
+    FILE *f = NULL;
     NucleoEscritor w;
     unsigned char cab[NUCLEO_CABECALHO_BYTES];
     uint64_t n_nf, n_sf, n_n5, n_s5;
+    size_t path_len;
+    char *temporario;
+    int fd = -1, temp_criado = 0, rc = -1;
 
-    if (!path)
+    if (!path || !*path)
         return -1;
+    path_len = strlen(path);
+    if (path_len > SIZE_MAX - sizeof(".tmp.XXXXXX"))
+        return -1;
+    temporario = (char *)malloc(path_len + sizeof(".tmp.XXXXXX"));
+    if (!temporario)
+        return -1;
+    memcpy(temporario, path, path_len);
+    memcpy(temporario + path_len, ".tmp.XXXXXX",
+           sizeof(".tmp.XXXXXX"));
+
     n_nf = b ? (uint64_t)b->web.n_neurons : 0;
     n_sf = b ? (uint64_t)b->web.n_synapses : 0;
     n_n5 = n5 ? (uint64_t)n5_n_neuronios(n5) : 0;
     n_s5 = n5 ? (uint64_t)n5_n_sinapses(n5) : 0;
-    f = fopen(path, "wb");
+    fd = mkstemp(temporario);
+    if (fd < 0)
+        goto fim;
+    temp_criado = 1;
+    f = fdopen(fd, "wb");
     if (!f)
-        return -1;
+        goto falha;
+    fd = -1; /* a partir daqui o descritor pertence ao FILE */
     /* Cabeçalho provisório (o checksum e o tamanho do payload só
      * existem depois da escrita): reescrito no fim. */
     memset(cab, 0, sizeof cab);
-    if (fwrite(cab, 1, sizeof cab, f) != sizeof cab) {
-        fclose(f);
-        return -1;
-    }
+    if (fwrite(cab, 1, sizeof cab, f) != sizeof cab)
+        goto falha;
     w.f = f;
     w.fnv = 2166136261u;
     w.n = 0;
     w.erro = 0;
     nucleo_salvar_float(&w, b, vida);
     nucleo_salvar_n5(&w, n5);
-    if (w.erro) {
-        fclose(f);
-        return -1;
-    }
+    if (w.erro)
+        goto falha;
     /* Reescreve o cabeçalho real no início do arquivo. */
-    if (fseek(f, 0, SEEK_SET) != 0) {
-        fclose(f);
-        return -1;
-    }
+    if (fseek(f, 0, SEEK_SET) != 0)
+        goto falha;
     memset(cab, 0, sizeof cab);
     memcpy(cab, NUCLEO_MAGIC, 8);
     {
@@ -553,13 +599,30 @@ int nucleo_salvar(const char *path, const Brain *b, const Life *vida,
         memcpy(cab + 56, &w.fnv, 4);
         memcpy(cab + 60, &zero, 4);
     }
-    if (fwrite(cab, 1, sizeof cab, f) != sizeof cab) {
-        fclose(f);
-        return -1;
+    if (fwrite(cab, 1, sizeof cab, f) != sizeof cab ||
+        nucleo_flush(f) != 0 || fsync(fileno(f)) != 0)
+        goto falha;
+    if (fclose(f) != 0) {
+        f = NULL;
+        goto falha;
     }
-    if (fclose(f) != 0)
-        return -1;
-    return 0;
+    f = NULL;
+    if (nucleo_rename(temporario, path) != 0)
+        goto falha;
+    temp_criado = 0;
+    rc = 0;
+    goto fim;
+
+falha:
+    if (f)
+        fclose(f);
+    if (fd >= 0)
+        close(fd);
+    if (temp_criado)
+        unlink(temporario);
+fim:
+    free(temporario);
+    return rc;
 }
 
 int nucleo_carregar(const char *path, Brain *b, Life *vida, Nucleo5 *n5,

@@ -6,7 +6,7 @@
  *
  *   1. ENTRADA    — os estímulos enfileirados entram na rede;
  *   2. PASSO      — um passo completo do cérebro (brain_step);
- *   3. VIDA       — manutenção estrutural do SNL (desuso de sinapses);
+ *   3. VIDA       — manutenção estrutural; desenvolvimento após disparos;
  *   4. REPOUSO    — se não houve atividade nem entrada, o ciclo é de
  *                   repouso: recuperação extra de energia e fadiga.
  *
@@ -43,13 +43,16 @@ typedef struct {
 void scheduler_init(Scheduler *s, Brain *brain);
 
 /* Enfileira um estímulo externo (entra na rede no próximo ciclo).
- * Retorna 0, ou -1 se a fila estiver cheia (o estímulo é descartado). */
+ * Retorna 0; -1 para scheduler/cérebro ausente, neurônio inválido,
+ * valor não finito, soma pendente não finita ou fila cheia. Só fila
+ * cheia incrementa `dropped`. */
 int scheduler_inject(Scheduler *s, int neuron_id, double value);
 
-/* Um ciclo completo: entrada -> passo -> vida -> repouso (se ocioso). */
+/* Um ciclo completo: entrada -> passo -> vida -> repouso (se ocioso).
+ * Scheduler sem cérebro é ignorado sem avançar contadores. */
 void scheduler_cycle(Scheduler *s);
 
-/* Roda N ciclos seguidos. */
+/* Roda N ciclos seguidos; sem cérebro conectado ou com N <= 0, não faz nada. */
 void scheduler_run(Scheduler *s, int cycles);
 
 #endif /* ABR_SCHEDULER_H */

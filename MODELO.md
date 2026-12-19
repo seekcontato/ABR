@@ -146,9 +146,9 @@ atividade < 0.1:  θ -= 0.02   (rede quieta demais -> fica mais fácil disparar)
 
 ## 9. Estado, idade e especialização
 
-- Estado do neurônio (derivado, não guardado):
-  - `FATIGUED` se `fadiga > 0.7` ou `energia < 0.2`;
+- Estado do neurônio (derivado, não guardado; precedência nesta ordem):
   - `ACTIVE` se disparou neste passo;
+  - `FATIGUED` se `fadiga > 0.7` ou `energia < 0.2`;
   - `RESTING` nos demais casos.
 - Idade neural (`age`): +1 a cada passo de simulação.
 - Histórico de atividade (`fired_count`): total de disparos do neurônio.

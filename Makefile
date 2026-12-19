@@ -44,7 +44,7 @@ test: $(TEST_BIN)
 	./$(TEST_BIN)
 
 $(TEST_BIN): $(TEST_SRC)
-	$(CC) $(CFLAGS) -o $@ $(TEST_SRC) $(LDLIBS)
+	$(CC) $(CFLAGS) -DABR_NUCLEO_MEMORIA_TESTING -DABR_AUTONOMO_TESTING -o $@ $(TEST_SRC) $(LDLIBS)
 
 # Harness forma vs significado (medição, sem treino): sondas com
 # gabarito contra o corpus de treino vigente e o modelo vencedor.

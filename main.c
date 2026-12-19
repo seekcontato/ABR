@@ -6,7 +6,7 @@
  *   abr demo-vivo   demonstra o Sistema Neural Vivo (ciclos de
  *                   atividade/repouso, recuperação e poda por desuso)
  *   abr tokens "texto"  codifica o texto em ids e decodifica de volta
- *   abr test        roda a suíte de testes (mesmo que `make test`)
+ *   make test       roda a suíte de testes
  *   abr treinar <arq> [epocas] [saida]  treino inicial (com checkpoints)
  *   abr continuar <modelo> <novo.txt> [epocas] [saida] [replay.txt]
  *                   treino contínuo sobre um modelo salvo
@@ -535,7 +535,7 @@ static void usage(const char *prog)
     printf("  %s observar <pasta> [modelo] [epocas]  treino autônomo: treina cada .txt novo da pasta e move para <pasta>/treinados/ (padrão: conversa.bin, 50 épocas; o `servir` varre data/novos/ ao iniciar)\n", prog);
     printf("  %s preferencias [preferencias.bin]  lista o gosto aprendido por tema (valência, confiança, experiências; padrão: preferencias.bin)\n", prog);
     printf("  %s dormir [memoria.txt] [conceitos.txt] [modelo.bin]  sono: replay dos episódios salientes do hipocampo, consolidação e poda do núcleo (ver CEREBRO-HUMANO.md)\n", prog);
-    printf("  %s test             roda a suíte de testes\n", prog);
+    printf("  make test         roda a suíte de testes (alvo do Makefile)\n");
     printf("  --char  modo caracteres: gera letra por letra com alfabeto fixo de 127 caracteres (acentos, símbolos, matemática, emojis) (ver MODO-CARACTERES.md); em treinar, cria o modelo; nos demais, só valida o modo do arquivo\n");
     printf("  --mlp[=H]  camada escondida MLP (tanh) sobre a média de contexto, formato v5 (ver MODELO.md §13.5d e CEREBRO-GERACAO.md); sem número, H = dimensão do modelo e a inicialização é identidade (parte da função atual); num modelo que já tem MLP, só valida o tamanho; o cérebro realiza a camada como grupos de neurônios com limiares diferentes\n");
     printf("  --atencao  atenção causal de verdade (transformer pequeno do zero, formato v6, implica --char): a ordem do contexto entra no cálculo, em vez da média que apaga a ordem; só cria em modelo novo — modelo já treinado sem atenção não é convertido em silêncio (ver ATENCAO.md)\n");
@@ -2402,6 +2402,20 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
     auto_init(&ap);
     ensino_alvo[0] = '\0';
     ui_init();
+    {
+        int rc_auto = auto_carregar_estado(&ap, "data/conversas.txt",
+                                           model_path);
+        if (rc_auto == AUTO_ESTADO_MODELO_DIFERENTE)
+            printf("aviso: o sidecar pendente pertence ao modelo '%s'; foi preservado e não será aplicado. Retome usando esse caminho de checkpoint.\n",
+                   ap.modelo_path[0] ? ap.modelo_path : "(sem caminho)");
+        else if (rc_auto == AUTO_ESTADO_MODELO_SEM_VINCULO)
+            printf("aviso: sidecar antigo sem vínculo de modelo; foi preservado e não aplicado. Revise data/conversas.txt.pendentes para recuperar manualmente as trocas.\n");
+        else if (rc_auto != 0)
+            printf("aviso: o estado pendente do treino autônomo está inválido; o arquivo foi preservado para inspeção.\n");
+        else if (ap.tem_pendente || ap.n_recuperacao > 0)
+            printf("treino autônomo: sessão anterior recuperada (%d troca(s) pendente(s), %d para retentar).\n",
+                   ap.tem_pendente, (int)ap.n_recuperacao);
+    }
     printf("%s╭───────────────────────────────────────────────%s\n", UI_DIM, UI_RESET);
     printf("%s│%s  %sABR%s · Assistente Bioinspirado Reativo %s(v%s)%s\n",
            UI_DIM, UI_RESET, UI_ABR, UI_RESET, UI_DIM, ABR_VERSION, UI_RESET);
@@ -2774,9 +2788,19 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
         /* Treino autônomo (v0.9.3): depois de responder — a resposta
          * já foi mostrada, o treino não a atrasa. A troca pendente
          * só é treinada se esta fala não a corrige. */
-        auto_troca(&ap, has_net ? &net : NULL, has_net ? &v : NULL,
-                   "data/conversas.txt",
-                   has_net ? model_path : NULL, linha, sim.answer);
+        {
+            int treino_rc = auto_troca(&ap, has_net ? &net : NULL,
+                                       has_net ? &v : NULL,
+                                       "data/conversas.txt", model_path,
+                                       linha, sim.answer);
+            if (treino_rc == AUTO_ESTADO_FSYNC_DIRETORIO_INCIERTO)
+                printf("aviso: o sidecar foi renomeado e está visível, "
+                       "mas o fsync do diretório falhou; a durabilidade "
+                       "do nome é incerta.\n");
+            else if (treino_rc != 0)
+                printf("aviso: falha no treino autônomo; a troca foi "
+                       "mantida para nova tentativa.\n");
+        }
         /* A força com que ESTA troca vai treinar quando for
          * validada: a saliência que a amígdala marcou nela. */
         ap.forca = ch_forca_treino(&eng.ch);
@@ -2784,6 +2808,16 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
          * dos pesos — reimporta para a próxima fala nascer dos
          * pesos novos, não dos velhos (a importação é idempotente;
          * quando nada mudou, reescreve os mesmos pesos). */
+        if (!ap.persistencia_bloqueada) {
+            int estado_rc = auto_salvar_estado(
+                &ap, "data/conversas.txt", model_path);
+            if (estado_rc == AUTO_ESTADO_FSYNC_DIRETORIO_INCIERTO)
+                printf("aviso: a alteração do sidecar foi aplicada, mas o "
+                       "fsync do diretório falhou; sua durabilidade é incerta.\n");
+            else if (estado_rc != 0)
+                printf("aviso: não consegui persistir a força da troca "
+                       "pendente.\n");
+        }
         if (tem_cerebro)
             cg_importar(&cg, &nucleo5, &net, &v, 0.0, cerebro_modo_temporal());
         printf("\n");
@@ -2807,9 +2841,18 @@ static int cmd_conversar(const char *mem_path, const char *kb_path,
     }
     /* Fecha a sessão: treina só a última fala (a última resposta
      * nunca foi validada — não há fala seguinte). */
-    auto_fechar_sessao(&ap, has_net ? &net : NULL, has_net ? &v : NULL,
-                       "data/conversas.txt",
-                       has_net ? model_path : NULL);
+    {
+        int fechar_rc = auto_fechar_sessao(
+            &ap, has_net ? &net : NULL, has_net ? &v : NULL,
+            "data/conversas.txt", model_path);
+        if (fechar_rc == AUTO_ESTADO_FSYNC_DIRETORIO_INCIERTO)
+            printf("aviso: a alteração do sidecar foi aplicada, mas o "
+                   "fsync do diretório falhou; sua durabilidade não foi "
+                   "confirmada.\n");
+        else if (fechar_rc != 0)
+            printf("aviso: o treino autônomo não foi concluído; as trocas "
+                   "registradas em data/conversas.txt podem ser recuperadas.\n");
+    }
     if (ap.aprendeu_alguma)
         printf("treino autônomo: aprendi com esta conversa (modelo '%s' atualizado).\n",
                model_path);
@@ -5328,8 +5371,8 @@ int main(int argc, char **argv)
         return cmd_observar(argv[2], model, epochs);
     }
     if (strcmp(argv[1], "test") == 0) {
-        printf("Use: make test\n");
-        return 0;
+        printf("O teste não é um comando da CLI. Execute: make test\n");
+        return 1;
     }
     usage(argv[0]);
     return 1;

@@ -22,6 +22,7 @@
  */
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include "brain.h"
 
 /* Regulação (MODELO.md §8). */
@@ -148,7 +149,10 @@ int brain_add_neuron(Brain *b, int region, int spec)
 
 int brain_connect(Brain *b, int from, int to, double weight)
 {
-    return web_connect(&b->web, from, to, weight);
+    int idx = web_connect(&b->web, from, to, weight);
+    if (idx >= 0)
+        b->web.synapses[idx].last_step = b->step_count;
+    return idx;
 }
 
 void brain_touch(Brain *b, int id)
@@ -198,7 +202,10 @@ int brain_word_label(const Brain *b, int id)
 
 int brain_inject(Brain *b, int id, double value)
 {
-    Neuron *n = web_neuron(&b->web, id);
+    Neuron *n;
+    if (!b || !isfinite(value))
+        return -1;
+    n = web_neuron(&b->web, id);
     if (!n)
         return -1;
     neuron_add_input(n, value);

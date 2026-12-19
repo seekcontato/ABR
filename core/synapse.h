@@ -23,10 +23,11 @@ typedef struct {
     int direction;      /* direção do sinal: 1 = from -> to */
     int active;         /* estado da conexão: 1 = ativa, 0 = inativa */
     uint64_t use_count; /* histórico de utilização (transmissões) */
-    uint64_t last_step; /* último passo em que transmitiu sinal */
+    uint64_t last_step; /* última transmissão ou passo de criação */
 } Synapse;
 
-/* Inicializa a sinapse (ativa, direção from -> to, plasticidade padrão). */
+/* Inicializa a sinapse (direção from -> to, plasticidade padrão).
+ * Peso não finito resulta em sinapse inativa com peso zero. */
 void synapse_init(Synapse *s, int from, int to, double weight);
 
 /* Força da conexão: |peso|. */

@@ -109,7 +109,7 @@ static void life_replace_weak(Life *l, Brain *b)
         Synapse *s = &b->web.synapses[i];
         int from, to, idx;
         double w, eta;
-        uint64_t used, last;
+        uint64_t used;
 
         if (!s->active)
             continue;
@@ -120,13 +120,12 @@ static void life_replace_weak(Life *l, Brain *b)
         w = s->weight;
         eta = s->plasticity;
         used = s->use_count;
-        last = s->last_step;
         idx = brain_connect(b, from, to, w);
         if (idx >= 0) {
             Synapse *ns = &b->web.synapses[idx];
             ns->plasticity = eta;
             ns->use_count = used;
-            ns->last_step = last;
+            ns->last_step = b->step_count;
         }
         b->web.synapses[i].active = 0;
     }

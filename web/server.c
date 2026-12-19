@@ -11,12 +11,15 @@
 
 #include <arpa/inet.h>
 #include <ctype.h>
+#include <errno.h>
+#include <limits.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "web/server.h"
@@ -31,6 +34,8 @@
 #include "core/cerebro_geracao.h"
 #include "identity/identity.h"
 #include "identity/autobiografia.h"
+
+#define SRV_REQUEST_TIMEOUT_MS 2000
 
 /* ---------------- parse da requisição ---------------- */
 
@@ -933,20 +938,89 @@ static int send_json_erro(int fd, int status, const char *status_texto,
                          corpo, strlen(corpo));
 }
 
+/* Espera dados até o deadline absoluto da requisição. O prazo não
+ * reinicia quando o cliente envia bytes aos poucos (slowloris). */
+static int esperar_dados_requisicao(int fd,
+                                    const struct timespec *deadline)
+{
+    for (;;) {
+        struct timespec agora;
+        struct pollfd pfd;
+        long long segundos, nanos, restante_ms;
+        int r;
+
+        if (clock_gettime(CLOCK_MONOTONIC, &agora) != 0)
+            return -1;
+        segundos = (long long)deadline->tv_sec -
+                   (long long)agora.tv_sec;
+        nanos = (long long)deadline->tv_nsec -
+                (long long)agora.tv_nsec;
+        if (nanos < 0) {
+            segundos--;
+            nanos += 1000000000LL;
+        }
+        if (segundos < 0 || (segundos == 0 && nanos == 0))
+            return 0;
+        restante_ms = segundos * 1000LL +
+                      (nanos + 999999LL) / 1000000LL;
+        if (restante_ms <= 0)
+            return 0;
+        if (restante_ms > INT_MAX)
+            restante_ms = INT_MAX;
+
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        r = poll(&pfd, 1, (int)restante_ms);
+        if (r > 0) {
+            if (pfd.revents & (POLLIN | POLLHUP))
+                return 1;
+            if (pfd.revents & (POLLERR | POLLNVAL))
+                return -1;
+            continue;
+        }
+        if (r == 0)
+            return 0;
+        if (errno != EINTR)
+            return -1;
+    }
+}
+
 /* Lê a requisição inteira: até o fim dos cabeçalhos e, se houver
- * Content-Length, até completar o corpo. Retorna os bytes lidos
- * ou -1 (erro, cliente fechou antes ou requisição maior que o
- * limite). */
+ * Content-Length, até completar o corpo. Retorna os bytes lidos,
+ * -1 (erro, cliente fechou antes ou requisição maior que o limite)
+ * ou -2 (prazo total excedido; responder 408). */
 static long ler_requisicao(int fd, char *buf, size_t cap)
 {
+    struct timespec deadline;
+
+    if (clock_gettime(CLOCK_MONOTONIC, &deadline) != 0)
+        return -1;
+    deadline.tv_sec += SRV_REQUEST_TIMEOUT_MS / 1000;
+    deadline.tv_nsec +=
+        (SRV_REQUEST_TIMEOUT_MS % 1000) * 1000000L;
+    if (deadline.tv_nsec >= 1000000000L) {
+        deadline.tv_sec++;
+        deadline.tv_nsec -= 1000000000L;
+    }
+
     size_t n = 0;
     while (n < cap) {
-        ssize_t r = recv(fd, buf + n, cap - n, 0);
+        int pronto = esperar_dados_requisicao(fd, &deadline);
+        ssize_t r;
         long fim, cl;
-        if (r < 0)
+        if (pronto < 0)
             return -1;
+        if (pronto == 0)
+            return -2; /* prazo total excedido */
+        r = recv(fd, buf + n, cap - n, 0);
+        if (r < 0) {
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
+                continue;
+            return -1;
+        }
         if (r == 0)
-            break; /* cliente fechou */
+            return -1; /* cliente fechou antes de completar */
         n += (size_t)r;
         fim = fim_cabecalhos(buf, n);
         if (fim < 0)
@@ -1070,6 +1144,9 @@ static void atender_cliente(SrvHost *host, int fd)
     }
     n = ler_requisicao(fd, buf, SRV_MAX_REQUEST);
     if (n <= 0) {
+        if (n == -2)
+            send_json_erro(fd, 408, "Request Timeout",
+                           "requisição incompleta");
         free(buf);
         free(json);
         close(fd);
@@ -1259,12 +1336,14 @@ static void atender_cliente(SrvHost *host, int fd)
                  * a resposta já foi enviada, o treino não a atrasa.
                  * A troca pendente só é treinada se esta mensagem
                  * não a corrige. */
-                auto_troca(&host->ap,
-                           host->has_net ? &host->net : NULL,
-                           host->has_net ? &host->v : NULL,
-                           "data/conversas.txt",
-                           host->has_net ? host->model_path : NULL,
-                           msg, sim.answer);
+                if (auto_troca(&host->ap,
+                               host->has_net ? &host->net : NULL,
+                               host->has_net ? &host->v : NULL,
+                               "data/conversas.txt",
+                               host->model_path,
+                               msg, sim.answer) != 0 &&
+                    !host->silencioso)
+                    printf("aviso: falha no treino autônomo; a troca ficou na fila de recuperação.\n");
                 /* Treino autônomo mudou a tabela: reimporta para
                  * o cérebro gerar com os pesos novos. */
                 if (host->tem_cerebro)
@@ -1361,6 +1440,24 @@ SrvHost *srv_host_criar(const SrvHostOpcoes *opcoes)
      * data/novos/treinados/). Sem pasta ou sem arquivo, nada
      * acontece. */
     auto_init(&host->ap);
+    {
+        int rc_auto = auto_carregar_estado(&host->ap,
+                                           "data/conversas.txt",
+                                           host->model_path);
+        if (!host->silencioso &&
+            rc_auto == AUTO_ESTADO_MODELO_DIFERENTE)
+            printf("aviso: o sidecar pendente pertence ao modelo '%s'; foi preservado e não será aplicado. Retome usando esse caminho de checkpoint.\n",
+                   host->ap.modelo_path[0] ? host->ap.modelo_path : "(sem caminho)");
+        else if (!host->silencioso &&
+                 rc_auto == AUTO_ESTADO_MODELO_SEM_VINCULO)
+            printf("aviso: sidecar antigo sem vínculo de modelo; foi preservado e não aplicado. Revise data/conversas.txt.pendentes para recuperar manualmente as trocas.\n");
+        else if (!host->silencioso && rc_auto != 0)
+            printf("aviso: o estado pendente do treino autônomo está inválido; o arquivo foi preservado para inspeção.\n");
+        else if (!host->silencioso &&
+                 (host->ap.tem_pendente || host->ap.n_recuperacao > 0))
+            printf("treino autônomo: sessão anterior recuperada (%d troca(s) pendente(s), %d para retentar).\n",
+                   host->ap.tem_pendente, (int)host->ap.n_recuperacao);
+    }
     if (opcoes->varrer_novos && host->has_net) {
         AutoObsResultado obs;
         int n_obs = auto_observar_pasta("data/novos", &host->net,
@@ -1670,6 +1767,16 @@ void srv_host_destruir(SrvHost *host)
                       host->tem_n5 ? &host->n5 : NULL);
     if (host->http_fd >= 0)
         close(host->http_fd);
+    if (auto_fechar_sessao(&host->ap,
+                           host->has_net ? &host->net : NULL,
+                           host->has_net ? &host->v : NULL,
+                           "data/conversas.txt",
+                           host->model_path) != 0 &&
+        !host->silencioso)
+        printf("aviso: treino autônomo incompleto ao fechar o servidor; confira data/conversas.txt.\n");
+    if (host->tem_cerebro && host->has_net)
+        cg_importar(&host->cg, &host->n5, &host->net,
+                    &host->v, 0.0, 1);
     modelos_liberar(&host->modelos);
     if (host->has_net) {
         ar_free(&host->net);

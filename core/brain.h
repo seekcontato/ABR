@@ -63,8 +63,8 @@ int brain_add_region(Brain *b, const char *name);
 int brain_add_neuron(Brain *b, int region, int spec);
 int brain_connect(Brain *b, int from, int to, double weight);
 
-/* Injeta um estímulo externo num neurônio (e o traz para a fileira
- * de ativação). Retorna 0 ou -1 (id inválido). */
+/* Injeta um estímulo finito num neurônio (e o traz para a fileira de
+ * ativação). Retorna 0 ou -1 (cérebro/id inválido ou valor não finito). */
 int brain_inject(Brain *b, int id, double value);
 
 /* Marca um neurônio como ativo neste passo: entra na fileira (se já

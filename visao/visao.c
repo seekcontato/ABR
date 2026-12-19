@@ -25,6 +25,7 @@
 #include <sys/stat.h>
 
 #include "visao/visao.h"
+#include "visao/fluxo_util.h"
 #include "vm/cliente.h"
 #include "visao/movimento.h"
 
@@ -444,7 +445,9 @@ static int nomes_adicionar(NomesVistos *v, const char *nome)
         v->nomes = tmp;
         v->cap = nova;
     }
-    snprintf(v->nomes[v->n], 256, "%s", nome);
+    if (visao_fluxo_copiar_nome(v->nomes[v->n],
+                                sizeof(v->nomes[v->n]), nome) != 0)
+        return -1;
     v->n++;
     return 0;
 }
@@ -484,14 +487,20 @@ static int fluxo_quadros_novos(const char *pasta,
             continue;
         if (nomes_contem(vistos, e->d_name))
             continue;
-        snprintf(nomes[n_nomes], 256, "%s", e->d_name);
+        if (visao_fluxo_copiar_nome(nomes[n_nomes],
+                                    sizeof(nomes[n_nomes]),
+                                    e->d_name) != 0)
+            continue;
         n_nomes++;
     }
     closedir(d);
     qsort(nomes, (size_t)n_nomes, 256, comparar_nome);
     for (i = 0; i < n_nomes && n < max; i++) {
         struct stat st;
-        snprintf(caminhos[n], 512, "%s/%s", pasta, nomes[i]);
+        if (visao_fluxo_montar_caminho(caminhos[n],
+                                       sizeof(caminhos[n]),
+                                       pasta, nomes[i]) != 0)
+            return -1;
         /* Arquivo ainda sendo escrito (tamanho 0 ou mudando):
          * espera a próxima varredura, sem marcar como visto. */
         if (stat(caminhos[n], &st) != 0 || st.st_size < 16)
