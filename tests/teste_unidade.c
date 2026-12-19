@@ -5904,7 +5904,7 @@ static void teste_autonomo(void)
                          "fala original", "resposta original") == 0);
         ap.forca = 1.7;
         CHECA(auto_salvar_estado(&ap, log_estado, modelo_ok) == 0);
-        CHECA(link(sidecar, sidecar_anterior) == 0);
+        CHECA(copia_arquivo_teste(sidecar, sidecar_anterior) == 0);
         auto_estado_teste_falha(AUTO_ESTADO_TESTE_FALHA_FSYNC);
         CHECA(auto_salvar_estado(&ap, log_estado, modelo_ok) == -1);
         auto_estado_teste_falha(0);
@@ -8773,14 +8773,14 @@ static void teste_integracao(void)
         op.porta_vm = -1;
         op.silencioso = 1;
         op.sem_modelos = 1;
+        op.model_path = ""; /* desliga também o autoload de conversa.bin */
         host = srv_host_criar(&op);
         CHECA(host != NULL);
         if (host) {
             CHECA(vm3_http(host, "POST", "/api/chat",
                            "{\"mensagem\":\"quem é você?\"}",
                            http, sizeof(http)) > 0);
-            CHECA(strstr(http, "não sei") != NULL ||
-                  strstr(http, "ABR") != NULL); /* geração, não registro pronto */
+            CHECA(strstr(http, "\"resposta\":\"não sei\"") != NULL);
             CHECA(vm3_http(host, "POST", "/api/chat",
                            "{\"mensagem\":\"/identidade\"}",
                            http, sizeof(http)) > 0);
