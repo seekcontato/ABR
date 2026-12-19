@@ -42,6 +42,9 @@
 #define ATN_CABECAS_PADRAO 4
 #define ATN_CAMADAS_PADRAO 3
 #define ATN_FF_PADRAO 384
+/* Teto de segurança: suporta o perfil local de ~124M (473 MiB em
+ * float32), mas impede configurações acidentais ainda maiores. */
+#define ATN_MAX_PARAMETROS 125000000u
 
 typedef struct {
     int vocab;
@@ -76,6 +79,11 @@ typedef struct {
  * Retorna 0 ou -1. */
 int atn_init(AtencaoNet *net, int vocab, int contexto, int dim,
              int cabecas, int camadas, int ff);
+/* Conta os parâmetros de uma configuração válida sem alocar pesos.
+ * Mesmas regras/defaults de atn_init; retorna 0 se inválida ou acima
+ * de ATN_MAX_PARAMETROS. */
+size_t atn_contar_parametros(int vocab, int contexto, int dim,
+                             int cabecas, int camadas, int ff);
 void atn_free(AtencaoNet *net);
 
 /* Nº de parâmetros e acesso ao vetor de pesos (testes, arquivo). */

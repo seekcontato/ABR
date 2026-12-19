@@ -123,12 +123,9 @@ static float atn_gauss(AtencaoNet *net, float desvio)
     return s * 0.8660254f * desvio; /* var(soma)=4/3 -> escala p/ desvio */
 }
 
-int atn_init(AtencaoNet *net, int vocab, int contexto, int dim,
-             int cabecas, int camadas, int ff)
+static int configurar_net(AtencaoNet *net, int vocab, int contexto,
+                          int dim, int cabecas, int camadas, int ff)
 {
-    int l;
-    size_t i, D, F;
-    float *p;
     if (!net)
         return -1;
     memset(net, 0, sizeof(*net));
@@ -156,10 +153,32 @@ int atn_init(AtencaoNet *net, int vocab, int contexto, int dim,
         net->camadas < 1 || net->camadas > 32 || net->ff < 4 ||
         net->ff > 8192 || net->contexto > 4096 || net->dim > 1024)
         return -1;
-    net->rng = 20261213u;
     net->n_params = total_params(net);
-    if (net->n_params > 100000000u)
-        return -1; /* teto de sanidade: 400 MiB só de pesos */
+    if (net->n_params > ATN_MAX_PARAMETROS)
+        return -1; /* teto: 500 MB só de pesos em float32 */
+    return 0;
+}
+
+size_t atn_contar_parametros(int vocab, int contexto, int dim,
+                             int cabecas, int camadas, int ff)
+{
+    AtencaoNet cfg;
+    if (configurar_net(&cfg, vocab, contexto, dim, cabecas, camadas,
+                       ff) != 0)
+        return 0;
+    return cfg.n_params;
+}
+
+int atn_init(AtencaoNet *net, int vocab, int contexto, int dim,
+             int cabecas, int camadas, int ff)
+{
+    int l;
+    size_t i, D, F;
+    float *p;
+    if (configurar_net(net, vocab, contexto, dim, cabecas, camadas,
+                       ff) != 0)
+        return -1;
+    net->rng = 20261213u;
     net->params = (float *)calloc(net->n_params, sizeof(float));
     if (!net->params)
         return -1;
