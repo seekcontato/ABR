@@ -131,6 +131,31 @@ processo. Geração estimada em 100–300 caracteres/s no
 Galaxy A32 — resposta de ~100 caracteres em menos de 1 s;
 treino no telefone continua inviável nessa escala.
 
+### Perfil local de aproximadamente 124M parâmetros
+
+A camada de atenção agora aceita esta configuração, sem mudar o
+modelo padrão:
+
+| Vocabulário | Contexto | Dimensão | Cabeças | Camadas | FFN | Parâmetros |
+|---:|---:|---:|---:|---:|---:|---:|
+| 129 | 224 | 1024 | 16 | 10 | 3983 | **124.010.519** |
+
+Use as flags existentes ao criar um modelo de atenção:
+`--atencao --dim=1024 --cabecas=16 --camadas=10 --ff=3983`
+(contexto padrão 224). O teto do inicializador passou a 125 milhões;
+`atn_contar_parametros` confere uma configuração sem alocar os pesos.
+Isso habilita a arquitetura no código, não instala um checkpoint já
+treinado.
+
+Em float32, os pesos ocupam **473,06 MiB** e o cache KV do contexto
+224 ocupa **17,5 MiB**. O treino usa lote padrão 24: pelas alocações
+atuais, pesos + gradiente + Adam já somam ~1,85 GiB e o espaço de
+ativações do lote acrescenta ~3,50 GiB (pico teórico próximo de
+5,35 GiB, sem contar o restante do processo). Por isso, não é uma
+configuração segura para treinar no Helio G80/Termux; a RAM disponível
+no aparelho não foi informada. O modelo continua sem treino e a
+mudança não afirma melhora de qualidade.
+
 ## Limites honestos
 
 - É um cérebro pequeno treinado em ~300 KB: o salto esperado é
